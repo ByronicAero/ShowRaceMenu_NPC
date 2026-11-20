@@ -51,7 +51,7 @@ Log: `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log` (the p
 
 ## Reporting a problem
 
-1. Follow the test steps in `TESTING.md` (or just what you did).
+1. Write down what you did, step by step, and what you saw.
 2. Send `ShowRaceMenuNPC.log` (after a crash + restart: `ShowRaceMenuNPC.old.log`) and your load order (RaceMenu,
    body / head mods, follower framework). The Logging page's **Plugin status** list helps too.
 
