@@ -4,6 +4,10 @@ An SKSE plugin that opens the game's **real RaceMenu** on an NPC. Every slider, 
 RaceMenu add-on works on her the way it works on your own character - no stand-in, no copy of her look onto the
 player. The menu's reads of "the player" are pointed at the NPC while it is open and put back when it closes.
 
+[![ShowRaceMenu - NPC demo video](https://img.youtube.com/vi/ZmpA5dgkrYI/maxresdefault.jpg)](https://youtu.be/ZmpA5dgkrYI)
+
+*Click the picture to watch the demo on YouTube.*
+
 **Beta.** Version 0.4.173. Built and tested on Skyrim **AE 1.6.1170** with one load order. It uses CommonLibSSE-NG
 with Address Library; every game address is mapped through the Address Library file of the build it runs on, so other
 1.6 builds should load it, but they are not tested - a part whose game code differs turns itself off and shows up under
