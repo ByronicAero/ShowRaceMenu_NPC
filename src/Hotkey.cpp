@@ -1,0 +1,387 @@
+// Hotkey - the page's hotkeys (0.4.36, user): "Show RaceMenu" (the player's own), "Show RaceMenu on NPC" (the real
+// RaceMenu on the NPC under the crosshair; 0.4.170: only that, no fallback to the picked target), "Reset Lazy Follower" (was "Restore Original
+// Skin / Preset") and "Reset NPC" (0.4.71; an NPC with no Lazy Followers preset) for that NPC. 0.4.166: "Reset race
+// look" - only while RaceMenu is open (on an NPC; 0.4.167 the player's own too): the look for the race on now back to
+// the menu's start. 0.4.167: "Leave and undo" - race / sex / look back to the menu's start, then the menu closes.
+// Like Lazy Followers NG: the keyboard is read straight from Windows (GetAsyncKeyState) on its own thread ~100 times a
+// second; a key is a Windows virtual key + Ctrl / Shift / Alt. Binding: a key button starts a capture, the next key
+// pressed (with the Ctrl / Shift / Alt held then) is bound, Esc cancels. One key per hotkey. Stored in
+// Data\SKSE\Plugins\ShowRaceMenuNPC.json.
+
+#include "Hotkey.h"
+
+#include "Edit.h"
+#include "Papyrus.h"
+#include "RaceSwitch.h"
+#include "RealMenu.h"
+
+namespace Hotkey
+{
+    namespace
+    {
+        constexpr const char* kSettingsFile = "Data/SKSE/Plugins/ShowRaceMenuNPC.json";
+
+        // Every hotkey: its settings name and log name.
+        struct Entry
+        {
+            Key         key;
+            const char* id;
+            const char* name;
+        };
+        constexpr Entry kEntries[] = {
+            { Key::kPlayerMenu, "showRaceMenu", "Show RaceMenu" },
+            { Key::kNpcMenu, "showRaceMenuNpc", "Show RaceMenu on NPC" },
+            { Key::kRestore, "restoreOriginal", "Reset Lazy Follower" },
+            { Key::kResetNpc, "resetNpc", "Reset NPC" },
+            { Key::kRaceReset, "resetRaceLook", "RaceMenu Reset Look" },
+            { Key::kLeaveUndo, "leaveUndo", "RaceMenu Leave" },
+        };
+
+        std::array<std::atomic<std::uint64_t>, 6> g_keys{};  // vk | mods << 32, per Key
+        std::atomic<bool>                         g_capturing{ false };
+        std::atomic<Key>                          g_captureFor{ Key::kPlayerMenu };
+        std::atomic<bool>                         g_capturePrimed{ false };  // first read of a capture done
+        std::array<bool, 256>                     g_prev{};                  // poll thread only: last poll's key states
+
+        // Binding <-> one atomic value.
+        std::uint64_t Pack(Binding a_b) { return static_cast<std::uint64_t>(a_b.vk) | static_cast<std::uint64_t>(a_b.mods) << 32; }
+        Binding       Unpack(std::uint64_t a_v) { return { static_cast<std::uint32_t>(a_v), static_cast<std::uint32_t>(a_v >> 32) }; }
+
+        // Writes every hotkey to the settings file.
+        void Save()
+        {
+            try {
+                nlohmann::json root;
+                for (const auto& e : kEntries) {
+                    const auto b = Get(e.key);
+                    root["hotkeys"][e.id] = { { "vk", b.vk }, { "mods", b.mods } };
+                }
+                std::filesystem::create_directories(std::filesystem::path(kSettingsFile).parent_path());
+                std::ofstream out(kSettingsFile, std::ios::trunc);
+                out << root.dump(2);
+            } catch (const std::exception& e) {
+                logger::warn("Hotkey: settings not saved - {}", e.what());
+            }
+        }
+
+        // Reads the hotkeys from the settings file (missing = none).
+        void Load()
+        {
+            try {
+                std::ifstream in(kSettingsFile);
+                if (!in) {
+                    return;
+                }
+                const auto root = nlohmann::json::parse(in, nullptr, false);
+                if (!root.is_object() || !root.contains("hotkeys") || !root["hotkeys"].is_object()) {
+                    return;
+                }
+                for (const auto& e : kEntries) {
+                    const auto& k = root["hotkeys"];
+                    if (k.contains(e.id) && k[e.id].is_object()) {
+                        g_keys[static_cast<std::size_t>(e.key)] = Pack({ k[e.id].value("vk", 0u), k[e.id].value("mods", 0u) });
+                    }
+                }
+            } catch (const std::exception& e) {
+                logger::warn("Hotkey: settings not read - {}", e.what());
+            }
+        }
+
+        // Skyrim is the foreground window (no hotkeys while alt-tabbed).
+        bool GameHasFocus()
+        {
+            HWND fg = GetForegroundWindow();
+            if (!fg) {
+                return false;
+            }
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            return pid == GetCurrentProcessId();
+        }
+
+        bool IsModifierVk(int a_vk)
+        {
+            switch (a_vk) {
+            case VK_SHIFT:
+            case VK_CONTROL:
+            case VK_MENU:
+            case VK_LSHIFT:
+            case VK_RSHIFT:
+            case VK_LCONTROL:
+            case VK_RCONTROL:
+            case VK_LMENU:
+            case VK_RMENU:
+            case VK_LWIN:
+            case VK_RWIN:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // Keys that can be bound: not mouse buttons, Esc, lock keys or Ctrl / Shift / Alt / Win on their own.
+        bool Bindable(int a_vk)
+        {
+            return a_vk > VK_XBUTTON2 && a_vk != VK_ESCAPE && !IsModifierVk(a_vk) && a_vk != VK_CAPITAL && a_vk != VK_NUMLOCK && a_vk != VK_SCROLL;
+        }
+
+        // Ctrl / Shift / Alt held now.
+        std::uint32_t HeldMods(const std::array<bool, 256>& a_now)
+        {
+            return (a_now[VK_CONTROL] ? kModCtrl : 0u) | (a_now[VK_SHIFT] ? kModShift : 0u) | (a_now[VK_MENU] ? kModAlt : 0u);
+        }
+
+        // Main thread: a hotkey may fire: in game, not paused (no menu, console or SKSE Menu Framework window open).
+        bool Allowed()
+        {
+            auto ui = RE::UI::GetSingleton();
+            if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME) ||
+                ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                return false;
+            }
+            return !SKSEMenuFramework::IsAnyBlockingWindowOpened();
+        }
+
+        // A binding the poll can read.
+        bool Usable(const Binding& a_b) { return a_b.IsSet() && a_b.vk < 256; }
+
+        // Main thread: the NPC a hotkey acts on - the actor under the crosshair (becomes the target). 0.4.170 (user: the
+        // hotkey opened the menu on an earlier target nowhere in sight): no NPC under the crosshair = nothing happens
+        // (the Logging page's buttons still use the picked target).
+        RE::Actor* HotkeyNpc()
+        {
+            if (auto actor = Edit::CrosshairActor(); actor && !actor->IsPlayerRef()) {
+                Edit::SetTargetNow(actor, "hotkey crosshair");
+                return actor;
+            }
+            logger::info("Hotkey: no NPC under the crosshair - nothing done");  // 0.4.171: shows the key reached this plugin
+            RE::DebugNotification("ShowRaceMenu NPC: look at an NPC first");
+            return nullptr;
+        }
+
+        // Main thread: the hotkey's action.
+        void Run(Key a_key)
+        {
+            if (RealMenu::Active()) {
+                return;
+            }
+            switch (a_key) {
+            case Key::kPlayerMenu:
+                logger::info("Hotkey: Show RaceMenu (player)");
+                Papyrus::CallStatic("Game", "ShowRaceMenu", [](const Papyrus::Variable&) {});
+                break;
+            case Key::kNpcMenu:
+                if (auto npc = HotkeyNpc()) {
+                    logger::info("Hotkey: Show RaceMenu on NPC");
+                    RealMenu::Open(npc);
+                }
+                break;
+            case Key::kRestore:
+                if (auto npc = HotkeyNpc()) {
+                    logger::info("Hotkey: Reset Lazy Follower");
+                    RealMenu::RestoreErinSkin(npc);
+                }
+                break;
+            case Key::kResetNpc:
+                if (auto npc = HotkeyNpc()) {
+                    logger::info("Hotkey: Reset NPC");
+                    RealMenu::ResetNpc(npc);
+                }
+                break;
+            case Key::kRaceReset:  // inside the menu only (Poll)
+            case Key::kLeaveUndo:
+                break;
+            }
+        }
+
+        // One poll: binding capture while a key button waits for a key, else the hotkeys.
+        void Poll()
+        {
+            if (!GameHasFocus()) {
+                g_prev.fill(false);
+                return;
+            }
+            std::array<bool, 256> now{};
+            const bool            capturing = g_capturing.load();
+            if (capturing) {
+                for (int vk = 1; vk < 256; ++vk) {
+                    now[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+                }
+                if (!g_capturePrimed.exchange(true)) {
+                    g_prev = now;  // keys held when the button was clicked don't count
+                    return;
+                }
+                for (int vk = 1; vk < 256; ++vk) {
+                    if (!now[vk] || g_prev[vk]) {
+                        continue;
+                    }
+                    if (vk == VK_ESCAPE) {
+                        g_capturing = false;
+                        break;
+                    }
+                    if (Bindable(vk)) {
+                        Set(g_captureFor.load(), { static_cast<std::uint32_t>(vk), HeldMods(now) });
+                        g_capturing = false;
+                        break;
+                    }
+                }
+                g_prev = now;
+                if (!g_capturing.load()) {
+                    g_prev.fill(true);  // capture over: the key just bound must be released before it can fire
+                }
+                return;
+            }
+            bool any = false;
+            for (const auto& e : kEntries) {
+                any = any || Usable(Get(e.key));
+            }
+            if (!any) {
+                g_prev.fill(false);
+                return;
+            }
+            for (int vk : { VK_CONTROL, VK_SHIFT, VK_MENU }) {
+                now[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+            }
+            for (const auto& e : kEntries) {
+                if (const auto b = Get(e.key); Usable(b)) {
+                    now[b.vk] = (GetAsyncKeyState(static_cast<int>(b.vk)) & 0x8000) != 0;
+                }
+            }
+            std::vector<Key> fired;
+            for (const auto& e : kEntries) {
+                const auto b = Get(e.key);
+                if (Usable(b) && now[b.vk] && !g_prev[b.vk] && HeldMods(now) == b.mods) {
+                    fired.push_back(e.key);
+                }
+            }
+            g_prev = now;
+            if (!fired.empty()) {
+                // 0.4.146: the menu / pause check runs on the main thread (the UI is not read from this thread).
+                SKSE::GetTaskInterface()->AddTask([fired = std::move(fired)]() {
+                    // 0.4.166: Reset race look works only while RaceMenu is open (0.4.167: the player's own too; the others never then)
+                    auto ui = RE::UI::GetSingleton();
+                    if (std::ranges::find(fired, Key::kRaceReset) != fired.end() && ui &&
+                        ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                        logger::info("Hotkey: RaceMenu Reset Look");
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::ResetRaceLook(); });
+                    }
+                    if (std::ranges::find(fired, Key::kLeaveUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                        logger::info("Hotkey: RaceMenu Leave");
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::LeaveAndUndo(); });
+                    }
+                    if (!Allowed()) {
+                        return;
+                    }
+                    for (const auto key : fired) {
+                        Run(key);
+                    }
+                });
+            }
+        }
+    }
+
+    // Loads the settings file and starts the key reader thread (once).
+    void Start()
+    {
+        static std::atomic<bool> started{ false };
+        if (started.exchange(true)) {
+            return;
+        }
+        Load();
+        std::thread([]() {
+            for (;;) {
+                std::this_thread::sleep_for(10ms);
+                try {
+                    Poll();
+                } catch (...) {
+                }
+            }
+        }).detach();
+        logger::info("Hotkey reader started (Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset Lazy Follower: {}, Reset NPC: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {})",
+            Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)), Name(Get(Key::kRaceReset)),
+            Name(Get(Key::kLeaveUndo)));
+    }
+
+    // The key bound to a hotkey.
+    Binding Get(Key a_key)
+    {
+        return Unpack(g_keys[static_cast<std::size_t>(a_key)].load());
+    }
+
+    // Binds a key (taken away from any other hotkey) and saves the settings file.
+    void Set(Key a_key, Binding a_binding)
+    {
+        for (const auto& e : kEntries) {
+            const auto other = Get(e.key);
+            if (e.key != a_key && a_binding.IsSet() && other.vk == a_binding.vk && other.mods == a_binding.mods) {
+                g_keys[static_cast<std::size_t>(e.key)] = 0;  // one key per hotkey
+                logger::info("Hotkey: {} removed from {}", Name(a_binding), e.name);
+            }
+        }
+        g_keys[static_cast<std::size_t>(a_key)] = Pack(a_binding);
+        for (const auto& e : kEntries) {
+            if (e.key == a_key) {
+                logger::info("Hotkey: {} = {}", e.name, Name(a_binding));
+            }
+        }
+        Save();
+    }
+
+    // The next key pressed is bound to a_key.
+    void BeginCapture(Key a_key)
+    {
+        g_captureFor = a_key;
+        g_capturePrimed = false;
+        g_capturing = true;
+    }
+
+    // Stops waiting for a key.
+    void CancelCapture() { g_capturing = false; }
+
+    // Waiting for a key for a_key.
+    bool Capturing(Key a_key) { return g_capturing.load() && g_captureFor.load() == a_key; }
+
+    // The key's name from Windows (its scan code's key name), with Ctrl / Shift / Alt in front.
+    std::string Name(const Binding& a_binding)
+    {
+        if (!a_binding.IsSet()) {
+            return "(none)";
+        }
+        std::string out;
+        if (a_binding.mods & kModCtrl) {
+            out += "Ctrl + ";
+        }
+        if (a_binding.mods & kModShift) {
+            out += "Shift + ";
+        }
+        if (a_binding.mods & kModAlt) {
+            out += "Alt + ";
+        }
+        LONG scan = static_cast<LONG>(MapVirtualKeyA(a_binding.vk, MAPVK_VK_TO_VSC));
+        switch (a_binding.vk) {  // keys whose scan code needs the "extended" bit for the right name
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_DIVIDE:
+        case VK_APPS:
+            scan |= 0x100;
+            break;
+        default:
+            break;
+        }
+        char name[64]{};
+        if (scan && GetKeyNameTextA(scan << 16, name, sizeof(name)) > 0) {
+            out += name;
+        } else {
+            out += std::format("Key 0x{:02X}", a_binding.vk);
+        }
+        return out;
+    }
+}

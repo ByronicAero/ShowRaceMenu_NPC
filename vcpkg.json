@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "showracemenunpc",
+  "version-string": "0.4.173",
+  "description": "Edit an NPC with the real RaceMenu (its player reads redirected to the NPC).",
+  "dependencies": [
+    "minhook",
+    "nlohmann-json",
+    "rapidcsv",
+    "spdlog"
+  ],
+  "builtin-baseline": "fc3f61366102c1f0d4547c06d03c523bb18c13a7"
+}
