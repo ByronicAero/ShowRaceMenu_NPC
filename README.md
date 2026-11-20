@@ -90,6 +90,12 @@ game address, regenerate it with `tools/gen_addr_table.py` (needs the 1.6.1170 A
 | `include` | precompiled header, SKSE Menu Framework header |
 | `tools` | `check_log.ps1` (log report), `gen_addr_table.py` (address table) |
 
+## License
+
+GNU General Public License v3.0 - see `LICENSE`. You may use, change and share this mod; if you release a version
+built from this code (a fork, a fix, a plugin that includes parts of it), its source must be released too, under the
+same license, with the credits kept. The libraries it is built with keep their own licenses (`THIRD-PARTY-NOTICES.md`).
+
 ## Credits
 
 - Made by Byronic, with Claude (Anthropic's AI assistant) assisting with the code, reverse engineering and testing
