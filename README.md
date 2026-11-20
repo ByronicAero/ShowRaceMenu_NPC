@@ -52,8 +52,8 @@ Log: `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log` (the p
 ## Reporting a problem
 
 1. Follow the test steps in `TESTING.md` (or just what you did).
-2. Run `tools\check_log.ps1` in PowerShell (`-Old` after a crash + restart) and send its **Needs a look** list with
-   the log and your load order (RaceMenu, body / head mods, follower framework).
+2. Send `ShowRaceMenuNPC.log` (after a crash + restart: `ShowRaceMenuNPC.old.log`) and your load order (RaceMenu,
+   body / head mods, follower framework). The Logging page's **Plugin status** list helps too.
 
 ## Building
 
@@ -87,7 +87,6 @@ the function / data each address belongs to + the offset inside it). A new game 
 |---|---|
 | `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave), `Edit.cpp` (target), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp` (Hair Positioner), `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
 | `include` | precompiled header, SKSE Menu Framework header |
-| `tools` | `check_log.ps1` (log report for bug reports) |
 
 ## License
 

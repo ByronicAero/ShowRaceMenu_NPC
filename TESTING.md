@@ -1,8 +1,7 @@
 # Testing (beta)
 
-The same steps before every release, then `tools\check_log.ps1` reads the log. Covers bugs fixed during development so they don't
-come back unseen. Save first; one game run; no restart in between (after a crash: restart, then run the script with
-`-Old`).
+The same steps before every release. Covers bugs fixed during development so they don't come back unseen. Save first;
+one game run; no restart in between (after a crash: restart - the crashed run's log is `ShowRaceMenuNPC.old.log`).
 
 Names from the developer's game: **Vicky** = a UBE Lazy Follower, **Ciel** = an Erin Lazy Follower, **Lina** /
 **Ciel_Erin** = RaceMenu presets for another race. Use your own followers and presets.
@@ -22,11 +21,5 @@ Names from the developer's game: **Vicky** = a UBE Lazy Follower, **Ciel** = an 
 | 11 | Save, reload that save. Look at Ciel, Vicky, yourself. | same looks as before the save |
 | 12 | (0.4.171) Save A. Change Vicky (race + preset), Done, save B. Load A, then load B. | A = her look in A, B = her look in B |
 
-Then in PowerShell:
-
-```powershell
-& "<path to this folder>\tools\check_log.ps1"
-```
-
-"What happened" should show every step's count above 0 (menus, changes, preset loads, resets, Done). "Needs a look"
-lists warnings / errors / known bad lines - send that list (and the log) when something is off.
+Then check the Logging page's **Plugin status** for warnings. When something is off, send the step number, what you
+saw, and `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log`.
