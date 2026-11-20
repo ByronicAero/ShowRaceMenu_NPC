@@ -78,9 +78,8 @@ cmake --build --preset release
 CommonLibSSE-NG, MinHook, spdlog and nlohmann-json are downloaded on the first run. The DLL is
 `build/release/package/SKSE/Plugins/ShowRaceMenuNPC.dll`. The folder path must not contain `&`.
 
-Game addresses are written as 1.6.1170 RVAs; `src/AddrTable.inl` maps them to Address Library IDs. After adding a new
-game address, regenerate it with `tools/gen_addr_table.py` (needs the 1.6.1170 Address Library file and a dump of the
-1.6.1170 executable - not included).
+Game addresses are written as 1.6.1170 RVAs; `src/AddrTable.inl` maps them to Address Library IDs (Address Library ID of
+the function / data each address belongs to + the offset inside it). A new game address needs a row there.
 
 ## Layout
 
@@ -88,7 +87,7 @@ game address, regenerate it with `tools/gen_addr_table.py` (needs the 1.6.1170 A
 |---|---|
 | `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave), `Edit.cpp` (target), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp` (Hair Positioner), `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
 | `include` | precompiled header, SKSE Menu Framework header |
-| `tools` | `check_log.ps1` (log report), `gen_addr_table.py` (address table) |
+| `tools` | `check_log.ps1` (log report for bug reports) |
 
 ## License
 
