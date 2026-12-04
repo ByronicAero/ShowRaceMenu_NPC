@@ -7,7 +7,9 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-Version 0.4.287. Built and tested on Skyrim **AE 1.6.1170** with one load order. It uses CommonLibSSE-NG with Address
+**Beta.** Version 0.5.0. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+yet whether it works fully with other load orders or other versions of the mods below - please report what you find
+(see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
 should load it, but they are not tested - a part whose game code differs turns itself off and shows up under
 **Plugin status** (see below). Save before using it.
