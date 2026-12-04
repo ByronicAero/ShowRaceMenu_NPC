@@ -22,8 +22,9 @@ should load it, but they are not tested - a part whose game code differs turns i
 | SKSE Menu Framework | 3.80 |
 | RaceMenu | 0.4.20 (AE) - only this version (its skee64.dll offsets are checked) |
 
-Works with (optional; each has its own handling, used only when that mod is installed - Plugin status lists which are
-found):
+## Optional
+
+Each has its own handling, used only when that mod is installed - Plugin status lists which are found.
 
 | Mod | Version (tested) | What the plugin does for it |
 |---|---|---|
