@@ -3,6 +3,7 @@
 // Logging - the actor lists of the menu's Logging page (0.4.84): scans the player's cell or an area around her and
 // keeps one row per actor (name, sex, race, base / ref form ID, location, look state). 0.4.91: scans again by itself
 // (after a load, on entering a cell, after a reset / session) and a second list of every Modified NPC in the game.
+// 0.4.212 (user): a third list "Find" = every actor reference the game holds (any loaded or persistent one).
 
 namespace Logging
 {
@@ -16,10 +17,13 @@ namespace Logging
     // One actor of the last scan (texts ready to draw).
     struct Row
     {
-        RE::FormID  ref = 0;  // 0 = not loaded (Modified list only): no target / reset from the row
+        RE::FormID  ref = 0;        // her reference (0.4.212: also when not loaded, for Teleport); 0 = none known
+        bool        loaded = true;  // 0.4.212: 3D loaded - only then target / reset from the row
         std::string actor;
         std::string sex;
         std::string race;
+        std::string plugin;    // 0.4.219: the plugin of her NPC record (else of her placed reference) - the Actors filter
+        std::string relation;  // 0.4.217: her relationship rank with the player ("Friend", "Ally"...)
         std::string baseId;
         std::string refId;
         std::string location;
@@ -38,7 +42,12 @@ namespace Logging
     // Follower this mod saved over, loaded or not). Ignored while one runs.
     void ScanModified();
 
-    // Any thread (0.4.91): Rescan + ScanModified a_ms from now (after a load, a reset, a session).
+    // Any thread (0.4.212): the Find list again - every actor reference in the game (not the player / disabled /
+    // deleted), loaded or not. Ignored while one runs.
+    void ScanAll();
+
+    // Any thread (0.4.91): Rescan + ScanModified a_ms from now (after a load, a reset, a session). 0.4.216: + ScanAll once
+    // the Find list was made.
     void RescanSoon(int a_ms);
 
     // SMF render thread (0.4.146): the Logging page was drawn - the automatic scans (load, cell, session, reset) run
@@ -48,10 +57,12 @@ namespace Logging
     // A scan is running.
     bool Scanning();
     bool ScanningModified();
+    bool ScanningAll();
 
     // The rows of the last scan / Modified list (a copy; any thread).
     std::vector<Row> Rows();
     std::vector<Row> ModifiedRows();
+    std::vector<Row> AllRows();
 
     // kDataLoaded (0.4.91): the player entering a cell starts a scan.
     void Install();

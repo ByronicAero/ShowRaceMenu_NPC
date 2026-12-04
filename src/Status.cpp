@@ -2,12 +2,15 @@
 // sink next to the log file keeps every warning / error the plugin logs in memory, one row per distinct text (with a
 // count and the time of the first one). The Logging page shows them under "Plugin status". Nothing is written anywhere.
 // Mods(): the mods this plugin has its own handling for and whether each is installed (same page).
+// 0.4.233: ScanAddons - loaded SKSE DLLs that use RaceSexMenu and are not handled here are warned about.
 
 #include "Status.h"
 
 #include <spdlog/sinks/base_sink.h>
 
 #include <Windows.h>
+
+#include <TlHelp32.h>
 
 namespace Status
 {
@@ -17,6 +20,24 @@ namespace Status
 
         std::mutex       g_lock;
         std::vector<Row> g_rows;
+
+        std::mutex               g_addonLock;   // 0.4.233
+        std::vector<std::string> g_addons;      // unknown RaceMenu add-on DLLs (file names)
+
+        // 0.4.233: DLLs that use RaceSexMenu and are handled (or checked and not needed for NPCs), lower case.
+        constexpr std::array<std::string_view, 9> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
+            "fuck-race.dll", "fuck.dll", "hairpositioner.dll", "lazyfollowersng.dll",
+            "showracemenu-ng.dll",  // player-only race change fixes (skills / level), not needed for NPCs (handoff 2026-11-20)
+            "skeecosaveloadcrashfix.dll" };
+
+        // Lower case copy.
+        std::string Lower(std::string a_text)
+        {
+            for (auto& c : a_text) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            return a_text;
+        }
 
         // The sink: warnings and errors only.
         class WarningSink : public spdlog::sinks::base_sink<std::mutex>
@@ -57,6 +78,51 @@ namespace Status
     {
         std::lock_guard lock(g_lock);
         return g_rows;
+    }
+
+    void ScanAddons()
+    {
+        std::thread([]() {
+            std::vector<std::string> found;
+            int                      checked = 0;
+            const auto               snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+            if (snap == INVALID_HANDLE_VALUE) {
+                logger::info("Status: RaceMenu add-on check skipped (no module list)");
+                return;
+            }
+            MODULEENTRY32W entry{};
+            entry.dwSize = sizeof(entry);
+            for (BOOL ok = Module32FirstW(snap, &entry); ok; ok = Module32NextW(snap, &entry)) {
+                const std::filesystem::path path(entry.szExePath);
+                const auto                  folder = Lower(path.parent_path().string());
+                if (!folder.ends_with("skse\\plugins")) {
+                    continue;  // only SKSE plugins (MO2: the real mod folder ends the same way)
+                }
+                const auto name = Lower(path.filename().string());
+                ++checked;
+                if (std::ranges::find(kKnownAddons, name) != kKnownAddons.end()) {
+                    continue;
+                }
+                std::ifstream in(path, std::ios::binary);
+                const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (bytes.find("RaceSexMenu") == std::string::npos) {
+                    continue;
+                }
+                found.push_back(path.filename().string());
+                logger::warn("Status: {} works with RaceMenu itself and this plugin has no handling for it - with RaceMenu open on an NPC it may change you instead of it (tell the ShowRaceMenu NPC author)",
+                    path.filename().string());
+            }
+            CloseHandle(snap);
+            logger::info("Status: RaceMenu add-on check - {} SKSE plugin(s) looked at, {} unknown one(s) using RaceMenu", checked, found.size());
+            std::lock_guard lock(g_addonLock);
+            g_addons = std::move(found);
+        }).detach();
+    }
+
+    std::vector<std::string> UnknownAddons()
+    {
+        std::lock_guard lock(g_addonLock);
+        return g_addons;
     }
 
     std::vector<Mod> Mods()

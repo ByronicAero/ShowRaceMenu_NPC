@@ -3,6 +3,7 @@
 #include "Addr.h"
 #include "Edit.h"
 #include "HairPos.h"
+#include "Inventory.h"
 #include "Hotkey.h"
 #include "Logging.h"
 #include "Menu.h"
@@ -52,18 +53,24 @@ namespace
             RaceSwitch::InitErin();  // 0.4.132: the Erin race registered its listener at kPostLoad
             break;
         case SKSE::MessagingInterface::kDataLoaded:
+            Status::ScanAddons();  // 0.4.233: unknown RaceMenu add-on DLLs -> Plugin status warnings
             Edit::Install();
             Probe::Install();
             RealMenu::Install();
+            Inventory::Install();  // 0.4.279: after RealMenu::Install (its trampoline)
             RaceSwitch::Install();  // 0.4.119: each race + sex keeps its look while RaceMenu is open
             SkinTrace::Install();  // 0.4.85: skin data log (her 3D loads after a session)
             HairPos::Install();
             Logging::Install();  // 0.4.91: scan on entering a cell
             break;
         case SKSE::MessagingInterface::kPreLoadGame:
+            HairPos::Reset();
+            RealMenu::OwnLooksGameLoading();  // 0.4.98
+            break;
         case SKSE::MessagingInterface::kNewGame:
             HairPos::Reset();
             RealMenu::OwnLooksGameLoading();  // 0.4.98
+            RaceSwitch::NewGame();  // 0.4.227: option 'Keep Modified NPC into a New Save'
             break;
         case SKSE::MessagingInterface::kSaveGame:
             RealMenu::GuardTintTypes("game saving");  // 0.4.89: before the save is written (pale face after load)
@@ -74,6 +81,7 @@ namespace
             RealMenu::GuardTintTypes("at load");  // 0.4.90: before RaceMenu.psc's OnGameReload -> LoadDefaults, if it runs later
             SkinTrace::PlayerAfterLoad();  // 0.4.86
             Logging::RescanSoon(2000);  // 0.4.91: Logging page lists for this save
+            RealMenu::OwnLooksAfterLoad();  // 0.4.189: own looks the 3D-loaded event missed
             if (RaceSwitch::LoadedOldSave()) {
                 RealMenu::RescueOldSaveRaces();  // 0.4.172: a save from before 0.4.171 - followers' race back to their preset's
             }

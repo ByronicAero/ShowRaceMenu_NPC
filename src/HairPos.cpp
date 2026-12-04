@@ -73,7 +73,7 @@ namespace HairPos
                 if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded() || RealMenu::Active() || !Papyrus::GameReady()) {
                     return;
                 }
-                logger::info("HairPos: {} [{:08X}] loaded - her Hair Positioner values are re-applied", actor->GetDisplayFullName(), a_id);
+                logger::info("HairPos: {} [{:08X}] loaded - its Hair Positioner values are re-applied", actor->GetDisplayFullName(), a_id);
                 SendFormEvent("SRMNPC_HPApply", actor);
             });
         }
@@ -144,7 +144,8 @@ namespace HairPos
         // lashes) was undone at once and stayed undone until a game load. Before each of its writes, what the game
         // changed in the FOD since its last write (a face slider morph / a rebuild with the new face) is added to its
         // rest positions; its own offset still goes on top. Only when its rest positions are the ones it used last
-        // time (same record or carried over) - a fresh capture already holds the current shape.
+        // time (same record or carried over). 0.4.205: a fresh capture on a new mesh does NOT hold the current shape
+        // (a baked FaceGen head's beard differs) - its rest positions are set to the mesh's FOD first.
         constexpr std::uintptr_t kCommitDynamic = 0x35470;
         constexpr const char*    kCommitDynamicBytes = "4c894c24204889542410555356574154415541564157488d";
 
@@ -156,7 +157,9 @@ namespace HairPos
         {
             std::vector<float> rest;
             std::vector<float> written;
+            RE::BSGeometry*    geom = nullptr;     // 0.4.205: the mesh of that write (compared only, never used)
             bool               logged = false;
+            bool               freshLogged = false;  // 0.4.205
         };
         std::mutex                                        g_commitLock;
         std::unordered_map<std::string, LastCommit>       g_commits;
@@ -209,8 +212,28 @@ namespace HairPos
             if (fod && !key.empty()) {
                 std::lock_guard lock(g_commitLock);
                 auto it = g_commits.find(key);
-                if (it != g_commits.end() && it->second.rest.size() == n && it->second.written.size() == n &&
-                    std::equal(rest, rest + n, it->second.rest.begin())) {
+                const bool known = it != g_commits.end() && it->second.rest.size() == n && it->second.written.size() == n &&
+                                   std::equal(rest, rest + n, it->second.rest.begin());
+                if (!known && (it == g_commits.end() || it->second.geom != a_geom)) {
+                    // 0.4.205 (user 2026-11-27: Tuthul's full beard thin in RaceMenu; Frida: HP's fresh record on a new
+                    // beard mesh had rest sum 1426.36, the mesh's FOD 1385.68 = his baked FaceGen head's beard - HP wrote
+                    // its own shape over it): a fresh capture on a new mesh starts from the FOD as the game built it.
+                    std::size_t moved = 0;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const float d = fod[i] - rest[i];
+                        if (d > 1e-5f || d < -1e-5f) {
+                            ++moved;
+                        }
+                    }
+                    if (moved) {
+                        std::copy(fod, fod + n, rest);
+                        auto& entry = g_commits[key];
+                        if (!entry.freshLogged) {
+                            entry.freshLogged = true;
+                            logger::info("HairPos: {} - Hair Positioner's new rest shape set to the mesh's own ({} values differed; logged once per part)", key, moved);
+                        }
+                    }
+                } else if (known) {
                     std::size_t moved = 0;
                     for (std::size_t i = 0; i < n; ++i) {
                         const float d = fod[i] - it->second.written[i];
@@ -231,6 +254,7 @@ namespace HairPos
                 auto& last = g_commits[key];
                 last.rest.assign(rest, rest + n);
                 last.written.assign(fod, fod + n);
+                last.geom = a_geom;
             }
             return result;
         }

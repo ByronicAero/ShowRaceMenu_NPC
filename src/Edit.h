@@ -25,8 +25,22 @@ namespace Edit
     // Open the real RaceMenu on the target once the SKSE Menu Framework window closes (its own menu would sit
     // on top otherwise). Called by the menu's buttons.
     void RequestOpen();
+    // 0.4.212: the player's own RaceMenu (Game.ShowRaceMenu) once the window closes. OpenPending: either one.
+    void RequestOpenPlayer();
     bool OpenPending();
+
+    // 0.4.227 (user): several actors (Actors right-click "Open RaceMenu (N)"), in order. The first becomes the target and
+    // opens when the window closes; each next one opens ~2 s after RaceMenu on the one before has closed (waits while a
+    // SKSE Menu Framework window is open). Main thread.
+    void RequestOpenQueue(const std::vector<RE::FormID>& a_refs);
+    // Any thread: names still waiting in the queue (first = next) / drop them all.
+    std::vector<std::string> QueueNames();
+    void                     StopQueue();
 
     // SKSE Menu Framework closed: runs a pending RequestOpen.
     void OnFrameworkClosed();
+
+    // 0.4.263 / 0.4.272 (user: modify an NPC who is not near you): once the window closes a_ref is brought to you
+    // (Teleport::BringThen), RaceMenu opens on her, and she is sent back when it closes. Main thread.
+    void RequestOpenFar(RE::FormID a_ref);
 }

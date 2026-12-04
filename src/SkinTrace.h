@@ -20,6 +20,14 @@ namespace SkinTrace
     // a_parts: also list her face node's meshes (name, dynamic / static).
     void Log(RE::Actor* a_actor, std::string_view a_moment, const std::vector<Tint>* a_tints, bool a_parts = false);
 
+    // Main thread (0.4.254, Docs/oskin-structure.md 7.1): `Skin3D:` lines - every skin-shaded mesh of a_actor's 3D (head /
+    // body, FaceGen / SkinTint): texture set paths, loaded textures, face tint / detail / subsurface or body colour, and
+    // one compare line (head vs body folder, head tint, body colour). For the head-vs-body skin bugs.
+    void Dump3D(RE::Actor* a_actor, std::string_view a_moment);
+
+    // Any thread (0.4.254): Dump3D a_ms later on the main thread, if the actor still exists.
+    void Dump3DLater(RE::ActorHandle a_actor, std::string a_moment, int a_ms);
+
     // Any thread: a_fire runs on the main thread a_delayMs after the LAST Soon call (a slider drag = one line).
     void Soon(std::function<void()> a_fire, int a_delayMs = 1000);
 

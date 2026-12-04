@@ -5,6 +5,9 @@
 // 0.4.91 (user): scans by itself 2 s after a load, when the player enters a cell (scan only), 3 s after a reset and
 // 2 s after a session (last mode / radius); a second list "Modified" = every NPC whose look differs from her plugin's (all kept
 // own looks compared, ~14k cheap compares, only at those moments / Refresh) + Lazy Followers this mod saved over.
+// 0.4.212 (user): Scan is By Scan Area only in the menu (default 20 m); a third list "Find" = every actor reference
+// the game holds (all-forms map: persistent refs anywhere + those of loaded cells); a not-loaded Modified NPC gets
+// her reference from that map too (rows keep it for Teleport).
 
 #include "Logging.h"
 
@@ -19,10 +22,13 @@ namespace Logging
         std::mutex        g_lock;
         std::vector<Row>  g_rows;
         std::vector<Row>  g_modRows;
+        std::vector<Row>  g_allRows;  // 0.4.212: Find
+        std::atomic<bool> g_allScanning{ false };
+        std::atomic<bool> g_allBuilt{ false };  // 0.4.216: the Find list was made once (then RescanSoon redoes it)
         std::atomic<bool> g_scanning{ false };
         std::atomic<bool> g_modScanning{ false };
         std::atomic<int>  g_lastMode{ static_cast<int>(Mode::kArea) };
-        std::atomic<float> g_lastMeters{ 30.0f };
+        std::atomic<float> g_lastMeters{ 20.0f };
         std::atomic<bool> g_pageShown{ false };  // 0.4.146: the Logging page was drawn this game run
 
         // The actor's race name (editor ID if it has none).
@@ -53,10 +59,11 @@ namespace Logging
             return "?";
         }
 
-        // An actor the list shows: not the player, has a base NPC, not deleted / disabled.
+        // An actor the list shows: not the player, has a base NPC, not deleted / disabled, not a child (0.4.244, user).
         bool Listed(RE::Actor* a_actor, RE::PlayerCharacter* a_player)
         {
-            return a_actor && a_actor != a_player && a_actor->GetActorBase() && !a_actor->IsDeleted() && !a_actor->IsDisabled();
+            return a_actor && a_actor != a_player && a_actor->GetActorBase() && !a_actor->IsDeleted() && !a_actor->IsDisabled() &&
+                   !RealMenu::IsChildActor(a_actor);
         }
 
         // Main thread: the actors of a_mode, nearest first.
@@ -93,8 +100,53 @@ namespace Logging
             return found;
         }
 
-        // A row for a loaded actor.
-        Row ActorRow(RE::Actor* a_actor, const std::string& a_state, bool a_lf)
+        // 0.4.219 (user: filter by mod): the plugin that defines her NPC record; a base made while playing (FF...): the
+        // plugin that placed her reference; neither: "(made while playing)".
+        std::string PluginOf(RE::TESForm* a_base, RE::TESForm* a_ref)
+        {
+            for (auto form : { a_base, a_ref }) {
+                if (form && form->GetFormID() < 0xFF000000) {
+                    if (auto file = form->GetFile(0)) {
+                        return std::string(file->GetFilename());
+                    }
+                }
+            }
+            return "(made while playing)";
+        }
+
+        // 0.4.217 (user): the relationship rank of a_npc with the player, as GetRelationshipRank names it. No relationship
+        // record = Acquaintance (rank 0, the game's default). A leveled actor's made-up base: its template's too.
+        // 0.4.220 (user: Reavers listed Acquaintance attacked): a_actor hostile to the player (the game's own check,
+        // Actor::IsHostileToActor ID 37537: factions, crime, combat; null process checked) = "Hostile".
+        std::string RelationName(RE::TESNPC* a_npc, RE::Actor* a_actor = nullptr)
+        {
+            if (auto player = RE::PlayerCharacter::GetSingleton(); a_actor && player && a_actor != player && a_actor->IsHostileToActor(player)) {
+                return "Hostile";
+            }
+            static constexpr const char* kNames[] = { "Lover", "Ally", "Confidant", "Friend", "Acquaintance", "Rival", "Foe", "Enemy", "Archnemesis" };
+            auto player = RE::PlayerCharacter::GetSingleton();
+            auto me = player ? player->GetActorBase() : nullptr;
+            if (!a_npc || !me) {
+                return "?";
+            }
+            for (auto npc : { a_npc, a_npc->faceNPC }) {
+                if (!npc) {
+                    continue;
+                }
+                auto rel = RE::BGSRelationship::GetRelationship(npc, me);
+                if (!rel) {
+                    rel = RE::BGSRelationship::GetRelationship(me, npc);
+                }
+                if (rel) {
+                    const auto level = static_cast<std::size_t>(rel->level.get());
+                    return level < std::size(kNames) ? kNames[level] : "?";
+                }
+            }
+            return "Acquaintance";
+        }
+
+        // A row for an actor reference (a_loaded false: Find list, her 3D not loaded).
+        Row ActorRow(RE::Actor* a_actor, const std::string& a_state, bool a_lf, bool a_loaded = true)
         {
             auto base = a_actor->GetActorBase();
             Row  r;
@@ -102,27 +154,55 @@ namespace Logging
             r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(no name)";
             r.sex = base && base->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_actor->GetRace());
+            r.relation = RelationName(base, a_actor);
+            r.plugin = PluginOf(base, a_actor);
             r.baseId = base ? std::format("{:08X}", base->GetFormID()) : "?";
             r.refId = std::format("{:08X}", a_actor->GetFormID());
             r.location = LocationName(a_actor);
             r.state = a_state;
             r.lf = a_lf;
+            r.loaded = a_loaded;
             return r;
         }
 
-        // A row for an NPC that is not loaded (only her base record is known).
-        Row BaseRow(RE::TESNPC* a_npc, bool a_lf)
+        // A row for an NPC that is not loaded (her base record; a_ref: her reference if the game holds one, else 0).
+        Row BaseRow(RE::TESNPC* a_npc, bool a_lf, RE::FormID a_ref)
         {
             Row r;
+            r.ref = a_ref;
+            r.loaded = false;
             r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(no name)";
             r.sex = a_npc->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_npc->race);
+            r.relation = RelationName(a_npc, a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr);
+            r.plugin = PluginOf(a_npc, a_ref ? RE::TESForm::LookupByID(a_ref) : nullptr);
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
-            r.refId = "-";
+            r.refId = a_ref ? std::format("{:08X}", a_ref) : "-";
             r.location = "not loaded";
             r.state = "Modified";
             r.lf = a_lf;
             return r;
+        }
+
+        // Main thread (0.4.212): every actor reference in the all-forms map that the lists show (not the player /
+        // disabled / deleted, has a base NPC).
+        std::vector<RE::Actor*> AllActors()
+        {
+            std::vector<RE::Actor*> out;
+            auto                    player = RE::PlayerCharacter::GetSingleton();
+            const auto& [map, lock] = RE::TESForm::GetAllForms();
+            if (!map || !player) {
+                return out;
+            }
+            RE::BSReadLockGuard guard{ lock.get() };
+            for (auto& [id, form] : *map) {
+                if (form && form->GetFormType() == RE::FormType::ActorCharacter) {
+                    if (auto actor = form->As<RE::Actor>(); Listed(actor, player)) {
+                        out.push_back(actor);
+                    }
+                }
+            }
+            return out;
         }
 
         // Main thread: every actor with 3D data in the process lists, by her base and her base's face NPC.
@@ -195,6 +275,8 @@ namespace Logging
                 const auto start = std::chrono::steady_clock::now();
                 const auto forms = RealMenu::ModifiedForms();
                 const auto loaded = LoadedByBase();
+                std::unordered_map<RE::FormID, RE::FormID> refs;  // 0.4.212: base / face NPC -> a reference (Teleport)
+                bool                                       refsMade = false;
                 for (const auto& m : forms) {
                     auto form = RE::TESForm::LookupByID(m.id);
                     auto actor = form ? form->As<RE::Actor>() : nullptr;
@@ -207,7 +289,19 @@ namespace Logging
                     if (actor && actor->Is3DLoaded() && !actor->IsDisabled()) {
                         rows.push_back(ActorRow(actor, "Modified", m.lf));
                     } else if (npc) {
-                        rows.push_back(BaseRow(npc, m.lf));
+                        if (!actor && !refsMade) {
+                            refsMade = true;
+                            for (auto a : AllActors()) {
+                                if (auto b = a->GetActorBase()) {
+                                    refs.emplace(b->GetFormID(), a->GetFormID());
+                                    if (auto face = b->GetRootFaceNPC(); face && face != b) {
+                                        refs.emplace(face->GetFormID(), a->GetFormID());
+                                    }
+                                }
+                            }
+                        }
+                        const auto it = refs.find(npc->GetFormID());
+                        rows.push_back(BaseRow(npc, m.lf, actor ? actor->GetFormID() : it != refs.end() ? it->second : 0));
                     }
                 }
                 std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
@@ -224,6 +318,37 @@ namespace Logging
         });
     }
 
+    void ScanAll()
+    {
+        g_allBuilt = true;
+        if (g_allScanning.exchange(true)) {
+            return;
+        }
+        SKSE::GetTaskInterface()->AddTask([]() {
+            std::vector<Row> rows;
+            try {
+                const auto        start = std::chrono::steady_clock::now();
+                const auto        actors = AllActors();
+                std::vector<bool> lf;
+                const auto        states = RealMenu::LookStates(actors, &lf);
+                rows.reserve(actors.size());
+                for (std::size_t i = 0; i < actors.size(); ++i) {
+                    rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i], actors[i]->Is3DLoaded()));
+                }
+                std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
+                const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                logger::info("Logging: Find list - {} actor(s) ({:.1f} ms)", rows.size(), ms);
+            } catch (const std::exception& e) {
+                logger::warn("Logging: Find list failed - {}", e.what());
+            }
+            {
+                std::lock_guard lock(g_lock);
+                g_allRows = std::move(rows);
+            }
+            g_allScanning = false;
+        });
+    }
+
     void RescanSoon(int a_ms)
     {
         if (!g_pageShown.load()) {
@@ -233,6 +358,9 @@ namespace Logging
             std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
             Rescan();
             ScanModified();
+            if (g_allBuilt.load()) {
+                ScanAll();  // 0.4.216 (user video 2026-11-27 20-27-07): the Find list's State after a Done / reset too
+            }
         }).detach();
     }
 
@@ -241,6 +369,8 @@ namespace Logging
     bool Scanning() { return g_scanning.load(); }
 
     bool ScanningModified() { return g_modScanning.load(); }
+
+    bool ScanningAll() { return g_allScanning.load(); }
 
     std::vector<Row> Rows()
     {
@@ -252,6 +382,12 @@ namespace Logging
     {
         std::lock_guard lock(g_lock);
         return g_modRows;
+    }
+
+    std::vector<Row> AllRows()
+    {
+        std::lock_guard lock(g_lock);
+        return g_allRows;
     }
 
     namespace

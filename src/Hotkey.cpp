@@ -3,14 +3,19 @@
 // Skin / Preset") and "Reset NPC" (0.4.71; an NPC with no Lazy Followers preset) for that NPC. 0.4.166: "Reset race
 // look" - only while RaceMenu is open (on an NPC; 0.4.167 the player's own too): the look for the race on now back to
 // the menu's start. 0.4.167: "Leave and undo" - race / sex / look back to the menu's start, then the menu closes.
+// 0.4.191: "RaceMenu Undo" / "RaceMenu Redo" - one look step back / forward (RaceSwitch::Undo / Redo), menu open only.
+// 0.4.217 (user, like Lazy Followers NG): "Open Window" - the mod's pages in their own window (Menu::ToggleWindow, a UI
+// task); it closes the window whenever pressed, opens it only when a hotkey may fire (Allowed).
 // Like Lazy Followers NG: the keyboard is read straight from Windows (GetAsyncKeyState) on its own thread ~100 times a
 // second; a key is a Windows virtual key + Ctrl / Shift / Alt. Binding: a key button starts a capture, the next key
 // pressed (with the Ctrl / Shift / Alt held then) is bound, Esc cancels. One key per hotkey. Stored in
-// Data\SKSE\Plugins\ShowRaceMenuNPC.json.
+// Data\SKSE\Plugins\ShowRaceMenuNPC\ShowRaceMenuNPC.json (0.4.206; before: Data\SKSE\Plugins\ShowRaceMenuNPC.json).
 
 #include "Hotkey.h"
 
 #include "Edit.h"
+#include "Inventory.h"
+#include "Menu.h"
 #include "Papyrus.h"
 #include "RaceSwitch.h"
 #include "RealMenu.h"
@@ -19,7 +24,9 @@ namespace Hotkey
 {
     namespace
     {
-        constexpr const char* kSettingsFile = "Data/SKSE/Plugins/ShowRaceMenuNPC.json";
+        // 0.4.206 (user: the mod's files in its own folder): was Data/SKSE/Plugins/ShowRaceMenuNPC.json (moved on load).
+        constexpr const char* kSettingsFile = "Data/SKSE/Plugins/ShowRaceMenuNPC/ShowRaceMenuNPC.json";
+        constexpr const char* kOldSettingsFile = "Data/SKSE/Plugins/ShowRaceMenuNPC.json";
 
         // Every hotkey: its settings name and log name.
         struct Entry
@@ -31,17 +38,27 @@ namespace Hotkey
         constexpr Entry kEntries[] = {
             { Key::kPlayerMenu, "showRaceMenu", "Show RaceMenu" },
             { Key::kNpcMenu, "showRaceMenuNpc", "Show RaceMenu on NPC" },
-            { Key::kRestore, "restoreOriginal", "Reset Lazy Follower" },
-            { Key::kResetNpc, "resetNpc", "Reset NPC" },
+            { Key::kRestore, "restoreOriginal", "Reset NPC" },  // 0.4.177: one reset for both (was "Reset Lazy Follower")
+            { Key::kResetNpc, "resetNpc", "Reset NPC (old key)" },
             { Key::kRaceReset, "resetRaceLook", "RaceMenu Reset Look" },
             { Key::kLeaveUndo, "leaveUndo", "RaceMenu Leave" },
+            { Key::kDefaultReset, "defaultRaceReset", "RaceMenu Default Race/Sex Reset" },
+            { Key::kUndo, "raceMenuUndo", "RaceMenu Undo" },  // 0.4.191
+            { Key::kRedo, "raceMenuRedo", "RaceMenu Redo" },
+            { Key::kOpenWindow, "openWindow", "Open Window" },  // 0.4.217
+            { Key::kOpenInventory, "openInventory", "Open Inventory" },  // 0.4.279
         };
 
-        std::array<std::atomic<std::uint64_t>, 6> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 11> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<bool>, 5>          g_options{ true, true, true, true, true };  // 0.4.180: per Option, on by default
+        constexpr const char*                     kOptionIds[5] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // 0.4.227: + 3rd
+            "fullInventoryPlayer", "fullInventoryNpc" };  // 0.4.279
         std::atomic<bool>                         g_capturing{ false };
         std::atomic<Key>                          g_captureFor{ Key::kPlayerMenu };
         std::atomic<bool>                         g_capturePrimed{ false };  // first read of a capture done
         std::array<bool, 256>                     g_prev{};                  // poll thread only: last poll's key states
+        std::mutex                                g_textLock;                // 0.4.273: guards g_texts
+        std::map<std::string, std::string>        g_texts;                   // 0.4.273: UI settings as text ("ui")
 
         // Binding <-> one atomic value.
         std::uint64_t Pack(Binding a_b) { return static_cast<std::uint64_t>(a_b.vk) | static_cast<std::uint64_t>(a_b.mods) << 32; }
@@ -56,6 +73,15 @@ namespace Hotkey
                     const auto b = Get(e.key);
                     root["hotkeys"][e.id] = { { "vk", b.vk }, { "mods", b.mods } };
                 }
+                for (std::size_t i = 0; i < g_options.size(); ++i) {  // 0.4.180
+                    root["options"][kOptionIds[i]] = g_options[i].load();
+                }
+                {
+                    std::lock_guard lock(g_textLock);  // 0.4.273
+                    for (const auto& [id, text] : g_texts) {
+                        root["ui"][id] = text;
+                    }
+                }
                 std::filesystem::create_directories(std::filesystem::path(kSettingsFile).parent_path());
                 std::ofstream out(kSettingsFile, std::ios::trunc);
                 out << root.dump(2);
@@ -64,15 +90,51 @@ namespace Hotkey
             }
         }
 
+        // 0.4.206: the settings file from before 0.4.206 moved into the mod's folder (only when the new one is missing).
+        void MoveOldSettings()
+        {
+            std::error_code ec;
+            if (std::filesystem::exists(kSettingsFile, ec) || !std::filesystem::exists(kOldSettingsFile, ec)) {
+                return;
+            }
+            std::filesystem::create_directories(std::filesystem::path(kSettingsFile).parent_path(), ec);
+            if (std::filesystem::copy_file(kOldSettingsFile, kSettingsFile, ec) && !ec) {
+                std::filesystem::remove(kOldSettingsFile, ec);
+                logger::info("Hotkey: settings moved from {} to {}", kOldSettingsFile, kSettingsFile);
+            } else {
+                logger::warn("Hotkey: settings not moved to {} ({}) - the old file is read", kSettingsFile, ec.message());
+            }
+        }
+
         // Reads the hotkeys from the settings file (missing = none).
         void Load()
         {
             try {
+                MoveOldSettings();
                 std::ifstream in(kSettingsFile);
+                if (!in) {
+                    in.open(kOldSettingsFile);  // 0.4.206: the move failed
+                }
                 if (!in) {
                     return;
                 }
                 const auto root = nlohmann::json::parse(in, nullptr, false);
+                if (root.is_object() && root.contains("options") && root["options"].is_object()) {  // 0.4.180
+                    for (std::size_t i = 0; i < g_options.size(); ++i) {
+                        const auto& o = root["options"];
+                        if (o.contains(kOptionIds[i]) && o[kOptionIds[i]].is_boolean()) {
+                            g_options[i] = o[kOptionIds[i]].get<bool>();
+                        }
+                    }
+                }
+                if (root.is_object() && root.contains("ui") && root["ui"].is_object()) {  // 0.4.273
+                    std::lock_guard lock(g_textLock);
+                    for (const auto& [id, text] : root["ui"].items()) {
+                        if (text.is_string()) {
+                            g_texts[id] = text.get<std::string>();
+                        }
+                    }
+                }
                 if (!root.is_object() || !root.contains("hotkeys") || !root["hotkeys"].is_object()) {
                     return;
                 }
@@ -177,19 +239,24 @@ namespace Hotkey
                 }
                 break;
             case Key::kRestore:
-                if (auto npc = HotkeyNpc()) {
-                    logger::info("Hotkey: Reset Lazy Follower");
-                    RealMenu::RestoreErinSkin(npc);
-                }
-                break;
-            case Key::kResetNpc:
+            case Key::kResetNpc:  // 0.4.177: one reset - RestoreErinSkin picks Lazy Follower or any NPC
                 if (auto npc = HotkeyNpc()) {
                     logger::info("Hotkey: Reset NPC");
-                    RealMenu::ResetNpc(npc);
+                    RealMenu::RestoreErinSkin(npc);
                 }
                 break;
             case Key::kRaceReset:  // inside the menu only (Poll)
             case Key::kLeaveUndo:
+            case Key::kDefaultReset:
+            case Key::kUndo:
+            case Key::kRedo:
+            case Key::kOpenWindow:  // 0.4.217: in Poll (it also closes the window)
+                break;
+            case Key::kOpenInventory:  // 0.4.279: the NPC under the crosshair (Poll closes an inventory it opened)
+                if (auto npc = HotkeyNpc()) {
+                    logger::info("Hotkey: Open Inventory");
+                    Inventory::Open(npc);
+                }
                 break;
             }
         }
@@ -263,11 +330,34 @@ namespace Hotkey
                     if (std::ranges::find(fired, Key::kRaceReset) != fired.end() && ui &&
                         ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
                         logger::info("Hotkey: RaceMenu Reset Look");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::ResetRaceLook(); });
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::ResetToStartLook(); });  // 0.4.278
                     }
                     if (std::ranges::find(fired, Key::kLeaveUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
                         logger::info("Hotkey: RaceMenu Leave");
                         SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::LeaveAndUndo(); });
+                    }
+                    if (std::ranges::find(fired, Key::kDefaultReset) != fired.end() && ui &&
+                        ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {  // 0.4.180
+                        logger::info("Hotkey: RaceMenu Default Race/Sex Reset");
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::DefaultRaceLook(); });
+                    }
+                    if (std::ranges::find(fired, Key::kUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {  // 0.4.191
+                        logger::info("Hotkey: RaceMenu Undo");
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Undo(); });
+                    }
+                    if (std::ranges::find(fired, Key::kRedo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                        logger::info("Hotkey: RaceMenu Redo");
+                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Redo(); });
+                    }
+                    // 0.4.217: Open Window closes our window any time, opens it only when hotkeys may fire
+                    if (std::ranges::find(fired, Key::kOpenWindow) != fired.end() && !(ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME))) {
+                        const bool mayOpen = Allowed();
+                        SKSE::GetTaskInterface()->AddUITask([mayOpen]() { Menu::ToggleWindow(mayOpen); });
+                    }
+                    // 0.4.279: Open Inventory again while the inventory it opened is up (the game is paused then) closes it
+                    if (std::ranges::find(fired, Key::kOpenInventory) != fired.end() && Inventory::CloseOpened()) {
+                        logger::info("Hotkey: Open Inventory - closed the inventory it opened");
+                        return;
                     }
                     if (!Allowed()) {
                         return;
@@ -297,9 +387,10 @@ namespace Hotkey
                 }
             }
         }).detach();
-        logger::info("Hotkey reader started (Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset Lazy Follower: {}, Reset NPC: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {})",
-            Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)), Name(Get(Key::kRaceReset)),
-            Name(Get(Key::kLeaveUndo)));
+        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
+            Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
+            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), GetOption(Option::kConfirmPresets) ? "on" : "off",
+            GetOption(Option::kConfirmSculpt) ? "on" : "off", GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 
     // The key bound to a hotkey.
@@ -383,5 +474,41 @@ namespace Hotkey
             out += std::format("Key 0x{:02X}", a_binding.vk);
         }
         return out;
+    }
+
+    // 0.4.217: a key button waits for a key (our window's Esc must not close it then).
+    bool CapturingAny()
+    {
+        return g_capturing.load();
+    }
+
+    // 0.4.180: an on / off option (Logging page checkbox).
+    bool GetOption(Option a_option)
+    {
+        return g_options[static_cast<std::size_t>(a_option)].load();
+    }
+
+    // 0.4.180: sets an option and saves the settings file.
+    void SetOption(Option a_option, bool a_on)
+    {
+        g_options[static_cast<std::size_t>(a_option)] = a_on;
+        Save();
+        logger::info("Hotkey: option {} {}", kOptionIds[static_cast<std::size_t>(a_option)], a_on ? "on" : "off");
+    }
+
+    std::string GetText(const std::string& a_id)
+    {
+        std::lock_guard lock(g_textLock);
+        const auto      it = g_texts.find(a_id);
+        return it != g_texts.end() ? it->second : std::string();
+    }
+
+    void SetText(const std::string& a_id, const std::string& a_text)
+    {
+        {
+            std::lock_guard lock(g_textLock);
+            g_texts[a_id] = a_text;
+        }
+        Save();
     }
 }

@@ -9,8 +9,14 @@ namespace RaceSwitch
     // Plugin load (0.4.130): the co-save callbacks for the kept race / sex looks.
     void InstallSave();
 
+    // 0.4.227, kNewGame: option "Keep Modified NPC into a New Save" off -> every own look file is set aside
+    // (.srmnpc.later, like a load of a save made before them) so the new game starts NPCs with their plugin look.
+    void NewGame();
+
     // kPostPostLoad (0.4.132): MuErinRace's interface (for an Erin LF follower's Erin preset after a switch to Erin).
     void InitErin();
+    // 0.4.188: main thread - ErinRace checks a_actor's "is Erin" again (it keeps that answer per actor; interface [5]).
+    void ErinReverify(RE::Actor* a_actor, std::string_view a_why);
 
     // 0.4.162: 1.5 s later (main thread), if she is still an Erin race with 3D, only the Erin skin (SkinID) of her Erin
     // preset .ini (file name in Data/SKSE/Plugins/ErinRace/Preset) is loaded through MuErinRace's interface - ErinRace
@@ -21,7 +27,9 @@ namespace RaceSwitch
     // 0.4.172: the races an actor has a kept look of (from the save). Main thread.
     std::vector<RE::FormID> KeptRacesOf(RE::FormID a_ref);
 
-    void LoadErinSkinLater(RE::Actor* a_actor, const std::string& a_preset, std::string_view a_why);
+    // 0.4.264: a_updateBody = also ErinRace.UpdateSkin (body follows the skin) - only when the actor stays Erin; after a
+    // race change back to Erin, ErinRace's own setup does the body and an extra UpdateSkin left TWO Erin heads (Ciel).
+    void LoadErinSkinLater(RE::Actor* a_actor, const std::string& a_preset, std::string_view a_why, bool a_updateBody = false);
 
     // 0.4.131: the kept race / sex looks of one actor (ref form ID) dropped - Reset NPC / Reset Lazy Follower. a_why: log.
     void ForgetActor(RE::FormID a_ref, std::string_view a_why);
@@ -30,16 +38,46 @@ namespace RaceSwitch
     // player's own too): the look for the race + sex now goes back to what it was when the menu opened on it / first
     // got to it (hotkey).
     void ResetRaceLook();
+    // 0.4.180: UI thread, RaceMenu open - the race + sex the actor is on now back to the race's defaults (hotkey).
+    void DefaultRaceLook();
 
     // 0.4.167 (user: a hotkey to leave the menu and undo everything), UI thread, while RaceMenu is open (player or NPC):
     // sex and race back to the ones the menu opened on, their start look, then the menu closes like Done (no name box)
     // and this session's race / sex looks are not kept. Steps ~2.5 s apart.
     void LeaveAndUndo();
 
+    // 0.4.278 (hotkey RaceMenu Reset Look, user 2026-12-03): back to her look at the menu's open - sex, race, then that
+    // race's start look; the menu stays open. UI thread.
+    void ResetToStartLook();
+
+    // 0.4.191 (user 2026-11-26: RaceMenu Undo / Redo, player + NPC, race / sex too): any thread - a change in the open
+    // RaceMenu (a_what: the menu call / mod event, for the log). When nothing changes for a moment her look is kept as
+    // one undo step (up to 100 per menu session).
+    // 0.4.194: RaceMenu mod events / preset loads (not RSM_SliderChange - the slider's menu call is its entry). UI thread.
+    void NoteUndoEdit(std::string_view a_what);
+    // 0.4.194: every panel -> game call while RaceMenu is open, before the game handles it (Probe's FxDelegate hook,
+    // UI thread): a slider move (its value before / after) or another change (her look before / after).
+    void NoteMenuCall(const char* a_method, const RE::GFxValue* a_args, std::uint32_t a_argCount);
+
+    // 0.4.198, UI thread, right before a Presets-tab load (a_path; this plugin's own SRMNPC_ files are skipped): bones
+    // that lose all their skee keys in the load are set back 1 s later (scale 1, old offsets off) - skee leaves them drawn.
+    void BeforePresetLoad(std::string_view a_path);
+    // UI thread, RaceMenu open (hotkeys): the look one step back / forward; a step on another race / sex switches the
+    // menu there first (its own ChangeSex / ChangeRace, ~2.5 s each).
+    void Undo();
+    void Redo();
+
+    // 0.4.174 (user: Leave left her "Modified"): true once if the menu's last close was a Leave and undo (set when the
+    // close event is seen, before RealMenu's End task runs; cleared by this call and by the next menu open).
+    bool TakeLeftByUndo();
+
     // 0.4.149: Reset NPC - every skee body slider value and node transform on the actor taken off (a preset load in a
     // session leaves them: RaceMenu, OBody, MuSE keys; mods that set their own put them back on her next 3D load).
     // Main thread. Returns the number of body slider values taken off.
     std::size_t ClearBody(RE::Actor* a_actor);
+
+    // 0.4.202: Reset NPC - The New Gentleman's genital size + addon back to TNG's defaults (its Papyrus calls). Main thread.
+    void ResetTng(RE::Actor* a_actor);
 
     // kDataLoaded: hooks the menu's ChangeRace / ChangeSex handlers (bytes checked) and watches the menu close.
     void Install();

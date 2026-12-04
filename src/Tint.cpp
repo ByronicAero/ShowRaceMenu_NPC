@@ -55,13 +55,13 @@ namespace Tint
         return name;
     }
 
-    bool ExportFaceTint(RE::Actor* a_actor, const std::filesystem::path& a_file, std::string& a_error)
+    bool ExportFaceTint(RE::Actor* a_actor, const std::filesystem::path& a_file, std::string& a_error, bool a_premade)
     {
         if (!a_actor) {
             a_error = "no actor";
             return false;
         }
-        auto path = LoadedTintPath(a_actor);
+        auto path = a_premade ? std::string() : LoadedTintPath(a_actor);  // 0.4.247: a_premade -> the FaceGen file below
         if (!path.empty()) {
             // Already our own file (an earlier session on this NPC): nothing to copy, it must not be truncated.
             std::string lowPath = path, lowFile = a_file.filename().string();

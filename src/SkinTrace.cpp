@@ -11,6 +11,12 @@
 // Moments come from RealMenu (open, after colour / paint edits, Done, 1 / 3 / 6 s after) and from her 3D load later.
 // 0.4.86: `Skin: PLAYER` lines too (the player's own tint list, user's pale-face-after-load bug): every RaceMenu open /
 // close (+3 s), game save, 2 / 10 / 20 s after a load. 0.4.87: + RaceMenu.psc's own copy (what the save keeps).
+// 0.4.224: + face block (her face vertex block, made by skee? skee's paint source shape) and each frozen overlay's block;
+// + a line 1 s after a face slider (Docs/facepaint-playertint-structure.md 5.2).
+// 0.4.234 (user: "is there a way to dig deeper?"): + head (baked FaceGen head or built at runtime), hair colour form +
+// value, the colour on her hair / brow meshes (HairTint), body colour read from the body mesh (not a paint shape).
+// 0.4.254 (Docs/oskin-structure.md 7.1): `Skin3D:` dump - every skin / eye mesh of her 3D (head vs body: texture set,
+// loaded textures, face tint, body colour) + a compare line; at open, Skin Texture, Erin extra preset, Done, resets.
 // Off: set kOn = false.
 
 #include "SkinTrace.h"
@@ -101,6 +107,66 @@ namespace SkinTrace
         {
             auto dyn = a_geo ? a_geo->AsDynamicTriShape() : nullptr;
             return dyn ? dyn->GetDynamicTrishapeRuntimeData().dynamicData : nullptr;
+        }
+
+        // 0.4.224: what skee64's NiAllocate_Hooked writes in front of a vertex block it made (inside BSDynamicTriShape::
+        // CreateClone D385B0): [-0x10] refcount, [-0x8] 0. skee shares only such blocks with face paint, others get a
+        // frozen copy. Heuristic read, page checked first: "skee block (refs N)" / "not skee's" / "unreadable" / "-".
+        std::string BlockState(const void* a_block)
+        {
+            if (!a_block) {
+                return "-";
+            }
+            const auto               head = reinterpret_cast<std::uintptr_t>(a_block) - 0x10;
+            MEMORY_BASIC_INFORMATION mbi{};
+            constexpr DWORD          readable = PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE;
+            if (!VirtualQuery(reinterpret_cast<const void*>(head), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+                (mbi.Protect & readable) == 0 || (mbi.Protect & PAGE_GUARD) != 0 ||
+                head + 0x10 > reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize) {
+                return "unreadable";
+            }
+            const auto refs = *reinterpret_cast<const std::uintptr_t*>(head);
+            const auto zero = *reinterpret_cast<const std::uintptr_t*>(head + 8);
+            return refs >= 1 && refs <= 64 && zero == 0 ? std::format("skee block (refs {})", refs) : "not skee's";
+        }
+
+        // 0.4.224: the face shape skee copies / shares for face paint (SKSETaskInstallFaceOverlay::Run): her face node's
+        // child named after her CURRENT Face head part, its first FaceGen-shaded geometry. Null if none.
+        RE::BSGeometry* SkeeFaceSource(RE::Actor* a_actor)
+        {
+            auto npc = a_actor->GetActorBase();
+            auto faceNode = a_actor->GetFaceNode();
+            auto part = npc && faceNode ? npc->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFace) : nullptr;
+            auto node = part ? faceNode->GetObjectByName(part->formEditorID) : nullptr;
+            if (!node) {
+                return nullptr;
+            }
+            RE::BSGeometry* found = nullptr;
+            RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
+                auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+                auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+                if (shader && shader->material && shader->material->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen) {
+                    found = a_geo;
+                    return RE::BSVisit::BSVisitControl::kStop;
+                }
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+            return found;
+        }
+
+        // 0.4.224: " | face block ..." part (Docs/facepaint-playertint-structure.md 5.2): her face's vertex block and
+        // whether skee made it, and whether skee's face-paint source shape is the same face.
+        std::string FaceBlockPart(RE::Actor* a_actor, const Face& a_face)
+        {
+            const auto faceData = DynData(a_face.geo);
+            auto       skee = SkeeFaceSource(a_actor);
+            const auto skeeData = DynData(skee);
+            std::string src = !skee ? "none" :
+                              skee == a_face.geo ? "same shape" :
+                                                   std::format("OTHER shape '{}' block {:X} {}", skee->name.c_str(),
+                                                       reinterpret_cast<std::uintptr_t>(skeeData), BlockState(skeeData));
+            return std::format(" | face block {:X} {}, skee's paint source: {}", reinterpret_cast<std::uintptr_t>(faceData),
+                BlockState(faceData), src);
         }
 
         // " | face ..." part: her tint texture and whether it is the player's.
@@ -256,6 +322,10 @@ namespace SkinTrace
                 auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
                 auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
                 auto mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+                const std::string_view name = a_geo->name.c_str() ? a_geo->name.c_str() : "";
+                if (name.find("[Ovl") != std::string_view::npos || name.find("[SOvl") != std::string_view::npos) {
+                    return RE::BSVisit::BSVisitControl::kContinue;  // 0.4.234: a paint shape, not her body
+                }
                 if (mat && mat->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
                     const auto& c = static_cast<RE::BSLightingShaderMaterialFacegenTint*>(mat)->tintColor;
                     out = std::format(" | body '{}' {:02X}{:02X}{:02X}", a_geo->name.c_str(), static_cast<int>(c.red * 255.0f + 0.5f),
@@ -264,6 +334,49 @@ namespace SkinTrace
                 }
                 return RE::BSVisit::BSVisitControl::kContinue;
             });
+            return out;
+        }
+
+        // 0.4.234: " | head ... | hair ..." part: baked FaceGen head (tint from facegendata) or built at runtime, her hair
+        // colour form + value, and the colour each hair-tinted mesh on her face node shows (hair, hairline, brows).
+        std::string HeadHairPart(RE::Actor* a_actor, const Face& a_face)
+        {
+            std::string out;
+            const auto  tint = TexName(FaceTint(a_face));
+            std::string low = tint;
+            for (auto& c : low) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            // 0.4.235: read from her face's colour texture (not the head mesh): a render can sit on a baked head too
+            out += std::format(" | face colours from {}", low.find("facegendata") != std::string::npos ? "its FaceGen file (baked)" :
+                                                          low.find("chargen") != std::string::npos      ? "a preset tint file" :
+                                                          low.find("showracemenunpc") != std::string::npos ? "this plugin's render" :
+                                                                                                         "a game render");
+            auto base = a_actor->GetActorBase();
+            auto color = base && base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
+            if (color) {
+                out += std::format(" | hair colour {:08X} {:02X}{:02X}{:02X}", color->GetFormID(), color->color.red, color->color.green,
+                    color->color.blue);
+            } else {
+                out += " | hair colour none";
+            }
+            auto node = a_actor->GetFaceNode();
+            if (!node) {
+                return out;
+            }
+            std::string meshes;
+            RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
+                auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+                auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+                auto mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+                if (mat && mat->GetFeature() == RE::BSShaderMaterial::Feature::kHairTint) {
+                    const auto& c = static_cast<RE::BSLightingShaderMaterialHairTint*>(mat)->tintColor;
+                    meshes += std::format(" {}={:02X}{:02X}{:02X}", a_geo->name.c_str() ? a_geo->name.c_str() : "?",
+                        static_cast<int>(c.red * 255.0f + 0.5f), static_cast<int>(c.green * 255.0f + 0.5f), static_cast<int>(c.blue * 255.0f + 0.5f));
+                }
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+            out += " | hair meshes" + (meshes.empty() ? std::string(" none") : meshes);
             return out;
         }
 
@@ -318,6 +431,10 @@ namespace SkinTrace
                 }
                 const auto  data = DynData(geo);
                 std::string shape = !data ? "static copy" : (faceData && data == faceData ? "follows face" : "OWN buffer (frozen)");
+                if (data && data != faceData) {  // 0.4.224: a skee block here = shared with an OLD face block (candidate C)
+                    shape += std::format(" block {:X} {}{}", reinterpret_cast<std::uintptr_t>(data), BlockState(data),
+                        data == DynData(SkeeFaceSource(a_actor)) ? " = skee's paint source" : "");
+                }
                 out += std::format(" [Ovl{}] {} alpha {:.2f}{} {}", i, tex, mat ? mat->materialAlpha : 0.0f,
                     obj->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? " hidden" : "", shape);
             }
@@ -334,12 +451,91 @@ namespace SkinTrace
             if (!node) {
                 return " | parts: no face node";
             }
+            // 0.4.237 (user: UBE brows light while hair black after Xina; brow mesh tint read dark): every mesh with
+            // hidden flag, shader type, diffuse texture file and tint colour - which one draws what is on screen
             std::string out;
             RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
-                out += std::format(" {}({})", a_geo->name.c_str(), DynData(a_geo) ? "D" : "S");
+                auto        prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+                auto        shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+                auto        mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+                const auto  feature = mat ? mat->GetFeature() : RE::BSShaderMaterial::Feature::kNone;
+                std::string kind = !mat                                                  ? "noshader" :
+                                   feature == RE::BSShaderMaterial::Feature::kHairTint    ? "HairTint" :
+                                   feature == RE::BSShaderMaterial::Feature::kFaceGen     ? "FaceGen" :
+                                   feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint ? "SkinTint" :
+                                                                                            std::format("f{}", static_cast<int>(feature));
+                if (feature == RE::BSShaderMaterial::Feature::kHairTint) {
+                    const auto& c = static_cast<RE::BSLightingShaderMaterialHairTint*>(mat)->tintColor;
+                    kind += std::format(" {:02X}{:02X}{:02X}", static_cast<int>(c.red * 255.0f + 0.5f), static_cast<int>(c.green * 255.0f + 0.5f),
+                        static_cast<int>(c.blue * 255.0f + 0.5f));
+                }
+                const char* tex = mat && mat->textureSet ? mat->textureSet->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr;
+                std::string file = tex && *tex ? std::filesystem::path(tex).filename().string() : "-";
+                // 0.4.240 (UBE brows light while the brow mesh is dark-tinted): drawing details for brow meshes - material
+                // alpha, alpha property, skinning, world position + size, vertex data size
+                std::string extra;
+                const std::string_view geoName = a_geo->name.c_str() ? a_geo->name.c_str() : "";
+                if (geoName.find("Brow") != std::string_view::npos || geoName.find("brow") != std::string_view::npos) {
+                    auto        alphaProp = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kProperty].get();
+                    auto        alpha = alphaProp ? netimmerse_cast<RE::NiAlphaProperty*>(alphaProp) : nullptr;
+                    auto        dyn = a_geo->AsDynamicTriShape();
+                    const auto& b = a_geo->worldBound;
+                    extra = std::format(" [alpha {:.2f}, alphaProp {}, skin {}, at {:.1f} {:.1f} {:.1f} r {:.1f}, data {}]",
+                        mat ? mat->materialAlpha : -1.0f,
+                        alpha ? std::format("{:04X}/{}", alpha->alphaFlags, alpha->alphaThreshold) : std::string("none"),
+                        a_geo->GetGeometryRuntimeData().skinInstance ? "yes" : "NO", b.center.x, b.center.y, b.center.z, b.radius,
+                        dyn ? dyn->GetDynamicTrishapeRuntimeData().dataSize : 0u);
+                }
+                out += std::format(" {}({}{}, {}, {}{})", a_geo->name.c_str(), DynData(a_geo) ? "D" : "S",
+                    a_geo->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? " HIDDEN" : "", kind, file, extra);
                 return RE::BSVisit::BSVisitControl::kContinue;
             });
             return " | parts" + (out.empty() ? std::string(" none") : out);
+        }
+
+        // 0.4.254: a texture path with its leading "textures\" cut ("-" for none).
+        std::string ShortPath(const char* a_path)
+        {
+            if (!a_path || !*a_path) {
+                return "-";
+            }
+            std::string_view p = a_path;
+            if (p.size() > 9 && _strnicmp(p.data(), "textures\\", 9) == 0) {
+                p.remove_prefix(9);
+            }
+            return std::string(p);
+        }
+
+        // 0.4.254: folder of a texture path, lower case ("-" for none) - head vs body compare.
+        std::string FolderOf(const std::string& a_path)
+        {
+            const auto slash = a_path.find_last_of("\\/");
+            if (a_path == "-" || slash == std::string::npos) {
+                return "-";
+            }
+            std::string f = a_path.substr(0, slash);
+            for (auto& c : f) {
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+            return f;
+        }
+
+        // 0.4.254: true if a_obj is a_node or sits under it.
+        bool IsUnder(const RE::NiAVObject* a_obj, const RE::NiAVObject* a_node)
+        {
+            for (auto o = a_obj; o && a_node; o = o->parent) {
+                if (o == a_node) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 0.4.254: 0..1 colour as RRGGBB.
+        std::string Rgb(const RE::NiColor& a_c)
+        {
+            return std::format("{:02X}{:02X}{:02X}", static_cast<int>(a_c.red * 255.0f + 0.5f), static_cast<int>(a_c.green * 255.0f + 0.5f),
+                static_cast<int>(a_c.blue * 255.0f + 0.5f));
         }
 
         // Main thread: the player's line after a_seconds.
@@ -410,15 +606,111 @@ namespace SkinTrace
         const auto face = FaceOf(a_actor);
         std::string line = std::format("Skin: {} [{:08X}] {}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), a_moment);
         line += FacePart(a_actor, face);
+        line += HeadHairPart(a_actor, face);  // 0.4.234
         line += TintsPart(a_tints);
         line += RecordPart(a_actor);
         line += BodyPart(a_actor);
         line += SkeePart(a_actor);
+        line += FaceBlockPart(a_actor, face);  // 0.4.224
         line += PaintPart(a_actor, face);
-        if (a_parts) {
+        if (a_parts || a_moment.find("colour edit") != std::string_view::npos || a_moment.find("Done") != std::string_view::npos) {  // 0.4.237
             line += PartsPart(a_actor);
         }
         logger::info("{}", line);
+    }
+
+    void Dump3D(RE::Actor* a_actor, std::string_view a_moment)
+    {
+        if (!kOn || !a_actor) {
+            return;
+        }
+        auto       root = a_actor->Get3D(false);
+        auto       base = a_actor->GetActorBase();
+        auto       race = a_actor->GetRace();
+        const auto skin = base && base->skin ? base->skin : race ? race->skin : nullptr;
+        const std::string prefix = std::format("Skin3D: {} [{:08X}] {}", a_actor->GetDisplayFullName(), a_actor->GetFormID(), a_moment);
+        if (!root) {
+            logger::info("{} | no 3D", prefix);
+            return;
+        }
+        const auto& q = base ? base->bodyTintColor : RE::Color{};
+        logger::info("{} | race {} | skin {:08X} ({}) | body QNAM {:02X}{:02X}{:02X}", prefix,
+            race && race->GetFormEditorID() ? race->GetFormEditorID() : "?", skin ? skin->GetFormID() : 0u,
+            base && base->skin ? "its own WNAM" : "race skin", q.red, q.green, q.blue);
+        auto        faceNode = a_actor->GetFaceNode();
+        int         overlays = 0;
+        std::string headFolder = "-";
+        std::string bodyFolder = "-";
+        std::string headTint = "-";
+        std::string bodyColour = "-";
+        RE::BSVisit::TraverseScenegraphGeometries(root, [&](RE::BSGeometry* a_geo) {
+            auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+            auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+            auto mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+            const auto feature = mat ? mat->GetFeature() : RE::BSShaderMaterial::Feature::kNone;
+            if (feature == RE::BSShaderMaterial::Feature::kEye) {  // eyes too (Erin Extra Preset "Eyes" bug)
+                auto        set = mat->textureSet.get();
+                const char* d = set ? set->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr;
+                logger::info("Skin3D:   eye '{}'{} | set d={} | loaded d={}", a_geo->name.c_str() ? a_geo->name.c_str() : "",
+                    a_geo->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? " HIDDEN" : "", ShortPath(d), TexName(mat->diffuseTexture.get()));
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            if (feature != RE::BSShaderMaterial::Feature::kFaceGen && feature != RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+                return RE::BSVisit::BSVisitControl::kContinue;  // skin shaders only (as OSkin's Diagnostics)
+            }
+            const std::string_view name = a_geo->name.c_str() ? a_geo->name.c_str() : "";
+            if (name.find("[Ovl") != std::string_view::npos || name.find("[SOvl") != std::string_view::npos) {
+                ++overlays;  // RaceMenu paint shapes: copies of the skin under them
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            const bool  head = IsUnder(a_geo, faceNode);
+            const bool  faceGen = feature == RE::BSShaderMaterial::Feature::kFaceGen;
+            auto        set = mat->textureSet.get();
+            const auto  path = [&](RE::BSTextureSet::Texture a_slot) { return ShortPath(set ? set->GetTexturePath(a_slot) : nullptr); };
+            const auto  diffuse = path(RE::BSTextureSet::Textures::kDiffuse);
+            const bool  hidden = a_geo->GetFlags().any(RE::NiAVObject::Flag::kHidden);
+            std::string line = std::format("Skin3D:   {} '{}' {}{} | set d={} n={} sk={} det={} s={} | loaded d={} n={}", head ? "head" : "body",
+                name, faceGen ? "FaceGen" : "SkinTint", hidden ? " HIDDEN" : "", diffuse, path(RE::BSTextureSet::Textures::kNormal),
+                path(RE::BSTextureSet::Textures::kSubsurfaceTint), path(RE::BSTextureSet::Textures::kDetailMap),
+                path(RE::BSTextureSet::Textures::kSpecular), TexName(mat->diffuseTexture.get()), TexName(mat->normalTexture.get()));
+            if (faceGen) {
+                // the face tint / detail / subsurface sit on the material without a path (OSkin KeepDirectFaceTextures)
+                auto fg = static_cast<RE::BSLightingShaderMaterialFacegen*>(mat);
+                line += std::format(" | tint {} detail {} subsurface {}", TexName(fg->tintTexture.get()), TexName(fg->detailTexture.get()),
+                    TexName(fg->subsurfaceTexture.get()));
+                if (head && !hidden && headFolder == "-") {
+                    headFolder = FolderOf(diffuse);
+                    headTint = TexName(fg->tintTexture.get());
+                }
+            } else {
+                const auto colour = Rgb(static_cast<RE::BSLightingShaderMaterialFacegenTint*>(mat)->tintColor);
+                line += " | colour " + colour;
+                if (!head && !hidden && bodyFolder == "-") {
+                    bodyFolder = FolderOf(diffuse);
+                    bodyColour = colour;
+                }
+            }
+            logger::info("{}", line);
+            return RE::BSVisit::BSVisitControl::kContinue;
+        });
+        logger::info("Skin3D:   compare: head folder {} / body folder {} ({}) | head tint {} | body colour {} | {} paint shapes left out", headFolder,
+            bodyFolder, headFolder == "-" || bodyFolder == "-" ? "one missing" : headFolder == bodyFolder ? "same" : "DIFFERENT", headTint,
+            bodyColour, overlays);
+    }
+
+    void Dump3DLater(RE::ActorHandle a_actor, std::string a_moment, int a_ms)
+    {
+        if (!kOn) {
+            return;
+        }
+        std::thread([a_actor, a_moment = std::move(a_moment), a_ms]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+            SKSE::GetTaskInterface()->AddTask([a_actor, a_moment]() {
+                if (auto actor = a_actor.get()) {
+                    Dump3D(actor.get(), a_moment);
+                }
+            });
+        }).detach();
     }
 
     void LogPlayer(std::string_view a_moment)
@@ -438,7 +730,7 @@ namespace SkinTrace
                 mask->texture ? mask->texture->textureName.c_str() : "" });
         }
         std::string line = std::format("Skin: PLAYER {}", a_moment);
-        line += TintsPart(&tints, "her tints");
+        line += TintsPart(&tints, "tints");
         line += CopyPart(tints);
         if (auto base = player->GetActorBase()) {
             const auto& b = base->bodyTintColor;

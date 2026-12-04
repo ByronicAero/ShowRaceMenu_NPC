@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 0.4.173 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 0.4.287 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 0.4.173
+    VERSION 0.4.287
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -55,6 +55,8 @@ add_commonlibsse_plugin(
         src/RaceSwitch.cpp
         src/Status.cpp
         src/Addr.cpp
+        src/Teleport.cpp
+        src/Inventory.cpp
 )
 
 target_precompile_headers(${PROJECT_NAME} PRIVATE include/PCH.h)
@@ -69,5 +71,7 @@ add_custom_command(
     TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PACKAGE_DIR}/SKSE/Plugins"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:${PROJECT_NAME}>" "${PACKAGE_DIR}/SKSE/Plugins/"
+    # 0.4.284: the vanilla .tri copies (EFM fix, 0.4.245) are no longer shipped (Bethesda files) - kept in
+    # Source/Old/EFM Vanilla Meshes 0.4.245; the fix works when they are installed separately
     VERBATIM
 )

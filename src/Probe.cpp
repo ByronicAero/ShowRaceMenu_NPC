@@ -15,6 +15,7 @@
 
 #include "Probe.h"
 
+#include "RaceSwitch.h"
 #include "RealMenu.h"
 
 #include <MinHook.h>
@@ -412,6 +413,9 @@ namespace Probe
                         DumpPlayerHeadLater("1 s after RaceMenu ChangeHeadPart");
                     }
                 }
+                if (g_raceSexOpen.load() && a_method) {
+                    RaceSwitch::NoteMenuCall(a_method, a_args, a_argCount);  // 0.4.191 / 0.4.194: RaceMenu Undo (player + NPC)
+                }
                 if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeWeight") == 0) {
                     const auto start = std::chrono::steady_clock::now();
                     Original(a_this, a_movie, a_method, a_args, a_argCount);
@@ -667,7 +671,10 @@ namespace Probe
 
         void HookObjects()
         {
-            if (MH_Initialize() != MH_OK) {
+            // 0.4.178: MinHook may be started already (0.4.177's Erin hook at kPostPostLoad) - that is fine; 0.4.177 took
+            // it as a failure and placed none of these hooks (name box at Done, player invisible after an NPC session)
+            const auto init = MH_Initialize();
+            if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
                 logger::error("MinHook did not start - no object hooks");
                 return;
             }
