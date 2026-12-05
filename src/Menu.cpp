@@ -1000,6 +1000,7 @@ namespace Menu
         void __stdcall RenderLogging()
         {
             Logging::PageShown();  // 0.4.146: automatic scans from now on
+            Logging::RefreshLocations();  // 0.5.1: Location column follows the actors (once a second)
             const std::string target = Edit::TargetText();
 
             Section("Target", true);

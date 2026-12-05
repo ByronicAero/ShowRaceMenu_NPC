@@ -366,6 +366,52 @@ namespace Logging
 
     void PageShown() { g_pageShown = true; }
 
+    void RefreshLocations()
+    {
+        static std::atomic<long long> last{ 0 };
+        static std::atomic<bool>      busy{ false };
+        const auto                    now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now - last.load() < 1000 || busy.exchange(true)) {
+            return;
+        }
+        last = now;
+        SKSE::GetTaskInterface()->AddTask([]() {
+            // ref -> location of the loaded listed actors, read without the lock; written back under it
+            std::unordered_map<RE::FormID, std::string> where;
+            std::vector<RE::FormID>                     refs;
+            {
+                std::lock_guard lock(g_lock);
+                for (const auto* list : { &g_rows, &g_modRows, &g_allRows }) {
+                    for (const auto& r : *list) {
+                        if (r.ref && r.loaded) {
+                            refs.push_back(r.ref);
+                        }
+                    }
+                }
+            }
+            for (const auto id : refs) {
+                if (where.contains(id)) {
+                    continue;
+                }
+                auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (actor && actor->Is3DLoaded() && !actor->IsDeleted()) {
+                    where.emplace(id, LocationName(actor));
+                }
+            }
+            {
+                std::lock_guard lock(g_lock);
+                for (auto* list : { &g_rows, &g_modRows, &g_allRows }) {
+                    for (auto& r : *list) {
+                        if (auto it = where.find(r.ref); it != where.end()) {
+                            r.location = it->second;
+                        }
+                    }
+                }
+            }
+            busy = false;
+        });
+    }
+
     bool Scanning() { return g_scanning.load(); }
 
     bool ScanningModified() { return g_modScanning.load(); }

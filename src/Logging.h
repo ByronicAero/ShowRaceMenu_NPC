@@ -54,6 +54,10 @@ namespace Logging
     // only from then on (its first view scans by itself).
     void PageShown();
 
+    // SMF render thread (0.5.1, user: Location column "old place, not updated"): at most once a second, the Location of
+    // every listed actor whose 3D is loaded is read again on the game thread (the rest of the row stays as scanned).
+    void RefreshLocations();
+
     // A scan is running.
     bool Scanning();
     bool ScanningModified();
