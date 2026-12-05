@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.1. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.7. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -44,12 +44,12 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotkey):
 
 - **Logging page**
-  - Pick the NPC (crosshair or console selection), **Open RaceMenu on NPC**, **Reset NPC** (a Lazy Follower gets
-    Reset Lazy Follower).
   - Actors list: scan nearby actors, search, filters, **Modified** tab (NPCs you edited and saved with Done).
     Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC, Teleport to Me / to Actor.
   - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
     NPC into a New Save**; **Full Inventory Player / NPC**.
+  - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Equip / Unequip Key) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
+    taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
   - **Plugin status**: version, every warning / error since the game started, which of the mods above are installed.
 - **Hotkeys page** (each with Clear): Open Window, Show RaceMenu (yourself), Open Inventory (the NPC under the
   crosshair), Show RaceMenu on NPC, Reset NPC, and inside RaceMenu (yours or an NPC's): **Reset Look** (back to the look

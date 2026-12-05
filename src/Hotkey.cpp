@@ -47,9 +47,10 @@ namespace Hotkey
             { Key::kRedo, "raceMenuRedo", "RaceMenu Redo" },
             { Key::kOpenWindow, "openWindow", "Open Window" },  // 0.4.217
             { Key::kOpenInventory, "openInventory", "Open Inventory" },  // 0.4.279
+            { Key::kEquipKey, "equipKey", "Equip / Unequip Key" },        // 0.5.7
         };
 
-        std::array<std::atomic<std::uint64_t>, 11> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 12> g_keys{};  // vk | mods << 32, per Key
         std::array<std::atomic<bool>, 5>          g_options{ true, true, true, true, true };  // 0.4.180: per Option, on by default
         constexpr const char*                     kOptionIds[5] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // 0.4.227: + 3rd
             "fullInventoryPlayer", "fullInventoryNpc" };  // 0.4.279
@@ -251,6 +252,7 @@ namespace Hotkey
             case Key::kUndo:
             case Key::kRedo:
             case Key::kOpenWindow:  // 0.4.217: in Poll (it also closes the window)
+            case Key::kEquipKey:    // 0.5.7: read by Inventory.cpp while clicking
                 break;
             case Key::kOpenInventory:  // 0.4.279: the NPC under the crosshair (Poll closes an inventory it opened)
                 if (auto npc = HotkeyNpc()) {
@@ -286,6 +288,13 @@ namespace Hotkey
                         g_capturing = false;
                         break;
                     }
+                    // 0.5.7: the Equip / Unequip Key may be Ctrl / Shift / Alt alone (the generic keys come before L / R ones)
+                    const bool modAlone = g_captureFor.load() == Key::kEquipKey && (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU);
+                    if (modAlone) {
+                        Set(g_captureFor.load(), { static_cast<std::uint32_t>(vk), 0u });
+                        g_capturing = false;
+                        break;
+                    }
                     if (Bindable(vk)) {
                         Set(g_captureFor.load(), { static_cast<std::uint32_t>(vk), HeldMods(now) });
                         g_capturing = false;
@@ -317,7 +326,7 @@ namespace Hotkey
             std::vector<Key> fired;
             for (const auto& e : kEntries) {
                 const auto b = Get(e.key);
-                if (Usable(b) && now[b.vk] && !g_prev[b.vk] && HeldMods(now) == b.mods) {
+                if (e.key != Key::kEquipKey && Usable(b) && now[b.vk] && !g_prev[b.vk] && HeldMods(now) == b.mods) {  // 0.5.7: held key only
                     fired.push_back(e.key);
                 }
             }
@@ -377,6 +386,7 @@ namespace Hotkey
         if (started.exchange(true)) {
             return;
         }
+        g_keys[static_cast<std::size_t>(Key::kEquipKey)] = Pack({ VK_CONTROL, 0u });  // 0.5.7: default Ctrl (the file may change it)
         Load();
         std::thread([]() {
             for (;;) {
@@ -387,6 +397,7 @@ namespace Hotkey
                 }
             }
         }).detach();
+        logger::info("Hotkey: Equip / Unequip Key: {}", Name(Get(Key::kEquipKey)));  // 0.5.7
         logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
             Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), GetOption(Option::kConfirmPresets) ? "on" : "off",

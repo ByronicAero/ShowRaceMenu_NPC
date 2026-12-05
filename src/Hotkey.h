@@ -19,7 +19,9 @@ namespace Hotkey
         kUndo,          // "RaceMenu Undo" (0.4.191): while RaceMenu is open only
         kRedo,          // "RaceMenu Redo" (0.4.191): while RaceMenu is open only
         kOpenWindow,    // "Open Window" (0.4.217): opens / closes the mod's own window (Menu::ToggleWindow)
-        kOpenInventory  // "Open Inventory" (0.4.279, from Lazy Followers NG): the crosshair NPC's inventory (Inventory::Open)
+        kOpenInventory,  // "Open Inventory" (0.4.279, from Lazy Followers NG): the crosshair NPC's inventory (Inventory::Open)
+        kEquipKey        // "Equip / Unequip Key" (0.5.7): held while clicking in an NPC's trade window (Inventory.cpp); never fires
+                         // on its own; Ctrl / Shift / Alt alone allowed; Ctrl by default, (none) = off
     };
 
     // 0.4.180 (user): on / off options kept in the same settings file (Logging page checkboxes). Both on by default.

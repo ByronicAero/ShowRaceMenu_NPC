@@ -1001,43 +1001,7 @@ namespace Menu
         {
             Logging::PageShown();  // 0.4.146: automatic scans from now on
             Logging::RefreshLocations();  // 0.5.1: Location column follows the actors (once a second)
-            const std::string target = Edit::TargetText();
-
-            Section("Target", true);
-            if (target.empty()) {
-                TextDisabled("No NPC picked");
-            } else {
-                TextColored(kGreen, "%s", target.c_str());  // 0.4.212: green (user)
-            }
-            if (TipButton("Crosshair Target", "The NPC you were looking at when you opened this menu.\n"
-                                              "Her REAL RaceMenu opens when you close this menu.")) {
-                Edit::UseCrosshair();
-            }
-            // 0.4.222 (user): the Console Selection button is gone
-
-            Section("RaceMenu");
-            // 0.4.212 (user): "Open RaceMenu" = your own, "Open RaceMenu on NPC" under it
-            BeginDisabled(Edit::OpenPending());
-            if (TipButton("Open RaceMenu", "Opens RaceMenu on yourself (like the console's showracemenu).\n"
-                                           "It opens when you close this menu.")) {
-                Edit::RequestOpenPlayer();
-            }
-            EndDisabled();
-            BeginDisabled(target.empty() || Edit::OpenPending());
-            if (TipButton("Open RaceMenu on NPC",
-                    "Opens the game's own RaceMenu on the target NPC (its player reads pointed at her).\n"
-                    "Save your game first. It opens when you close this menu.")) {
-                Edit::RequestOpen();
-            }
-            // 0.4.177 (user 2026-11-23): one button for both resets (RestoreErinSkin picks: Lazy Follower or any NPC)
-            if (TipButton("Reset NPC",
-                    "A Lazy Followers follower: puts her Skin Texture (Lazy Followers Erin preset) and her RaceMenu preset\n"
-                    "(colours, makeup, paint, body, head parts...) back to before REAL RaceMenu first saved them, and reloads her.\n"
-                    "Any other NPC: gives her own look back (head parts, face, hair colour, weight, skin colour as her plugin\n"
-                    "has them) and rebuilds her where she stands. Body sliders and overlays are left alone.")) {
-                SKSE::GetTaskInterface()->AddTask([]() { RealMenu::RestoreErinSkin(Edit::Target()); });
-            }
-            EndDisabled();
+            // 0.5.2 (user): the Target and RaceMenu sections are gone (Actors list right-click / hotkeys do the same)
             if (Edit::OpenPending()) {
                 TextColored(kValueBlue, "Opens when you close this menu.");
             }
@@ -1054,7 +1018,7 @@ namespace Menu
             }
 
             // 0.4.180 (user): the Yes / No boxes can be turned off
-            Section("Options");  // 0.4.227 (user): was "Confirm boxes"
+            Section("Options", true);  // 0.4.227 (user): was "Confirm boxes"
             OptionBox("Ask before loading / saving a RaceMenu preset",
                 "RaceMenu's Presets tab (yours and an NPC's): a Yes / No box before Load Preset and Save Preset.", Hotkey::Option::kConfirmPresets);
             OptionBox("Ask before importing / exporting a head (Sculpt)",
@@ -1090,6 +1054,11 @@ namespace Menu
                 "Opens the inventory of the NPC under the crosshair (take / give items, like a follower's trade window - any\n"
                 "living NPC near you). Press it again to close it. Full Inventory options: Logging page.",
                 Hotkey::Key::kOpenInventory);  // 0.4.279
+            HotkeyRow("Equip / Unequip Key",
+                "Hold it and click an item (or press Take / Give) in an NPC's trade window: on the NPC's side the NPC puts it\n"
+                "on / takes it off, on your side it is given to the NPC and put on. Weapons, armor, ammo, torches.\n"
+                "Ctrl, Shift or Alt alone can be used. Ctrl by default; Clear = off.",
+                Hotkey::Key::kEquipKey);  // 0.5.7
             HotkeyRow("Show RaceMenu on NPC",
                 "Opens the REAL RaceMenu on the NPC under the crosshair (nothing happens if there is none).", Hotkey::Key::kNpcMenu);
             // 0.4.177: one reset key (the old 'Reset NPC' key, if set in the file, does the same)

@@ -10,12 +10,22 @@
 //    51874+0xA5) hooked: Full Inventory Player shows every item there too.
 //  - Lazy Followers NG hooks the same calls: a call another plugin already hooked is chained (ours calls theirs), so
 //    both mods work side by side; a call that is not a plain call any more is left alone (warning).
+//  - 0.5.3 (user: "this mod's Full Inventory decides"): a hook that lives in LazyFollowersNG.dll is skipped (ours calls
+//    the game's function), so LF NG's Full Inventory boxes do nothing; ours apply to every NPC trade window
+//    (ContainerMenu NPC mode on a living actor: our Open, LF NG's Open Inventory, a follower's trade).
+//  - 0.5.4 (user, idea from Follower Equip Control - GPLv3, no code copied): in an NPC's trade window, Ctrl (0.5.6;
+//    was Shift) + click / Take / Give on a weapon, armor, ammo or torch: the NPC's side = equip / unequip it on
+//    the NPC (no transfer), your side = give it and equip it on the NPC. Hook: the ContainerMenu transfer (ID 51141).
+//    Just equips - the NPC's AI / outfit may put its own gear back later (user: "just equip").
 // Game 1.6.1170 only (offsets inside the functions).
 
 #include "Inventory.h"
 
 #include "Hotkey.h"
 #include "Papyrus.h"
+
+#include <MinHook.h>
+#include <Windows.h>
 
 namespace Inventory
 {
@@ -145,12 +155,122 @@ namespace Inventory
             return obj && obj->GetFormID() != 0xF && RE::TESForm::LookupByID(obj->GetFormID()) && !g_itemTest(a_entry);
         }
 
-        // The filter calls, hooked (one thunk per call, each chains to its own target): both lists of a ContainerMenu
-        // opened by Open show every item (per option).
+        // A ContainerMenu that is an NPC's inventory: opened by our Open, or (0.5.3) NPC mode on a living actor
+        // (LF NG's Open Inventory, a follower's trade). Pickpocketing (mode 2), bodies and containers are not.
+        bool IsNpcInventory(const ContainerFilter* a_ctx)
+        {
+            if (g_showAll.load() && a_ctx->target->GetFormID() == g_invActor.load()) {
+                return true;
+            }
+            auto actor = a_ctx->target->As<RE::Actor>();
+            return a_ctx->mode == 3 && actor && !actor->IsDead();
+        }
+
+        // 0.5.4 Ctrl + click equip. The transfer's item: InventoryEntryData-like (object first).
+        using TransferFn = bool (*)(RE::ContainerMenu*, RE::TESBoundObject**, std::uint16_t, std::uint8_t);
+        TransferFn g_transfer = nullptr;  // the game's ContainerMenu transfer (51141); a_mode 0 = yours -> NPC, 1 = NPC -> yours
+        using ListUpdateFn = std::uint64_t (*)(RE::ItemList*, RE::Actor*);
+
+        // Weapons, armor, ammo, torches: what Ctrl + click equips.
+        bool Equippable(RE::TESBoundObject* a_obj)
+        {
+            return a_obj && (a_obj->IsWeapon() || a_obj->IsArmor() || a_obj->IsAmmo() || a_obj->GetFormType() == RE::FormType::Light);
+        }
+
+        // The Equip / Unequip Key held (0.5.7: Hotkeys page, Ctrl by default, (none) = off; 0.5.6 Ctrl; 0.5.4 Shift). Keyboard only.
+        bool EquipKeyDown(RE::ContainerMenu* a_menu)
+        {
+            auto&        root = a_menu->GetRuntimeData().root;
+            RE::GFxValue v;
+            if (root.IsObject() && root.GetMember("_platform", &v) && v.IsNumber() && v.GetNumber() != 0.0) {
+                return false;  // gamepad
+            }
+            const auto b = Hotkey::Get(Hotkey::Key::kEquipKey);
+            const auto down = [](int a_vk) { return (GetAsyncKeyState(a_vk) & 0x8000) != 0; };
+            return b.IsSet() && b.vk < 256 && down(static_cast<int>(b.vk)) && (!(b.mods & Hotkey::kModCtrl) || down(VK_CONTROL)) &&
+                   (!(b.mods & Hotkey::kModShift) || down(VK_SHIFT)) && (!(b.mods & Hotkey::kModAlt) || down(VK_MENU));
+        }
+
+        // The living NPC whose trade window a_menu is (NPC mode or our Open), else null.
+        RE::Actor* TradeActor(RE::ContainerMenu* a_menu)
+        {
+            auto ref = RE::TESObjectREFR::LookupByHandle(RE::ContainerMenu::GetTargetRefHandle());
+            auto actor = ref ? ref->As<RE::Actor>() : nullptr;
+            if (!actor || actor->IsPlayerRef() || actor->IsDead()) {
+                return nullptr;
+            }
+            const bool ours = g_showAll.load() && actor->GetFormID() == g_invActor.load();
+            return ours || a_menu->GetContainerMode() == RE::ContainerMenu::ContainerMode::kNPCMode ? actor : nullptr;
+        }
+
+        // True when a_actor wears a_obj (any instance, either hand).
+        bool Wears(RE::Actor* a_actor, RE::TESBoundObject* a_obj)
+        {
+            const auto inv = a_actor->GetInventory([a_obj](RE::TESBoundObject& o) { return &o == a_obj; });
+            const auto it = inv.find(a_obj);
+            return it != inv.end() && it->second.second && it->second.second->IsWorn();
+        }
+
+        // True when a_actor has at least one a_obj.
+        bool Has(RE::Actor* a_actor, RE::TESBoundObject* a_obj)
+        {
+            const auto inv = a_actor->GetInventory([a_obj](RE::TESBoundObject& o) { return &o == a_obj; });
+            const auto it = inv.find(a_obj);
+            return it != inv.end() && it->second.first > 0;
+        }
+
+        // Next frame: both lists of the open trade window rebuilt (worn marks).
+        void RefreshTradeLists(RE::FormID a_actor)
+        {
+            SKSE::GetTaskInterface()->AddTask([a_actor]() {
+                auto ui = RE::UI::GetSingleton();
+                auto menu = ui ? ui->GetMenu<RE::ContainerMenu>() : nullptr;
+                auto list = menu ? menu->GetRuntimeData().itemList : nullptr;
+                auto actor = RE::TESForm::LookupByID<RE::Actor>(a_actor);
+                if (!list || !actor) {
+                    return;
+                }
+                static const auto update = reinterpret_cast<ListUpdateFn>(REL::ID(51031).address());
+                update(list, actor);
+                update(list, RE::PlayerCharacter::GetSingleton());
+            });
+        }
+
+        // The transfer, hooked: Ctrl + click on an equippable item in an NPC's trade window equips it on the NPC.
+        bool TransferHook(RE::ContainerMenu* a_menu, RE::TESBoundObject** a_item, std::uint16_t a_count, std::uint8_t a_mode)
+        {
+            auto obj = a_item ? *a_item : nullptr;
+            auto actor = a_menu && a_count && Equippable(obj) && EquipKeyDown(a_menu) ? TradeActor(a_menu) : nullptr;
+            if (!actor || a_mode > 1) {
+                return g_transfer(a_menu, a_item, a_count, a_mode);
+            }
+            auto eq = RE::ActorEquipManager::GetSingleton();
+            if (a_mode == 1) {  // the NPC's side: toggle, no transfer
+                if (Wears(actor, obj)) {
+                    eq->UnequipObject(actor, obj, nullptr, 1, nullptr, false, false, true, true);
+                    logger::info("Inventory: Ctrl + click - {} [{:08X}] took off {}", actor->GetDisplayFullName(), actor->GetFormID(), obj->GetName());
+                } else {
+                    eq->EquipObject(actor, obj, nullptr, 1, nullptr, false, false, true, true);
+                    logger::info("Inventory: Ctrl + click - {} [{:08X}] put on {}", actor->GetDisplayFullName(), actor->GetFormID(), obj->GetName());
+                }
+                RefreshTradeLists(actor->GetFormID());
+                return false;
+            }
+            const bool given = g_transfer(a_menu, a_item, a_count, a_mode);  // your side: give it, then equip it
+            if (Has(actor, obj)) {
+                eq->EquipObject(actor, obj, nullptr, 1, nullptr, false, false, true, true);
+                logger::info("Inventory: Ctrl + click - gave {} to {} [{:08X}] and equipped it", obj->GetName(), actor->GetDisplayFullName(), actor->GetFormID());
+                RefreshTradeLists(actor->GetFormID());
+            }
+            return given;
+        }
+
+        // The filter calls, hooked (one thunk per call, each chains to its own target): both lists of an NPC's
+        // inventory show every item (per option).
         template <std::size_t I>
         bool ContainerFilterHook(ContainerFilter* a_ctx, RE::InventoryEntryData* a_entry)
         {
-            if (!a_ctx || !a_ctx->target || !g_showAll.load() || a_ctx->target->GetFormID() != g_invActor.load()) {
+            if (!a_ctx || !a_ctx->target || !IsNpcInventory(a_ctx)) {
                 return g_filter[I](a_ctx, a_entry);
             }
             const auto option = a_ctx->containerSide ? Hotkey::Option::kFullInvNpc : Hotkey::Option::kFullInvPlayer;
@@ -184,8 +304,56 @@ namespace Inventory
             return a_at + 5 + static_cast<std::intptr_t>(rel);
         }
 
-        // "the game's" / "another plugin's hook (chained)" for the log.
-        const char* Whose(std::uintptr_t a_target, std::uintptr_t a_game) { return a_target == a_game ? "the game's" : "another plugin's hook (chained)"; }
+        // 0.5.5: where a_addr really goes - through hook jumps (E9 rel32, FF 25 = SKSE trampoline / detour stubs).
+        std::uintptr_t JumpEnd(std::uintptr_t a_addr)
+        {
+            for (int i = 0; i < 6 && a_addr; ++i) {
+                const auto* b = reinterpret_cast<const std::uint8_t*>(a_addr);
+                std::int32_t rel;
+                if (b[0] == 0xE9) {
+                    std::memcpy(&rel, b + 1, sizeof(rel));
+                    a_addr = a_addr + 5 + static_cast<std::intptr_t>(rel);
+                } else if (b[0] == 0xFF && b[1] == 0x25) {
+                    std::memcpy(&rel, b + 2, sizeof(rel));
+                    std::memcpy(&a_addr, reinterpret_cast<const void*>(a_addr + 6 + static_cast<std::intptr_t>(rel)), sizeof(a_addr));
+                } else {
+                    break;
+                }
+            }
+            return a_addr;
+        }
+
+        // The file name of the DLL / exe holding a_addr (after its jumps), "" when none (0.5.5).
+        std::string ModuleOf(std::uintptr_t a_addr)
+        {
+            HMODULE mod = nullptr;
+            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(JumpEnd(a_addr)), &mod) || !mod) {
+                return {};
+            }
+            char path[MAX_PATH]{};
+            GetModuleFileNameA(mod, path, MAX_PATH);
+            return std::filesystem::path(path).filename().string();
+        }
+
+        // True when a_addr leads into LazyFollowersNG.dll (0.5.3; 0.5.5 through its trampoline stub).
+        bool InLazyFollowers(std::uintptr_t a_addr) { return _stricmp(ModuleOf(a_addr).c_str(), "LazyFollowersNG.dll") == 0; }
+
+        // What a hooked call goes on to (0.5.3): LF NG's hook is skipped (the game's function), any other target kept.
+        std::uintptr_t Next(std::uintptr_t a_prev, std::uintptr_t a_game) { return InLazyFollowers(a_prev) ? a_game : a_prev; }
+
+        // "the game's" / "Lazy Followers NG's hook (skipped ...)" / "<dll>'s hook (chained)" for the log.
+        std::string Whose(std::uintptr_t a_target, std::uintptr_t a_game)
+        {
+            if (a_target == a_game) {
+                return "the game's";
+            }
+            if (InLazyFollowers(a_target)) {
+                return "Lazy Followers NG's hook (skipped - this mod's Full Inventory decides)";
+            }
+            const auto dll = ModuleOf(a_target);
+            return (dll.empty() ? std::string("another plugin") : dll) + "'s hook (chained)";
+        }
     }
 
     void Open(RE::Actor* a_actor)
@@ -208,6 +376,28 @@ namespace Inventory
         return true;
     }
 
+    // 0.5.4: Ctrl + click equip (the ContainerMenu transfer, MinHook; its first bytes checked - another mod's hook = off).
+    void InstallEquipClick()
+    {
+        const auto          at = REL::ID(51141).address();
+        const std::uint8_t want[] = { 0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20 };  // mov rax, rsp; mov [rax+20h], r9b
+        const auto*        b = reinterpret_cast<const std::uint8_t*>(at);
+        const bool         hooked = b[0] == 0xE9 || (b[0] == 0xFF && b[1] == 0x25);  // 0.5.5: another mod's hook (Follower Equip Control)
+        if (!hooked && std::memcmp(b, want, sizeof(want)) != 0) {
+            logger::warn("Inventory: the ContainerMenu transfer at {:X} is not as expected - Ctrl + click equip off", at - REL::Module::get().base());
+            return;
+        }
+        const auto init = MH_Initialize();  // already done by Probe -> MH_ERROR_ALREADY_INITIALIZED
+        if ((init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) ||
+            MH_CreateHook(reinterpret_cast<void*>(at), reinterpret_cast<void*>(&TransferHook), reinterpret_cast<void**>(&g_transfer)) != MH_OK ||
+            MH_EnableHook(reinterpret_cast<void*>(at)) != MH_OK) {
+            logger::warn("Inventory: could not hook the ContainerMenu transfer - Ctrl + click equip off");
+            return;
+        }
+        logger::info("Inventory: hooked the ContainerMenu transfer{} - Ctrl + click equips on the NPC in its trade window",
+            hooked ? std::format(" (on top of {}'s hook - ours goes first)", ModuleOf(at)) : std::string());
+    }
+
     void Install()
     {
         if (auto ui = RE::UI::GetSingleton()) {
@@ -218,6 +408,7 @@ namespace Inventory
             logger::info("Inventory: game {} is not 1.6.1170 - Full Inventory off (the game's normal lists)", runtime.string("."sv));
             return;
         }
+        InstallEquipClick();
         const auto base = REL::Module::get().base();
         g_itemTest = reinterpret_cast<ItemTestFn>(REL::ID(51818).address());
 
@@ -232,9 +423,9 @@ namespace Inventory
         }
         if (ok) {
             const auto first = CallTarget(sites[0]);
-            g_filter[0] = reinterpret_cast<FilterFn>(SKSE::GetTrampoline().write_call<5>(sites[0], ContainerFilterHook<0>));
-            g_filter[1] = reinterpret_cast<FilterFn>(SKSE::GetTrampoline().write_call<5>(sites[1], ContainerFilterHook<1>));
-            logger::info("Inventory: hooked the ContainerMenu item filter (2 calls, first was {}) - Open Inventory shows every item", Whose(first, filter));
+            g_filter[0] = reinterpret_cast<FilterFn>(Next(SKSE::GetTrampoline().write_call<5>(sites[0], ContainerFilterHook<0>), filter));
+            g_filter[1] = reinterpret_cast<FilterFn>(Next(SKSE::GetTrampoline().write_call<5>(sites[1], ContainerFilterHook<1>), filter));
+            logger::info("Inventory: hooked the ContainerMenu item filter (2 calls, first was {}) - an NPC's inventory shows every item", Whose(first, filter));
         }
 
         const std::uintptr_t invSites[] = { REL::ID(51866).address() + 0xD6, REL::ID(51867).address() + 0xB3, REL::ID(51868).address() + 0x125,
@@ -246,11 +437,12 @@ namespace Inventory
             }
         }
         const auto first = CallTarget(invSites[0]);
-        g_invTest[0] = reinterpret_cast<ItemTestFn>(SKSE::GetTrampoline().write_call<5>(invSites[0], InventoryItemTestHook<0>));
-        g_invTest[1] = reinterpret_cast<ItemTestFn>(SKSE::GetTrampoline().write_call<5>(invSites[1], InventoryItemTestHook<1>));
-        g_invTest[2] = reinterpret_cast<ItemTestFn>(SKSE::GetTrampoline().write_call<5>(invSites[2], InventoryItemTestHook<2>));
-        g_invTest[3] = reinterpret_cast<ItemTestFn>(SKSE::GetTrampoline().write_call<5>(invSites[3], InventoryItemTestHook<3>));
-        g_invTest[4] = reinterpret_cast<ItemTestFn>(SKSE::GetTrampoline().write_call<5>(invSites[4], InventoryItemTestHook<4>));
+        const auto game = reinterpret_cast<std::uintptr_t>(g_itemTest);
+        g_invTest[0] = reinterpret_cast<ItemTestFn>(Next(SKSE::GetTrampoline().write_call<5>(invSites[0], InventoryItemTestHook<0>), game));
+        g_invTest[1] = reinterpret_cast<ItemTestFn>(Next(SKSE::GetTrampoline().write_call<5>(invSites[1], InventoryItemTestHook<1>), game));
+        g_invTest[2] = reinterpret_cast<ItemTestFn>(Next(SKSE::GetTrampoline().write_call<5>(invSites[2], InventoryItemTestHook<2>), game));
+        g_invTest[3] = reinterpret_cast<ItemTestFn>(Next(SKSE::GetTrampoline().write_call<5>(invSites[3], InventoryItemTestHook<3>), game));
+        g_invTest[4] = reinterpret_cast<ItemTestFn>(Next(SKSE::GetTrampoline().write_call<5>(invSites[4], InventoryItemTestHook<4>), game));
         logger::info("Inventory: hooked the InventoryMenu item test (5 calls, first was {}) - your own inventory shows every item",
             Whose(first, reinterpret_cast<std::uintptr_t>(g_itemTest)));
     }
