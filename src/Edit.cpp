@@ -14,6 +14,8 @@
 
 #include "Edit.h"
 
+#include "AutoSave.h"
+
 #include "Papyrus.h"
 #include "RealMenu.h"
 #include "SKSEMenuFramework.h"
@@ -349,7 +351,9 @@ namespace Edit
         if (g_openPlayerPending.exchange(false)) {
             g_openPending = false;
             logger::info("Open RaceMenu (player)");
-            Papyrus::CallStatic("Game", "ShowRaceMenu", [](const Papyrus::Variable&) {});
+            SKSE::GetTaskInterface()->AddTask([]() {  // 0.5.8: Auto Save first (main thread)
+                AutoSave::Before("yourself", []() { Papyrus::CallStatic("Game", "ShowRaceMenu", [](const Papyrus::Variable&) {}); });
+            });
             return;
         }
         if (!g_openPending.exchange(false)) {

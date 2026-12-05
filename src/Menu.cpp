@@ -1038,6 +1038,13 @@ namespace Menu
                 "The NPC's side of Open Inventory (Hotkeys page) lists every item it carries, also its worn outfit pieces\n"
                 "and non-playable items. Off: the game's normal list (like a follower's trade). Game 1.6.1170 only.",
                 Hotkey::Option::kFullInvNpc);
+            // 0.5.8 (user)
+            OptionBox("Auto Save (backup saves)",
+                "On: a normal game save right before this mod opens RaceMenu (on an NPC or yourself) and one after that\n"
+                "RaceMenu closed (a notification says which). If an edit goes wrong, load the backup save (the one before).\n"
+                "Only this mod's last 3 of each are kept - its older ones are deleted; your own saves are never touched.\n"
+                "Not for RaceMenu opened from the console. Off by default.",
+                Hotkey::Option::kAutoSave);
 
             DrawStatus();  // 0.4.173
             DrawActors();

@@ -31,7 +31,8 @@ namespace Hotkey
         kConfirmSculpt,   // Yes / No box before a Sculpt-tab Import / Export Head
         kKeepLooksNewGame,  // 0.4.227: edited NPCs' look files used in a new game (off: set aside at kNewGame)
         kFullInvPlayer,     // 0.4.279 (from Lazy Followers NG): your inventory lists every item
-        kFullInvNpc         // 0.4.279: the NPC's side of Open Inventory lists every item
+        kFullInvNpc,        // 0.4.279: the NPC's side of Open Inventory lists every item
+        kAutoSave           // 0.5.8: game saves before / after RaceMenu (AutoSave.cpp); OFF by default
     };
 
     // A key: Windows virtual key + Ctrl / Shift / Alt (kModCtrl...). vk 0 = none.

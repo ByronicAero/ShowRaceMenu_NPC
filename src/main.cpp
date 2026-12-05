@@ -1,6 +1,7 @@
 // main - ShowRaceMenu NPC's entry point and SKSE message handling.
 
 #include "Addr.h"
+#include "AutoSave.h"
 #include "Edit.h"
 #include "HairPos.h"
 #include "Inventory.h"
@@ -58,6 +59,7 @@ namespace
             Probe::Install();
             RealMenu::Install();
             Inventory::Install();  // 0.4.279: after RealMenu::Install (its trampoline)
+            AutoSave::Install();   // 0.5.8: RaceMenu close -> the After save
             RaceSwitch::Install();  // 0.4.119: each race + sex keeps its look while RaceMenu is open
             SkinTrace::Install();  // 0.4.85: skin data log (her 3D loads after a session)
             HairPos::Install();
@@ -75,6 +77,10 @@ namespace
         case SKSE::MessagingInterface::kSaveGame:
             RealMenu::GuardTintTypes("game saving");  // 0.4.89: before the save is written (pale face after load)
             SkinTrace::LogPlayer("game saving");  // 0.4.86: what this save keeps of her colours
+            if (a_message->data && a_message->dataLen) {  // 0.5.9: Auto Save's own saves (the save's file name)
+                const auto* name = static_cast<const char*>(a_message->data);
+                AutoSave::OnGameSaved(std::string(name, strnlen(name, a_message->dataLen)));
+            }
             break;
         case SKSE::MessagingInterface::kPostLoadGame:
             SkinTrace::LogPlayer("at load (before RaceMenu's reload)");  // 0.4.90: what the save brought

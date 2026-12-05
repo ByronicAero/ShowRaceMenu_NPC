@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.7. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.9. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -47,7 +47,8 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
   - Actors list: scan nearby actors, search, filters, **Modified** tab (NPCs you edited and saved with Done).
     Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC, Teleport to Me / to Actor.
   - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
-    NPC into a New Save**; **Full Inventory Player / NPC**.
+    NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save (backup saves)** - off by default; on: a normal game
+    save before this mod opens RaceMenu and one after it closes; only this mod's last 3 of each are kept.
   - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Equip / Unequip Key) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
     taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
   - **Plugin status**: version, every warning / error since the game started, which of the mods above are installed.

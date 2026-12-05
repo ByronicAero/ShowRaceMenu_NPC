@@ -335,6 +335,7 @@
 #include "Addr.h"
 
 #include "Anims.h"
+#include "AutoSave.h"
 #include "HairPos.h"
 #include "Profile.h"
 #include "Papyrus.h"
@@ -605,6 +606,7 @@ namespace RealMenu
 
         std::mutex        g_lock;
         std::atomic<bool> g_active{ false };
+        bool              g_autoSaveDone = false;  // 0.5.8, main thread: this Open comes after its Auto Save
         std::atomic<std::uint32_t> g_session{ 0 };  // 0.4.146: number of the current session (its timers stop when it changes)
         // 0.4.126: player slider reloads before this steady-clock tick keep her tints (GuardPlayerReloads)
         std::atomic<std::int64_t> g_playerReloadGuardUntil{ 0 };
@@ -7479,6 +7481,18 @@ namespace RealMenu
         }
         if (OpenAfterOwnPreset(a_npc)) {
             return;  // 0.4.258: opened again once the last Done's own preset is on
+        }
+        // 0.5.8 (user): Auto Save on - a backup game save first, then this Open again (without a second save)
+        if (!std::exchange(g_autoSaveDone, false) && AutoSave::Enabled()) {
+            const auto id = a_npc->GetFormID();
+            AutoSave::Before(std::format("{} [{:08X}]", a_npc->GetDisplayFullName(), id), [id]() {
+                if (auto actor = RE::TESForm::LookupByID<RE::Actor>(id)) {
+                    g_autoSaveDone = true;
+                    Open(actor);
+                    g_autoSaveDone = false;
+                }
+            });
+            return;
         }
         logger::info("RealMenu: opening the real RaceMenu on {} [{:08X}]", a_npc->GetDisplayFullName(), a_npc->GetFormID());
         Anims::Install();  // RaceMenu Enhancer idle buttons -> the NPC (0.4.62; once)
