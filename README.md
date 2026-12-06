@@ -34,11 +34,9 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 | UBE 2.0 | U.0.7 | UBE face texture set kept right on race changes / resets |
 | Erin Race | 1.4.28 | Erin skin / eyes / parts on a switch to Erin, Erin positioner sliders on the NPC |
 | High Poly Head | 1.4 | head part swaps (old mesh taken off) |
-| Mu Skeleton Editor | 0.6.3 | bone keys taken off / put back on race changes |
 | RaceMenu Enhancer (needs FLICK) | 3.0.2 | camera and idle buttons on the NPC (the pause button still pauses you) |
 | The New Gentleman | 4.2.7 | genital size / addon per NPC, kept per race + sex; covered under clothes after a race / sex change |
 | Expressive Facegen Morphs | 1.0 | edited NPC heads keep the vanilla head shape (no head through vanilla hair) |
-| Follower Equip Control | 2.1.0 | works alongside it in the trade window |
 
 ## Recommended
 
