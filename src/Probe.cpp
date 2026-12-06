@@ -20,8 +20,52 @@
 
 #include <MinHook.h>
 
+#include <Windows.h>
+
 namespace Probe
 {
+    namespace
+    {
+        std::mutex  g_heapLock;     // 0.5.28: HeapCheck state
+        bool        g_heapBroken = false;
+        bool        g_heapLogged = false;
+        std::string g_heapLastOk;   // where the last good check was
+        std::chrono::steady_clock::time_point g_heapLastOkAt;
+    }
+
+    // 0.5.28: HeapValidate on the process heap during an NPC session; logs the first check that fails.
+    void HeapCheck(std::string_view a_where)
+    {
+        // during a session and 20 s after it (Done's look write / reload)
+        static std::atomic<std::int64_t> lastActive{ 0 };
+        const auto tick = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (RealMenu::Active()) {
+            lastActive = tick;
+        } else if (lastActive.load() == 0 || tick - lastActive.load() > 20000) {
+            return;
+        }
+        std::lock_guard lock(g_heapLock);
+        if (g_heapBroken) {
+            return;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        const bool ok = ::HeapValidate(::GetProcessHeap(), 0, nullptr) != FALSE;
+        const auto now = std::chrono::steady_clock::now();
+        const auto ms = std::chrono::duration<double, std::milli>(now - start).count();
+        if (ok) {
+            if (!std::exchange(g_heapLogged, true)) {
+                logger::info("HeapCheck: process heap OK at '{}' ({:.0f} ms) - checked at each session step from now", a_where, ms);
+            }
+            g_heapLastOk = std::string(a_where);
+            g_heapLastOkAt = now;
+            return;
+        }
+        g_heapBroken = true;
+        const auto since = std::chrono::duration<double, std::milli>(now - g_heapLastOkAt).count();
+        logger::error("HeapCheck: process heap BROKEN at '{}' - last OK at '{}' {:.0f} ms before (the game will crash soon)", a_where,
+            g_heapLastOk.empty() ? "-" : g_heapLastOk, g_heapLastOk.empty() ? 0.0 : since);
+    }
+
     namespace
     {
         // Scaleform call trace (panel -> game / game -> panel) on or off (0.4.48: off - it stuttered slider drags).
@@ -597,8 +641,10 @@ namespace Probe
                 if (HeadWatch()) {
                     logger::info("HEAD ChangeHeadPart({}, {}) from {}", FormText(a_this), FormText(a_part), CodeText(_ReturnAddress()));
                 }
+                HeapCheck("before ChangeHeadPart");  // 0.5.28
                 Original(a_this, a_part);
                 RealMenu::HeadPartChanged(a_this, a_part);
+                HeapCheck("after ChangeHeadPart");
             }
             static inline Fn Original = nullptr;
         };
@@ -615,8 +661,11 @@ namespace Probe
                 if (RealMenu::HoldPlayerReset3D(a_this, a_updateWeight)) {
                     return;  // the player during a session (0.4.40): rebuilt at its end
                 }
+                HeapCheck("before DoReset3D");  // 0.5.28
                 Original(a_this, a_updateWeight);
+                HeapCheck("after DoReset3D");
                 RealMenu::AfterReset3D(a_this);  // 0.4.151
+                HeapCheck("after AfterReset3D");
             }
             static inline Fn Original = nullptr;
         };
@@ -783,6 +832,13 @@ namespace Probe
         HookObjects();
         REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_FxDelegate[0] };
         CallbackHook::Original = vtbl.write_vfunc(1, CallbackHook::Thunk);
+        // 0.5.28: the heap checked twice a second during NPC sessions too (other mods' work between our steps)
+        std::thread([]() {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                HeapCheck("timer (0.5 s)");
+            }
+        }).detach();
         logger::info("Probe installed (menu events, FxDelegate::Callback hook)");
     }
 

@@ -12,4 +12,9 @@ namespace Probe
     // Main thread. Logs an actor's head: head parts (type, model, extra parts), what is in its 3D face node and
     // the face tint texture name (0.2.9 probe: real RaceMenu on the player vs. our apply on the NPC).
     void DumpHead(RE::Actor* a_actor, std::string_view a_why);
+
+    // 0.5.28 diagnostic (user 2026-12-05: crash on a Bijin NPC female -> male -> female = process heap corruption
+    // 0xC0000374, only found later in a file read): during an NPC session the process heap is validated at a_where; the
+    // first broken check is logged with the last good one. Any thread.
+    void HeapCheck(std::string_view a_where);
 }

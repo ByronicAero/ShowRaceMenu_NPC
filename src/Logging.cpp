@@ -8,6 +8,7 @@
 // 0.4.212 (user): Scan is By Scan Area only in the menu (default 20 m); a third list "Find" = every actor reference
 // the game holds (all-forms map: persistent refs anywhere + those of loaded cells); a not-loaded Modified NPC gets
 // her reference from that map too (rows keep it for Teleport).
+// 0.5.36 (user): Modified rows get the parts / textures of their saved look that are not installed (RealMenu::MissingParts).
 
 #include "Logging.h"
 
@@ -154,6 +155,8 @@ namespace Logging
             r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(no name)";
             r.sex = base && base->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_actor->GetRace());
+            r.unique = base && base->IsUnique();  // 0.5.13
+            r.raceMenu = a_actor->GetRace() && a_actor->GetRace()->data.flags.all(RE::RACE_DATA::Flag::kPlayable);  // 0.5.10
             r.relation = RelationName(base, a_actor);
             r.plugin = PluginOf(base, a_actor);
             r.baseId = base ? std::format("{:08X}", base->GetFormID()) : "?";
@@ -174,6 +177,8 @@ namespace Logging
             r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(no name)";
             r.sex = a_npc->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_npc->race);
+            r.unique = a_npc->IsUnique();  // 0.5.13
+            r.raceMenu = a_npc->race && a_npc->race->data.flags.all(RE::RACE_DATA::Flag::kPlayable);  // 0.5.10
             r.relation = RelationName(a_npc, a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr);
             r.plugin = PluginOf(a_npc, a_ref ? RE::TESForm::LookupByID(a_ref) : nullptr);
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
@@ -182,6 +187,28 @@ namespace Logging
             r.state = "Modified";
             r.lf = a_lf;
             return r;
+        }
+
+        // Main thread (0.5.36): a_rows[i] (made from a_actors[i], or a_npcs[i] when not loaded) gets its missing parts when Modified.
+        void FillMissing(std::vector<Row>& a_rows, const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
+        {
+            std::vector<RE::Actor*>  actors;
+            std::vector<RE::TESNPC*> npcs;
+            std::vector<std::size_t> at;
+            for (std::size_t i = 0; i < a_rows.size(); ++i) {
+                if (a_rows[i].state == "Modified") {
+                    actors.push_back(i < a_actors.size() ? a_actors[i] : nullptr);
+                    npcs.push_back(i < a_npcs.size() ? a_npcs[i] : nullptr);
+                    at.push_back(i);
+                }
+            }
+            if (at.empty()) {
+                return;
+            }
+            auto missing = RealMenu::MissingParts(actors, npcs);
+            for (std::size_t k = 0; k < at.size() && k < missing.size(); ++k) {
+                a_rows[at[k]].missing = std::move(missing[k]);
+            }
         }
 
         // Main thread (0.4.212): every actor reference in the all-forms map that the lists show (not the player /
@@ -247,6 +274,7 @@ namespace Logging
                 for (std::size_t i = 0; i < actors.size(); ++i) {
                     rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i]));
                 }
+                FillMissing(rows, actors, {});  // 0.5.36
                 logger::info("Logging: {} scan found {} actor(s)", a_mode == Mode::kCell ? std::string("cell") : std::format("{:.0f} m area", a_meters), rows.size());
             } catch (const std::exception& e) {
                 logger::warn("Logging: scan failed - {}", e.what());
@@ -277,6 +305,8 @@ namespace Logging
                 const auto loaded = LoadedByBase();
                 std::unordered_map<RE::FormID, RE::FormID> refs;  // 0.4.212: base / face NPC -> a reference (Teleport)
                 bool                                       refsMade = false;
+                std::vector<RE::Actor*>                    rowActors;  // 0.5.36: what each row was made from
+                std::vector<RE::TESNPC*>                   rowNpcs;
                 for (const auto& m : forms) {
                     auto form = RE::TESForm::LookupByID(m.id);
                     auto actor = form ? form->As<RE::Actor>() : nullptr;
@@ -288,6 +318,8 @@ namespace Logging
                     }
                     if (actor && actor->Is3DLoaded() && !actor->IsDisabled()) {
                         rows.push_back(ActorRow(actor, "Modified", m.lf));
+                        rowActors.push_back(actor);
+                        rowNpcs.push_back(npc);
                     } else if (npc) {
                         if (!actor && !refsMade) {
                             refsMade = true;
@@ -302,8 +334,11 @@ namespace Logging
                         }
                         const auto it = refs.find(npc->GetFormID());
                         rows.push_back(BaseRow(npc, m.lf, actor ? actor->GetFormID() : it != refs.end() ? it->second : 0));
+                        rowActors.push_back(actor);  // a known actor (not loaded) finds its own look file best
+                        rowNpcs.push_back(npc);
                     }
                 }
+                FillMissing(rows, rowActors, rowNpcs);  // 0.5.36
                 std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
                 const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 logger::info("Logging: Modified list - {} NPC(s) ({:.1f} ms)", rows.size(), ms);
@@ -335,6 +370,7 @@ namespace Logging
                 for (std::size_t i = 0; i < actors.size(); ++i) {
                     rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i], actors[i]->Is3DLoaded()));
                 }
+                FillMissing(rows, actors, {});  // 0.5.36
                 std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
                 const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 logger::info("Logging: Find list - {} actor(s) ({:.1f} ms)", rows.size(), ms);

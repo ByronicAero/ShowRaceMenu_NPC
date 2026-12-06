@@ -39,6 +39,8 @@
 // 0.4.107-0.4.115: tries to stop an actor walking at open (walks in place in the menu) - all failed, see
 //         decisions.md "Walk in place". 0.4.116 (user): all of it removed (Speed channel hook, walk check, ResetRoot
 //         idle); a different approach comes next.
+// 0.5.34: step watch (diagnostic, user 2026-12-05): the session actor's feet / head bones are sampled 20 times a second;
+//         'still' / 'STEPPING IN PLACE' / 'walking' is logged on each change (Speed / IsMoving said 'still' while it stepped).
 // 0.4.62: the 0.4.21 IdleForceDefaultState at open removed (user: keep her idle). Enhancer's idle buttons now act
 //         on her (Anims.cpp), so its Stop or one of its idles gives the full head turn when her own idle limits it.
 // 0.4.22: diagnostic for the head / body skin mismatch after Skin Texture: the FACE log also gives the material
@@ -336,9 +338,11 @@
 
 #include "Anims.h"
 #include "AutoSave.h"
+#include "BakedTint.h"
 #include "HairPos.h"
 #include "Profile.h"
 #include "Papyrus.h"
+#include "Probe.h"
 #include "RaceSwitch.h"
 #include "Hotkey.h"
 #include "Logging.h"
@@ -352,6 +356,7 @@
 #include <cmath>
 #include <filesystem>
 #include <array>
+#include <deque>
 #include <fstream>
 #include <optional>
 #include <thread>
@@ -606,7 +611,6 @@ namespace RealMenu
 
         std::mutex        g_lock;
         std::atomic<bool> g_active{ false };
-        bool              g_autoSaveDone = false;  // 0.5.8, main thread: this Open comes after its Auto Save
         std::atomic<std::uint32_t> g_session{ 0 };  // 0.4.146: number of the current session (its timers stop when it changes)
         // 0.4.126: player slider reloads before this steady-clock tick keep her tints (GuardPlayerReloads)
         std::atomic<std::int64_t> g_playerReloadGuardUntil{ 0 };
@@ -649,6 +653,7 @@ namespace RealMenu
         std::atomic<std::int32_t> g_erinSkin{ -1 };  // Erin skin number set in this session (-1 = none)
         std::string                g_lfPreset;       // her RaceMenu preset name: Lazy Followers' "Preset" or our own (0.4.98), "" = none
         std::string                g_ownPreset;      // 0.4.98: our own preset name for a default NPC ("" = LF NPC / none possible)
+        nlohmann::ordered_json     g_obodyAtOpen;    // 0.5.15: its OBody sliders before its first edit (kept in its own look)
         std::string                g_ownPresetOld;   // 0.4.260: the version this Done replaces ("" = none) - deleted once the new one is on
         bool                       g_ownPresetNew = false;  // 0.4.98: this session's Done made her own preset (stub written)
         // 0.4.258: main thread - an own preset whose Done finish still waits for skee's .dds ("" = none), its actor, and
@@ -669,6 +674,8 @@ namespace RealMenu
         // 0.4.204: default NPCs (base form IDs) whose own preset was made with her original head + colours - while her
         // head is still her plugin's she gets her baked FaceGen head (own preset field 'srmnpcBakedHead'). g_ownLookLock.
         std::unordered_set<RE::FormID> g_bakedHeads;
+        std::mutex                     g_bakedShownLock;  // 0.5.23: head builds may run off the main thread
+        std::unordered_set<RE::TESNPC*> g_bakedShown;     // 0.5.23: NPCs whose head now is the baked FaceGen head (HeadBuild)
         bool                           g_bakedSession = false;   // 0.4.204: session NPC may show her baked head (set at open)
         bool                           g_doneColoursChanged = false;  // 0.4.204: Done - SaveTints found a colour change
         std::vector<std::uint32_t> g_tintsAtOpen;     // the tint list's colours when the session opened (ARGB)
@@ -1079,6 +1086,13 @@ namespace RealMenu
         void                     SkinLogSoon(std::string a_moment);
         void                     FacePaintFollowSoon();  // 0.4.225
         void                     PartTexturesFollow(RE::Actor* a_npc);  // 0.4.238
+        bool                     BakedShownNow(RE::TESNPC* a_base);     // 0.5.23, below
+        std::filesystem::path    PresetJslot(const std::string& a_name);  // below
+        void                     BakedTexturesSnapshot(RE::Actor* a_npc);  // 0.5.29, below
+        nlohmann::ordered_json   BakedTexturesJson();                      // 0.5.29, below
+        void                     BakedTexturesLoad(const nlohmann::ordered_json& a_look, RE::TESNPC* a_base);  // 0.5.29
+        void                     BakedTexturesForget();                    // 0.5.29
+        void                     BakedTexturesFaceDropped();               // 0.5.29
         void                     PartTexturesLater(RE::ActorHandle a_npc, int a_ms);  // 0.4.238
         void                     PartTexturesAfterHeadBuild(RE::TESNPC* a_npc);        // 0.4.239
         void                     HoldDoneTint(RE::Actor* a_npc);                       // 0.4.256
@@ -1840,7 +1854,9 @@ namespace RealMenu
                 if (a_params.argCount >= 1 && a_params.args[0].IsString()) {
                     RaceSwitch::BeforePresetLoad(a_params.args[0].GetString());  // 0.4.198: bones without keys after it
                 }
+                Probe::HeapCheck("before CharGen.LoadPreset");  // 0.5.28
                 chargen.Invoke(kOriginalLoadPreset, a_params.retVal, a_params.args, a_params.argCount);
+                Probe::HeapCheck("after CharGen.LoadPreset (skee)");
                 const bool failed = !a_params.retVal || !a_params.retVal->IsBool() || a_params.retVal->GetBool();
                 if (!g_active) {
                     // 0.4.136 (player's own RaceMenu, user 2026-11-19: Erin preset on the Erin player = bald): only the
@@ -1880,10 +1896,14 @@ namespace RealMenu
                 }
                 NoteEdit("preset loaded");  // 0.4.102
                 SKSE::GetTaskInterface()->AddTask([list = std::move(list), path = std::move(path)]() {
+                    Probe::HeapCheck("before ApplyPresetTints");  // 0.5.28
                     ApplyPresetTints(list);
+                    Probe::HeapCheck("after ApplyPresetTints");
                     if (!path.empty()) {
                         ApplySwitchTextures(path);  // 0.4.127: after the colours (they match by the original texture)
+                        Probe::HeapCheck("after ApplySwitchTextures");
                         RestorePresetParts(path);
+                        Probe::HeapCheck("after RestorePresetParts");
                     }
                     // 0.4.142 (user: Lina's head shape not the same on Ciel): skee's head build copies her MAPPED preset's
                     // face morphs back onto her (UsePreprocessedHead, skee source) - the loaded preset's went at the
@@ -2137,6 +2157,10 @@ namespace RealMenu
             if (leave) {
                 logger::info("RealMenu: closed by RaceMenu Leave - nothing saved (its files stay as they were)");
             }
+            if (auto npc = SessionNpc(); npc && g_opened) {  // 0.5.40: Auto Save after Done (option) - only after a real edit
+                AutoSave::SessionClosed(std::format("{} [{:08X}]", npc->GetDisplayFullName(), npc->GetFormID()), !leave && g_sessionEdited.load());
+                RaceSwitch::TngRecheck(npc.get(), 2000, "menu closed");  // 0.5.41: TNG's cover item for the sex it ends on
+            }
             if (auto npc = SessionNpc(); npc && g_opened) {
                 const auto tints = SessionTintInfo();
                 SkinTrace::Log(npc.get(), leave ? "Leave pressed (nothing saved)" : "Done pressed (before save)", &tints);  // 0.4.85
@@ -2160,6 +2184,7 @@ namespace RealMenu
                 HoldDoneTint(npc.get());  // 0.4.256: before her rebuild below gives her the game's own render
             }
             g_ownTint.reset();  // 0.4.151: her face keeps its own reference until her rebuild
+            BakedTint::End();   // 0.5.19 (0.5.22 back)
             SKSE::ModCallbackEvent restore{ "RSMDT_SendRestore", "", 0.0f, nullptr };
             SKSE::GetModCallbackEventSource()->SendEvent(&restore);
             SetRaceMenuTarget(RE::PlayerCharacter::GetSingleton());  // RaceMenu.psc ignores RSMDT_SendRestore (0.4.25)
@@ -3275,6 +3300,321 @@ namespace RealMenu
             return out;
         }
 
+        // 0.5.29 (user video 2026-12-05 17-18-54, Bijin Adrianne Avenicci: face look + brow / hair colour changed at Done and
+        // on a sex change): a replacer's FaceGen nif has its own texture paths per head part shape (Bijin's face diffuse
+        // 'bijin npcs 2\femalehead.dds') and its own hair tint (362424); the head the game builds from the record gets the
+        // record's (vanilla FemaleHead.dds; hair colour 2F2924 x 2 = 5E5248). Kept from the baked head (shape name = head
+        // part editor ID, on its race + sex): diffuse / normal / subsurface / specular paths, put back after every runtime
+        // build (session + own look, PartTexturesFollow), saved in the look file ('srmnpcBakedTextures'). The face shape is
+        // the user's once Skin Texture is picked. The other slots (face tint, detail) stay the runtime head's.
+        struct BakedTextures
+        {
+            std::string                                        race;  // race editor ID
+            bool                                               female = false;
+            std::string                                        face;  // the face shape's name
+            bool                                               faceDropped = false;
+            std::map<std::string, std::array<std::string, 4>> shapes;  // name -> paths of kBakedSlots
+        };
+        constexpr std::array<RE::BSTextureSet::Texture, 4> kBakedSlots{ RE::BSTextureSet::Textures::kDiffuse,
+            RE::BSTextureSet::Textures::kNormal, RE::BSTextureSet::Textures::kSubsurfaceTint, RE::BSTextureSet::Textures::kSpecular };
+        std::optional<BakedTextures>                                 g_bakedTex;           // the session NPC's (main thread)
+        RE::FormID                                                   g_bakedTexBase = 0;   // its base
+        std::unordered_map<std::string, std::optional<BakedTextures>> g_bakedTexLooks;     // look name -> its file's (main thread)
+
+        // A texture path of a set ("" if none).
+        std::string SetPath(RE::BSTextureSet* a_set, RE::BSTextureSet::Texture a_slot)
+        {
+            const char* path = a_set ? a_set->GetTexturePath(a_slot) : nullptr;
+            return path ? path : "";
+        }
+
+        // 0.5.30 (user video 2026-12-05 17-41-34: Adrianne's face pink after Done): a nif's path as the texture loader
+        // wants it - Bijin's FaceGen nif has 'data\TEXTURES\Actors\...' (the nif reader takes it), the loader puts
+        // 'textures\' in front -> 'textures\data\...' = missing texture. Leading 'data\' and slashes go.
+        std::string LoaderPath(std::string a_path)
+        {
+            for (;;) {
+                if (!a_path.empty() && (a_path.front() == '\\' || a_path.front() == '/')) {
+                    a_path.erase(0, 1);
+                } else if (a_path.size() > 5 && (a_path[4] == '\\' || a_path[4] == '/') && Lower(a_path.substr(0, 4)) == "data") {
+                    a_path.erase(0, 5);
+                } else {
+                    return a_path;
+                }
+            }
+        }
+
+        // The lighting material of a_name's shape on a face node (null if none).
+        RE::BSLightingShaderMaterialBase* ShapeMaterial(RE::NiAVObject* a_faceNode, const char* a_name, RE::BSGeometry** a_geo,
+            RE::BSLightingShaderProperty** a_shader)
+        {
+            auto obj = a_faceNode && a_name && *a_name ? a_faceNode->GetObjectByName(a_name) : nullptr;
+            auto geo = obj ? obj->AsGeometry() : nullptr;
+            auto prop = geo ? geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get() : nullptr;
+            auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+            *a_geo = geo;
+            *a_shader = shader;
+            return shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+        }
+
+        // BakedTextures from / to JSON ('srmnpcBakedTextures').
+        std::optional<BakedTextures> BakedTexturesFrom(const nlohmann::ordered_json& a_j)
+        {
+            if (!a_j.is_object() || !a_j.contains("shapes") || !a_j["shapes"].is_object()) {
+                return std::nullopt;
+            }
+            BakedTextures b;
+            b.race = a_j.value("race", std::string());
+            b.female = a_j.value("female", false);
+            b.face = a_j.value("face", std::string());
+            b.faceDropped = a_j.value("faceDropped", false);
+            for (const auto& [name, paths] : a_j["shapes"].items()) {
+                if (!paths.is_array() || paths.size() != 4) {
+                    continue;
+                }
+                auto& out = b.shapes[name];
+                for (std::size_t i = 0; i < 4; ++i) {
+                    out[i] = paths[i].is_string() ? paths[i].get<std::string>() : "";
+                }
+            }
+            if (b.race.empty() || b.shapes.empty()) {
+                return std::nullopt;
+            }
+            return b;
+        }
+
+        nlohmann::ordered_json BakedTexturesJson()
+        {
+            if (!g_bakedTex) {
+                return nullptr;
+            }
+            auto shapes = nlohmann::ordered_json::object();
+            for (const auto& [name, paths] : g_bakedTex->shapes) {
+                shapes[name] = { paths[0], paths[1], paths[2], paths[3] };
+            }
+            return { { "race", g_bakedTex->race }, { "female", g_bakedTex->female }, { "face", g_bakedTex->face },
+                { "faceDropped", g_bakedTex->faceDropped }, { "shapes", std::move(shapes) } };
+        }
+
+        // Main thread, session open: the session's baked textures from its own look file (if it has them).
+        void BakedTexturesLoad(const nlohmann::ordered_json& a_look, RE::TESNPC* a_base)
+        {
+            g_bakedTex.reset();
+            g_bakedTexBase = 0;
+            if (a_base && a_look.is_object() && a_look.contains("srmnpcBakedTextures")) {
+                g_bakedTex = BakedTexturesFrom(a_look["srmnpcBakedTextures"]);
+                g_bakedTexBase = g_bakedTex ? a_base->GetFormID() : 0;
+            }
+        }
+
+        // Main thread: the look files' cache is read again (after a Done wrote one).
+        void BakedTexturesForget()
+        {
+            g_bakedTexLooks.clear();
+        }
+
+        // Main thread, Skin Texture picked in the session: its face shape is the user's from now on.
+        void BakedTexturesFaceDropped()
+        {
+            if (g_bakedTex && !std::exchange(g_bakedTex->faceDropped, true)) {
+                logger::info("RealMenu: Skin Texture picked - its baked face textures are no longer put back");
+            }
+        }
+
+        // Main thread, 1 s after its baked FaceGen head shows in a session (once): every head part shape's texture paths
+        // kept; a hair tint not made from its hair colour form (x 2) becomes its hair colour (Bijin: 362424 vs 2F2924).
+        void BakedTexturesSnapshot(RE::Actor* a_npc)
+        {
+            auto base = a_npc ? a_npc->GetActorBase() : nullptr;
+            auto faceNode = a_npc ? a_npc->GetFaceNode() : nullptr;
+            auto race = a_npc ? a_npc->GetRace() : nullptr;
+            if (!base || !faceNode || !race || !race->GetFormEditorID() || !base->headParts || !BakedShownNow(base) ||
+                (g_bakedTex && g_bakedTexBase == base->GetFormID())) {
+                return;
+            }
+            BakedTextures                   b;
+            b.race = race->GetFormEditorID();
+            b.female = base->IsFemale();
+            std::optional<RE::NiColor>      hairTint;
+            std::vector<RE::BGSHeadPart*>   parts;
+            for (std::int8_t i = 0; i < base->numHeadParts; ++i) {
+                if (auto part = base->headParts[i]) {
+                    parts.push_back(part);
+                    for (auto extra : part->extraParts) {
+                        if (extra) {
+                            parts.push_back(extra);
+                        }
+                    }
+                }
+            }
+            for (auto part : parts) {
+                RE::BSGeometry*              geo = nullptr;
+                RE::BSLightingShaderProperty* shader = nullptr;
+                auto                          mat = ShapeMaterial(faceNode, part->formEditorID.c_str(), &geo, &shader);
+                auto                          set = mat ? mat->textureSet.get() : nullptr;
+                if (!set || SetPath(set, RE::BSTextureSet::Textures::kDiffuse).empty()) {
+                    continue;
+                }
+                auto& paths = b.shapes[part->formEditorID.c_str()];
+                for (std::size_t i = 0; i < kBakedSlots.size(); ++i) {
+                    paths[i] = LoaderPath(SetPath(set, kBakedSlots[i]));  // 0.5.30
+                }
+                if (part->type == RE::BGSHeadPart::HeadPartType::kFace) {
+                    b.face = part->formEditorID.c_str();
+                }
+                if (part->type == RE::BGSHeadPart::HeadPartType::kHair && !hairTint && mat->GetFeature() == RE::BSShaderMaterial::Feature::kHairTint) {
+                    hairTint = static_cast<RE::BSLightingShaderMaterialHairTint*>(mat)->tintColor;
+                }
+            }
+            if (b.shapes.empty()) {
+                return;
+            }
+            std::string face;
+            if (auto it = b.shapes.find(b.face); it != b.shapes.end()) {
+                face = it->second[0];
+            }
+            logger::info("RealMenu: {} - its baked FaceGen head's textures kept ({} shapes, face '{}': {}) - put back after its head is rebuilt",
+                a_npc->GetDisplayFullName(), b.shapes.size(), b.face, face.empty() ? "-" : face);
+            g_bakedTex = std::move(b);
+            g_bakedTexBase = base->GetFormID();
+            auto form = base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
+            if (!hairTint || !form) {
+                return;  // no colour form: KeepShownHairColor writes the shown colour at Done (0.4.266)
+            }
+            auto byte = [](float v) { return static_cast<int>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f)); };
+            const int  shown[3] = { byte(hairTint->red), byte(hairTint->green), byte(hairTint->blue) };
+            const int  record[3] = { form->color.red, form->color.green, form->color.blue };
+            bool       differs = false;
+            for (int k = 0; k < 3; ++k) {
+                differs |= std::abs(shown[k] - std::min(255, record[k] * 2)) > 3;
+            }
+            if (!differs) {
+                return;
+            }
+            const auto rgb = static_cast<std::uint32_t>((shown[0] + 1) / 2) << 16 | static_cast<std::uint32_t>((shown[1] + 1) / 2) << 8 |
+                             static_cast<std::uint32_t>((shown[2] + 1) / 2);
+            logger::info("RealMenu: {} - its baked hair shows {:02X}{:02X}{:02X}, its hair colour {:02X}{:02X}{:02X} gives {:02X}{:02X}{:02X} - hair colour set to {:06X}",
+                a_npc->GetDisplayFullName(), shown[0], shown[1], shown[2], record[0], record[1], record[2], std::min(255, record[0] * 2),
+                std::min(255, record[1] * 2), std::min(255, record[2] * 2), rgb);
+            SetSessionHairColor(a_npc, rgb);
+        }
+
+        // Main thread: a_npc's baked textures (session, else its own look file's) put back on its shapes that show other
+        // paths. Returns the shape names they cover (PartTexturesFollow leaves those alone).
+        std::set<std::string> BakedTexturesFollow(RE::Actor* a_npc)
+        {
+            std::set<std::string> covered;
+            auto                  base = a_npc ? a_npc->GetActorBase() : nullptr;
+            auto                  faceNode = a_npc ? a_npc->GetFaceNode() : nullptr;
+            auto                  race = a_npc ? a_npc->GetRace() : nullptr;
+            if (!base || !faceNode || !race || !race->GetFormEditorID()) {
+                return covered;
+            }
+            const BakedTextures* data = nullptr;
+            auto                 session = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>();
+            if (session.get() == a_npc) {
+                data = g_bakedTex && g_bakedTexBase == base->GetFormID() ? &*g_bakedTex : nullptr;
+            } else if (const auto name = OwnPresetName(a_npc); !name.empty()) {
+                auto it = g_bakedTexLooks.find(name);
+                if (it == g_bakedTexLooks.end()) {
+                    std::optional<BakedTextures> read;
+                    try {
+                        if (std::ifstream in(PresetJslot(name)); in) {
+                            const auto root = nlohmann::ordered_json::parse(in, nullptr, false);
+                            if (root.is_object() && root.contains("srmnpcBakedTextures")) {
+                                read = BakedTexturesFrom(root["srmnpcBakedTextures"]);
+                            }
+                        }
+                    } catch (const std::exception&) {
+                    }
+                    it = g_bakedTexLooks.emplace(name, std::move(read)).first;
+                }
+                data = it->second ? &*it->second : nullptr;
+            }
+            if (!data || data->race != race->GetFormEditorID() || data->female != base->IsFemale()) {
+                return covered;
+            }
+            int         fixed = 0;
+            std::string names;
+            for (const auto& [name, paths] : data->shapes) {
+                if (data->faceDropped && name == data->face) {
+                    continue;
+                }
+                RE::BSGeometry*               geo = nullptr;
+                RE::BSLightingShaderProperty* shader = nullptr;
+                auto                          mat = ShapeMaterial(faceNode, name.c_str(), &geo, &shader);
+                if (!mat || !geo) {
+                    continue;
+                }
+                covered.insert(name);
+                auto cur = mat->textureSet.get();
+                bool differs = false;
+                for (std::size_t i = 0; i < kBakedSlots.size(); ++i) {
+                    differs |= !paths[i].empty() && TexKeyOf(SetPath(cur, kBakedSlots[i]).c_str()) != TexKeyOf(paths[i].c_str());
+                }
+                if (!differs) {
+                    continue;
+                }
+                // 0.5.31 (user video 2026-12-05 17-51-10: face pink after Done also with 0.5.30's paths): the set's own loader
+                // (OnLoadTextureSet) also reloaded the face colours from the set's tint path - after Done that is skee's
+                // root SRMNPC_<look>.dds, which is not there (the face shows the SRMNPC\ copy) = missing texture, and
+                // putting the old tint back afterwards did not hold. Now only these slots' textures are loaded (blocking)
+                // and put on the material; the set gets the same paths (no load) so later checks see them.
+                const bool facegen = mat->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGen;
+                RE::NiPointer<RE::NiSourceTexture> loaded[4];
+                bool                               missing = false;
+                for (std::size_t i = 0; i < kBakedSlots.size(); ++i) {
+                    if (paths[i].empty() || (i == 2 && !facegen)) {
+                        continue;  // slot 2 is the face's subsurface map only on a FaceGen material
+                    }
+                    RE::NiPointer<RE::NiTexture> tex;
+                    RE::BSShaderManager::GetTexture(LoaderPath(paths[i]).c_str(), true, tex, false);
+                    loaded[i] = RE::NiPointer<RE::NiSourceTexture>(netimmerse_cast<RE::NiSourceTexture*>(tex.get()));
+                    missing |= !loaded[i];
+                }
+                if (!loaded[0] || missing) {
+                    logger::info("RealMenu: {} - shape {}: a baked texture could not be loaded ({}) - left as it is", a_npc->GetDisplayFullName(), name,
+                        paths[0]);
+                    continue;
+                }
+                RE::NiPointer<RE::BSShaderTextureSet> set(RE::BSShaderTextureSet::Create());
+                if (set) {
+                    for (std::uint32_t t = 0; t < RE::BSTextureSet::Textures::kUsedTotal; ++t) {
+                        const auto  slot = static_cast<RE::BSTextureSet::Texture>(t);
+                        const char* path = cur ? cur->GetTexturePath(slot) : nullptr;
+                        if (path) {
+                            set->SetTexturePath(slot, path);
+                        }
+                    }
+                    for (std::size_t i = 0; i < kBakedSlots.size(); ++i) {
+                        if (loaded[i]) {
+                            set->SetTexturePath(kBakedSlots[i], LoaderPath(paths[i]).c_str());
+                        }
+                    }
+                }
+                const auto was = SetPath(cur, RE::BSTextureSet::Textures::kDiffuse);
+                mat->diffuseTexture = loaded[0];
+                if (loaded[1]) {
+                    mat->normalTexture = loaded[1];
+                }
+                if (loaded[2]) {
+                    static_cast<RE::BSLightingShaderMaterialFacegen*>(mat)->subsurfaceTexture = loaded[2];
+                }
+                if (loaded[3]) {
+                    mat->specularBackLightingTexture = loaded[3];
+                }
+                if (set) {
+                    mat->textureSet = RE::NiPointer<RE::BSTextureSet>(set.get());
+                }
+                ++fixed;
+                names += std::format(" {} ({} -> {})", name, was.empty() ? "-" : was, paths[0]);
+            }
+            if (fixed > 0) {
+                logger::info("RealMenu: {} - its baked FaceGen textures put back on {} rebuilt shape(s):{}", a_npc->GetDisplayFullName(), fixed, names);
+            }
+            return covered;
+        }
+
         // 0.4.238 (user video 2026-11-28 18-38-36 + Skin log 18:39:25: after Xina on Nord UBE her brows light while hair
         // black - 00UBE_EMBrow_32_CF shares UBE's brow mesh (!UBE\Brows\FemaleBrows.nif) but has its own texture set
         // (EMB_32.dds); her brow mesh kept the mesh's own FemaleBrow_01.dds, also after Done). Main thread: every head part
@@ -3293,6 +3633,7 @@ namespace RealMenu
             if (IsErinRace(a_npc->GetRace())) {
                 return;
             }
+            const auto baked = BakedTexturesFollow(a_npc);  // 0.5.29: its baked FaceGen textures first
             std::vector<RE::BGSHeadPart*> parts;
             for (std::int8_t i = 0; i < base->numHeadParts; ++i) {
                 if (auto part = base->headParts[i]) {
@@ -3307,7 +3648,7 @@ namespace RealMenu
             int fixed = 0;
             for (auto part : parts) {
                 auto set = part->textureSet;
-                if (!set || part->type == RE::BGSHeadPart::HeadPartType::kFace) {
+                if (!set || part->type == RE::BGSHeadPart::HeadPartType::kFace || baked.contains(part->formEditorID.c_str())) {
                     continue;
                 }
                 const auto want = TexKeyOf(set->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse));
@@ -3782,6 +4123,15 @@ namespace RealMenu
         {
             std::ifstream in(a_path, std::ios::binary | std::ios::ate);
             return in.good() && in.tellg() > 0;
+        }
+
+        // 0.5.25 (user: 'speed it up' - log 2026-12-05 11:56: skee wrote the .dds at 26.144, ifstream saw nothing for the whole
+        // 3 s wait): the game's own file loader (it loads the look's tint) sees an own look's .dds.
+        bool GameReadable(const std::string& a_name)
+        {
+            // 0.5.37: the path was "Textures\CharGen\Exported\{}" - unescaped backslashes, so it named a file that never exists
+            RE::BSResourceNiBinaryStream in(std::format("Textures\\CharGen\\Exported\\{}.dds", a_name));
+            return in.good() && in.stream && in.stream->totalSize > 0;
         }
 
         // 0.4.250: a_why (optional) gets what is missing (user 2026-11-29 01:30: 'incomplete - removed' with no reason).
@@ -4598,14 +4948,15 @@ namespace RealMenu
         // actor.hairColor; skee's mapped preset then recolours every HairTint part on each head build from hairColor 0 =
         // black (skee PresetInterface.cpp: tint = hairColor / 255 * 2). Now the colour her hair shows is written in skee's
         // scale (mesh tint / 2) - the actor block is made if missing (weight = hers, as skee's own save writes it).
-        void KeepShownHairColor(RE::Actor* a_npc, const std::string& a_name)
+        // 0.5.41: the colour the actor's hair shows now in skee's / the menu's scale (first HairTint mesh tint / 2) - for
+        // an actor with no hair colour form (none = no HairTint mesh on the face). Main thread.
+        std::optional<std::uint32_t> ShownHairColor(RE::Actor* a_npc)
         {
-            auto base = a_npc ? a_npc->GetActorBase() : nullptr;
-            auto node = a_npc ? a_npc->GetFaceNode() : nullptr;
-            if (!base || !node || (base->headRelatedData && base->headRelatedData->hairColor)) {
-                return;  // a colour form: skee's own save already wrote it
-            }
+            auto                         node = a_npc ? a_npc->GetFaceNode() : nullptr;
             std::optional<std::uint32_t> value;
+            if (!node) {
+                return value;
+            }
             RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
                 auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
                 auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
@@ -4618,6 +4969,17 @@ namespace RealMenu
                 }
                 return RE::BSVisit::BSVisitControl::kContinue;
             });
+            return value;
+        }
+
+        // 0.4.266: an actor with no hair colour form gets its shown hair colour written into its own look file a_name.
+        void KeepShownHairColor(RE::Actor* a_npc, const std::string& a_name)
+        {
+            auto base = a_npc ? a_npc->GetActorBase() : nullptr;
+            if (!base || (base->headRelatedData && base->headRelatedData->hairColor)) {
+                return;  // a colour form: skee's own save already wrote it
+            }
+            const auto value = ShownHairColor(a_npc);  // 0.5.41: shared with FillMakeupList
             if (!value) {
                 return;
             }
@@ -4876,6 +5238,25 @@ namespace RealMenu
                     logger::info("RealMenu: face sliders written from its face data (slider 0 = {:.3f}, preset 0 = {})", base->faceData->morphs[0],
                         base->faceData->parts[0]);
                 }
+                // 0.5.15: a default NPC's own look file keeps its OBody sliders from before its first edit (Reset NPC)
+                if (!g_ownPreset.empty() && g_obodyAtOpen.is_array()) {
+                    result["srmnpcOBody"] = g_obodyAtOpen;
+                }
+                // 0.5.26: its baked colours baseline (replacer colours file + its layers on its own race / sex) stays with its
+                // look - a later session on that race / sex (also after a round trip) draws edits on top of the file again
+                if (!g_ownPreset.empty()) {
+                    if (auto baked = BakedTint::Saved(); baked.is_object()) {
+                        result["srmnpcBakedTint"] = std::move(baked);
+                    } else {
+                        result.erase("srmnpcBakedTint");
+                    }
+                    // 0.5.29: its baked FaceGen textures (put back after every runtime build of its head)
+                    if (auto textures = BakedTexturesJson(); textures.is_object()) {
+                        result["srmnpcBakedTextures"] = std::move(textures);
+                    } else {
+                        result.erase("srmnpcBakedTextures");
+                    }
+                }
                 // 0.4.280 (user: Sven Nord M -> Breton F lost both in a new game): a default NPC's own look file keeps the
                 // sex + race it was made on (PutLookSexRace puts them back). Every Done goes through here.
                 if (auto base = a_npc->GetActorBase(); base && a_npc->GetRace() && !g_ownPreset.empty()) {
@@ -4884,6 +5265,8 @@ namespace RealMenu
                 }
                 std::ofstream out(jslot, std::ios::trunc);
                 out << result.dump(3);
+                out.close();
+                BakedTexturesForget();  // 0.5.29: the look files are read again
                 logger::info("RealMenu: its look saved to {} ({} overrides, {} transforms, {} body morphs, {} head part(s) swapped)",
                     jslot.string(), result.value("overrides", nlohmann::ordered_json::array()).size(),
                     result.value("transforms", nlohmann::ordered_json::array()).size(),
@@ -4954,6 +5337,427 @@ namespace RealMenu
             }
         }
 
+        // 0.5.22 (user video 2026-12-05 11-01-11, Carlotta / Northbourne: bald after Done): skee's LoadCharacterEx of the own
+        // look left its hair 0Mollie (Northbourne NPCs Resources, not playable) off the record. Every main part of a_before
+        // (face, eyes, hair, beard, scar, brows) whose part type is gone after the load goes back on, with its extra parts.
+        // Main thread. Returns how many main parts were put back.
+        int PutBackLostParts(RE::TESNPC* a_npc, const std::vector<RE::BGSHeadPart*>& a_before)
+        {
+            if (!a_npc || a_before.empty()) {
+                return 0;
+            }
+            std::vector<RE::BGSHeadPart*> now;
+            std::set<std::uint32_t>       types;
+            for (std::int8_t i = 0; a_npc->headParts && i < a_npc->numHeadParts; ++i) {
+                if (auto part = a_npc->headParts[i]) {
+                    now.push_back(part);
+                    types.insert(part->type.underlying());
+                }
+            }
+            std::set<RE::BGSHeadPart*> extras;
+            for (auto part : a_before) {
+                if (part) {
+                    for (auto extra : part->extraParts) {
+                        extras.insert(extra);
+                    }
+                }
+            }
+            int         back = 0;
+            std::string names;
+            for (auto part : a_before) {
+                const auto type = part ? part->type.underlying() : 0u;
+                if (!part || extras.contains(part) || type == 0 || type >= 7 || types.contains(type)) {
+                    continue;  // an extra part, misc / custom type, or that type is on the record now
+                }
+                types.insert(type);
+                now.push_back(part);
+                for (auto extra : part->extraParts) {
+                    if (extra && std::find(now.begin(), now.end(), extra) == now.end()) {
+                        now.push_back(extra);
+                    }
+                }
+                ++back;
+                names += std::format(" {}", part->GetFormEditorID());
+            }
+            if (back == 0) {
+                return 0;
+            }
+            auto parts = RE::calloc<RE::BGSHeadPart*>(now.size());  // a new array (the current one is skee's)
+            for (std::size_t i = 0; i < now.size(); ++i) {
+                parts[i] = now[i];
+            }
+            a_npc->headParts = parts;
+            a_npc->numHeadParts = static_cast<std::int8_t>(now.size());
+            a_npc->AddChange(RE::TESNPC::ChangeFlags::kFace);
+            logger::info("RealMenu: {} - {} head part(s) its look load dropped put back:{}", a_npc->GetName(), back, names);
+            return back;
+        }
+
+        // 0.5.23 / 0.5.24 (user: replacer NPCs, plan B - 'freely edit them'; video 11-46-03: 0.5.23 kept nothing - the hair was
+        // changed in the session, so the head was a runtime build already at Done): a replacer's head shape is sculpted into
+        // its FaceGen file only; the head the game builds from the record (part change, Done) lost it.
+        //  - While its baked FaceGen head shows in a session, its FaceGen base vertices (FOD: the file's shape + the
+        //    session's slider edits) are kept up to date (1 s after the baked head loads, 0.3 s after each face slider / Weight).
+        //  - Its first runtime head build: sculpt = kept baked - runtime, per part (shape name = head part editor ID, same
+        //    vertex count). In the session it is added onto every runtime head's FOD (face node refreshed) - the shape stays.
+        //  - Done: the sculpt goes into its own look (skee jslot morphs.sculpt, added to skee's own; host = the part's tri
+        //    path, skee GetHostByPart); the look's load gives skee the sculpt for every later head build. Done while the
+        //    baked head still shows: computed after the look's runtime build, written, look loaded again.
+        // 0.5.32: a shape's FaceGen base vertices + its local transform (to its parent, the face node).
+        struct FodShape
+        {
+            std::vector<RE::NiPoint3> verts;
+            RE::NiTransform           local;
+        };
+        using FodMap = std::unordered_map<std::string, FodShape>;
+
+        struct ShapeKeep
+        {
+            struct Part
+            {
+                std::string                                         host;
+                std::size_t                                         vertices = 0;
+                std::vector<std::pair<std::uint32_t, RE::NiPoint3>> deltas;
+            };
+            RE::TESNPC*                                                 base = nullptr;
+            RE::ActorHandle                                             actor;
+            FodMap                                                      baked;     // latest baked FOD per shape
+            bool                                                        computed = false;
+            std::unordered_map<std::string, Part>                       parts;     // shape name -> sculpt
+            std::string                                                 donePreset;  // Done with the baked head on
+            std::set<const void*>                                       injected;  // FOD blocks the sculpt was added to
+        };
+        std::optional<ShapeKeep> g_shape;  // main thread
+
+        // FaceGen base vertices (FOD extra data: vertices +0x18, count +0x24) of every shape of a_actor's face, by name.
+        FodMap FodShapes(RE::Actor* a_actor)
+        {
+            FodMap out;
+            auto node = a_actor ? a_actor->GetFaceNode() : nullptr;
+            if (!node) {
+                return out;
+            }
+            RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
+                auto fod = a_geo->GetExtraData("FOD");
+                if (fod && !a_geo->name.empty()) {
+                    const auto bytes = reinterpret_cast<std::byte*>(fod);
+                    const auto count = *reinterpret_cast<std::uint32_t*>(bytes + 0x24);
+                    const auto verts = *reinterpret_cast<RE::NiPoint3**>(bytes + 0x18);
+                    if (verts && count > 0 && count < 500000) {
+                        auto& shape = out[a_geo->name.c_str()];
+                        shape.verts.assign(verts, verts + count);
+                        shape.local = a_geo->local;  // 0.5.32
+                    }
+                }
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+            return out;
+        }
+
+        // skee's sculpt host of a part (SculptData::GetHostByPart): its chargen tri, else its morph tri, else its race tri.
+        std::string SculptHost(RE::BGSHeadPart* a_part)
+        {
+            using M = RE::BGSHeadPart::MorphIndices;
+            for (auto i : { M::kChargenMorph, M::kDefaultMorph, M::kRaceMorph }) {
+                const char* path = a_part ? a_part->morphs[i].GetModel() : nullptr;
+                if (path && *path) {
+                    return path;
+                }
+            }
+            return {};
+        }
+
+        // Its head is the baked FaceGen head now (HeadBuild hook).
+        bool BakedShownNow(RE::TESNPC* a_base)
+        {
+            std::lock_guard lock(g_bakedShownLock);
+            return a_base && g_bakedShown.contains(a_base);
+        }
+
+        // Main thread: a_actor's baked head shape kept (only while its baked head shows and nothing is computed yet).
+        void ShapeSnapshot(RE::Actor* a_actor)
+        {
+            auto base = a_actor ? a_actor->GetActorBase() : nullptr;
+            if (!base || !BakedShownNow(base)) {
+                return;
+            }
+            if (!g_shape || g_shape->base != base) {
+                g_shape = ShapeKeep{};
+                g_shape->base = base;
+            }
+            if (g_shape->computed) {
+                return;
+            }
+            auto shapes = FodShapes(a_actor);
+            if (shapes.empty()) {
+                static bool logged = false;
+                if (!std::exchange(logged, true)) {
+                    logger::info("RealMenu: {} - its baked FaceGen head has no FaceGen base vertices (FOD) - its shape can't be kept",
+                        a_actor->GetDisplayFullName());
+                }
+                return;
+            }
+            const bool first = g_shape->baked.empty();
+            g_shape->actor = a_actor->GetHandle();
+            g_shape->baked = std::move(shapes);
+            if (first) {
+                logger::info("RealMenu: {} - its baked FaceGen head shape kept ({} shapes) - becomes a sculpt if its head is rebuilt",
+                    a_actor->GetDisplayFullName(), g_shape->baked.size());
+            }
+        }
+
+        // a_fn on the main thread after a_ms.
+        void ShapeLater(int a_ms, std::function<void()> a_fn)
+        {
+            std::thread([a_ms, fn = std::move(a_fn)]() mutable {
+                std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+                SKSE::GetTaskInterface()->AddTask(std::move(fn));
+            }).detach();
+        }
+
+        // The sculpt added onto a_actor's runtime head (each FOD block once), face node refreshed.
+        void InjectShape(RE::Actor* a_actor)
+        {
+            auto node = a_actor ? a_actor->GetFaceNode() : nullptr;
+            if (!g_shape || !node) {
+                return;
+            }
+            int shapes = 0;
+            RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
+                auto fod = a_geo->GetExtraData("FOD");
+                auto it = fod && !a_geo->name.empty() ? g_shape->parts.find(a_geo->name.c_str()) : g_shape->parts.end();
+                if (it == g_shape->parts.end() || g_shape->injected.contains(fod)) {
+                    return RE::BSVisit::BSVisitControl::kContinue;
+                }
+                const auto bytes = reinterpret_cast<std::byte*>(fod);
+                const auto count = *reinterpret_cast<std::uint32_t*>(bytes + 0x24);
+                const auto verts = *reinterpret_cast<RE::NiPoint3**>(bytes + 0x18);
+                if (!verts || count != it->second.vertices) {
+                    return RE::BSVisit::BSVisitControl::kContinue;
+                }
+                for (const auto& [index, delta] : it->second.deltas) {
+                    verts[index] += delta;
+                }
+                g_shape->injected.insert(fod);
+                ++shapes;
+                return RE::BSVisit::BSVisitControl::kContinue;
+            });
+            if (shapes > 0) {
+                using Update_t = void (*)(void*, bool);
+                reinterpret_cast<Update_t>(Addr::Game(kFaceNodeUpdate))(node, true);
+                logger::info("RealMenu: {} - its FaceGen head shape put on its rebuilt head ({} shapes)", a_actor->GetDisplayFullName(), shapes);
+            }
+        }
+
+        // The sculpt into a_name's look file, added to the sculpt skee wrote there. False = nothing written.
+        bool WriteShape(const std::string& a_name)
+        {
+            if (!g_shape || g_shape->parts.empty()) {
+                return false;
+            }
+            try {
+                const auto    path = PresetJslot(a_name);
+                std::ifstream in(path);
+                auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
+                in.close();
+                if (!root.is_object()) {
+                    return false;
+                }
+                if (!root.contains("morphs") || !root["morphs"].is_object()) {
+                    root["morphs"] = nlohmann::ordered_json::object();
+                }
+                auto& morphs = root["morphs"];
+                const int div = morphs.value("sculptDivisor", 10000) > 0 ? morphs.value("sculptDivisor", 10000) : 10000;
+                // host -> index -> (x, y, z) in 1 / div units; skee's own sculpt (Sculpt tab) first
+                std::map<std::string, std::pair<std::size_t, std::map<std::uint32_t, std::array<std::int64_t, 3>>>> hosts;
+                if (morphs.contains("sculpt") && morphs["sculpt"].is_array()) {
+                    for (const auto& h : morphs["sculpt"]) {
+                        auto& entry = hosts[h.value("host", std::string())];
+                        entry.first = h.value("vertices", std::size_t(0));
+                        if (h.contains("data") && h["data"].is_array()) {
+                            for (const auto& d : h["data"]) {
+                                if (d.is_array() && d.size() >= 4) {
+                                    entry.second[d[0].get<std::uint32_t>()] = { d[1].get<std::int64_t>(), d[2].get<std::int64_t>(), d[3].get<std::int64_t>() };
+                                }
+                            }
+                        }
+                    }
+                }
+                std::size_t moved = 0;
+                for (const auto& [name, part] : g_shape->parts) {
+                    auto& entry = hosts[part.host];
+                    entry.first = std::max(entry.first, part.vertices);
+                    for (const auto& [index, delta] : part.deltas) {
+                        auto& v = entry.second[index];
+                        v[0] += std::llround(delta.x * div);
+                        v[1] += std::llround(delta.y * div);
+                        v[2] += std::llround(delta.z * div);
+                        ++moved;
+                    }
+                }
+                auto sculpt = nlohmann::ordered_json::array();
+                for (const auto& [host, entry] : hosts) {
+                    if (host.empty()) {
+                        continue;
+                    }
+                    auto data = nlohmann::ordered_json::array();
+                    for (const auto& [index, v] : entry.second) {
+                        data.push_back({ index, v[0], v[1], v[2] });
+                    }
+                    sculpt.push_back({ { "host", host }, { "vertices", entry.first }, { "data", std::move(data) } });
+                }
+                morphs["sculptDivisor"] = div;
+                morphs["sculpt"] = std::move(sculpt);
+                root["srmnpcSculptFromFaceGen"] = true;
+                const auto text = root.dump(3);
+                std::ofstream out(path, std::ios::trunc);
+                out << text;
+                logger::info("RealMenu: {} - its FaceGen head shape written as sculpt ({} parts, {} vertices)", a_name, g_shape->parts.size(), moved);
+                return true;
+            } catch (const std::exception& e) {
+                logger::warn("RealMenu: {} - FaceGen shape not written as sculpt ({})", a_name, e.what());
+                return false;
+            }
+        }
+
+        // Main thread, after a runtime head build of the kept NPC (a_tries left, 300 ms apart): the sculpt computed
+        // (first time), then put on the session head / written into the look made at Done.
+        void ShapeAfterRuntimeBuild(int a_tries)
+        {
+            auto actor = g_shape ? g_shape->actor.get() : RE::NiPointer<RE::Actor>();
+            auto base = actor ? actor->GetActorBase() : nullptr;
+            if (!g_shape || !base || base != g_shape->base || (!g_active && g_shape->donePreset.empty())) {
+                return;
+            }
+            auto now = BakedShownNow(base) || !actor->Is3DLoaded() ? decltype(FodShapes(nullptr)){} : FodShapes(actor.get());
+            if (now.empty()) {
+                if (a_tries > 0) {
+                    ShapeLater(100, [a_tries]() { ShapeAfterRuntimeBuild(a_tries - 1); });  // 0.5.25: was 300 ms
+                }
+                return;
+            }
+            if (!g_shape->computed) {
+                g_shape->computed = true;
+                std::size_t moved = 0;
+                std::string list;
+                std::set<std::string> hosts;
+                for (std::int8_t i = 0; base->headParts && i < base->numHeadParts; ++i) {
+                    auto        part = base->headParts[i];
+                    const char* id = part ? part->GetFormEditorID() : nullptr;
+                    const auto  host = SculptHost(part);
+                    if (!id || !*id || host.empty() || hosts.contains(host)) {
+                        continue;
+                    }
+                    const auto from = g_shape->baked.find(id);
+                    const auto to = now.find(id);
+                    if (from == g_shape->baked.end() || to == now.end()) {
+                        continue;
+                    }
+                    if (from->second.verts.size() != to->second.verts.size()) {
+                        logger::info("RealMenu: part {}: FaceGen shape {} vertices, runtime {} - its shape not kept", id, from->second.verts.size(),
+                            to->second.verts.size());
+                        continue;
+                    }
+                    // 0.5.32 (user video 2026-12-05 18-15-24: Adrianne's teeth gone after Done): the baked mouth's vertices are
+                    // placed by its own transform, the runtime mouth's by another - 0.5.24 took that as shape (-120 z on
+                    // every mouth vertex). Both are compared on the face node (each through its own transform), the
+                    // difference turned back into the runtime shape's own axes.
+                    const auto& fb = from->second;
+                    const auto& tr = to->second;
+                    const auto  back = tr.local.rotate.Transpose();
+                    const float scale = tr.local.scale != 0.0f ? tr.local.scale : 1.0f;
+                    ShapeKeep::Part p{ host, fb.verts.size(), {} };
+                    float           largest = 0.0f;
+                    for (std::size_t v = 0; v < fb.verts.size() && v < 65536; ++v) {
+                        const auto onNodeBaked = fb.local * fb.verts[v];
+                        const auto onNodeNow = tr.local * tr.verts[v];
+                        const auto d = (back * (onNodeBaked - onNodeNow)) / scale;
+                        if (std::abs(d.x) >= 0.0005f || std::abs(d.y) >= 0.0005f || std::abs(d.z) >= 0.0005f) {
+                            p.deltas.emplace_back(static_cast<std::uint32_t>(v), d);
+                            largest = std::max({ largest, std::abs(d.x), std::abs(d.y), std::abs(d.z) });
+                        }
+                    }
+                    if (largest > 5.0f) {  // a sculpt moves a face a little; more = not the same mesh / placement
+                        logger::info("RealMenu: part {}: FaceGen shape moved up to {:.1f} units from its runtime shape - not a sculpt, its shape not kept", id,
+                            largest);
+                        continue;
+                    }
+                    if (p.deltas.empty()) {
+                        continue;
+                    }
+                    moved += p.deltas.size();
+                    list += std::format(" {}({})", id, p.deltas.size());
+                    hosts.insert(host);
+                    g_shape->parts.emplace(id, std::move(p));
+                }
+                g_shape->baked.clear();
+                if (moved < 20) {
+                    g_shape->parts.clear();
+                    logger::info("RealMenu: {} - its runtime head has its FaceGen head's shape ({} vertices differ) - no sculpt needed",
+                        actor->GetDisplayFullName(), moved);
+                } else {
+                    logger::info("RealMenu: {} - its FaceGen head shape vs its runtime head: {} vertices differ:{}", actor->GetDisplayFullName(), moved, list);
+                }
+            }
+            if (g_shape->parts.empty()) {
+                return;
+            }
+            if (g_active) {
+                InjectShape(actor.get());
+                Probe::HeapCheck("after InjectShape");  // 0.5.28
+                return;
+            }
+            InjectShape(actor.get());  // 0.5.25: its face shows the shape now, before the look's reload
+            const auto name = std::exchange(g_shape->donePreset, std::string());
+            if (WriteShape(name)) {
+                g_shape.reset();
+                ApplyOwnLook(actor.get(), name, "its FaceGen head shape as sculpt");
+            }
+        }
+
+        // HeadBuild hook (any thread): a_npc's head was built at runtime / loaded baked.
+        void ShapeOnHeadBuild(RE::TESNPC* a_npc, bool a_baked)
+        {
+            SKSE::GetTaskInterface()->AddTask([a_npc, a_baked]() {
+                if (a_baked) {
+                    if (g_active) {  // the session head loaded baked: its shape kept once it is shown
+                        ShapeLater(1000, []() {
+                            if (auto npc = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>()) {
+                                ShapeSnapshot(npc.get());
+                                BakedTexturesSnapshot(npc.get());  // 0.5.29
+                            }
+                        });
+                    }
+                    return;
+                }
+                if (g_shape && g_shape->base == a_npc && (g_shape->computed || !g_shape->baked.empty())) {
+                    ShapeLater(100, []() { ShapeAfterRuntimeBuild(30); });  // 0.5.25: was 300 ms x 10
+                }
+            });
+        }
+
+        // Done (its new own look written, before it goes on): the sculpt into the look; or, its baked head still on, the
+        // look's runtime build computes it. a_bakedStays: its baked head stays (nothing rebuilt).
+        void ShapeAtDone(RE::Actor* a_npc, const std::string& a_name, bool a_bakedStays)
+        {
+            auto base = a_npc ? a_npc->GetActorBase() : nullptr;
+            if (!g_shape || g_shape->base != base || a_bakedStays) {
+                g_shape.reset();
+                return;
+            }
+            if (g_shape->computed) {
+                WriteShape(a_name);
+                g_shape.reset();
+                return;
+            }
+            if (g_shape->baked.empty()) {
+                g_shape.reset();
+                return;
+            }
+            g_shape->actor = a_npc->GetHandle();
+            g_shape->donePreset = a_name;  // its look's runtime build computes and writes it
+        }
+
         // 0.4.98: her own preset put on her like Lazy Followers does (CharGen.LoadCharacterEx, flags 0 = face): skee maps
         // it to her base (its .dds on every head build), sets her body colour from its Skin Tone and rebuilds her head.
         // 0.4.99: Papyrus not ready yet (loading screen): tried again every 2 s, up to 15 times.
@@ -4971,8 +5775,14 @@ namespace RealMenu
             // before the preset load, whose rebuild then installs them with her paint overrides.
             AddSkeeOverlays(a_npc);
             const std::string why(a_why);
+            DropShiftedSculpt(PresetJslot(a_name), a_name);  // 0.5.32
+            // 0.5.22: its parts before the load (parts the load drops go back on after it; not after a sex / race put-back)
+            std::vector<RE::BGSHeadPart*> before;
+            if (auto base = a_npc->GetActorBase(); base && base->headParts && !a_rebuild) {
+                before.assign(base->headParts, base->headParts + std::max<std::int8_t>(0, base->numHeadParts));
+            }
             const bool        ok = Papyrus::GameReady() &&
-                            Papyrus::CallStatic("CharGen", "LoadCharacterEx", [a_name, why, a_rebuild, handle = a_npc->GetHandle()](const Papyrus::Variable& a_v) {
+                            Papyrus::CallStatic("CharGen", "LoadCharacterEx", [a_name, why, a_rebuild, before, handle = a_npc->GetHandle()](const Papyrus::Variable& a_v) {
                                 logger::info("RealMenu: own look {} put on it ({}) - CharGen.LoadCharacterEx returned {}", a_name, why,
                                     a_v.IsBool() ? (a_v.GetBool() ? "true" : "false") : "?");
                                 {
@@ -4983,6 +5793,8 @@ namespace RealMenu
                                     if (a_rebuild && actor->Is3DLoaded()) {
                                         logger::info("RealMenu: {} rebuilt with its look's sex / race head parts", actor->GetDisplayFullName());
                                         actor->DoReset3D(true);
+                                    } else if (PutBackLostParts(actor->GetActorBase(), before) > 0 && actor->Is3DLoaded()) {
+                                        actor->DoReset3D(true);  // 0.5.22: its hair (etc.) shown again
                                     }
                                     ReapplyPaintsLater(actor.get());  // 0.4.117: the preset recoloured her skin + paints
                                     PartTexturesLater(actor->GetHandle(), 1000);  // 0.4.238: after skee's head rebuild
@@ -5034,6 +5846,21 @@ namespace RealMenu
             }
         }
 
+        // 0.5.44 (user screenshot 2026-12-05: Delphine reset from male -> female body + head, but big hands / feet and the
+        // male idle): a sex change outside the menu kept the old sex's skeleton - our rebuild (DoReset3D) remakes head /
+        // body / parts on the loaded skeleton. The menu's ChangeSex (952380) asks the game for a new skeleton with
+        // 711AC0(process, 0x20) = AIProcess::Set3DUpdateFlag(kSkeleton) (verified: middleHigh +0x311 |= flag), done at
+        // the actor's next update. Same call here. Main thread.
+        void NewSkeletonForSex(RE::Actor* a_actor, std::string_view a_why)
+        {
+            auto process = a_actor ? a_actor->GetActorRuntimeData().currentProcess : nullptr;
+            if (!process || !process->middleHigh) {
+                return;  // not loaded: its next 3D load builds the right skeleton anyway
+            }
+            process->Set3DUpdateFlag(RE::RESET_3D_FLAGS::kSkeleton);
+            logger::info("RealMenu: {} - a new skeleton asked for ({}: the sex changed outside the menu)", a_actor->GetDisplayFullName(), a_why);
+        }
+
         // 0.4.280 (user 2026-12-03, Sven M -> F, new game with 'Keep Modified NPC into a New Save': female look on the male
         // plugin Sven): a look file has no sex / race (skee's format) - the change was only in the old save. Done writes
         // 'srmnpcSexRace' {female, race}; here the actor gets that sex + race back (kept in the save) when it has another.
@@ -5072,6 +5899,7 @@ namespace RealMenu
                     base->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
                 }
                 base->AddChange(RE::TESNPC::ChangeFlags::kGender);
+                NewSkeletonForSex(a_npc, "own look");  // 0.5.44
                 changed = true;
             }
             if (race && a_npc->GetRace() != race) {
@@ -5200,7 +6028,9 @@ namespace RealMenu
             }
             std::thread([handle, name, old]() {
                 int waited = 0;
-                for (; waited < 30 && !FileReadable(PresetDds(name)) && !g_ownFinishNow; ++waited) {
+                // 0.5.25: 1 s at most (skee's export ran in this Done; the menu's colours stay on until the file is), and the
+                // game's loader asked too
+                for (; waited < 10 && !FileReadable(PresetDds(name)) && !GameReadable(name) && !g_ownFinishNow; ++waited) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 }
                 SKSE::GetTaskInterface()->AddTask([handle, name, old, waited]() {
@@ -5303,6 +6133,10 @@ namespace RealMenu
             }
             KeepShownHairColor(a_npc, name);  // 0.4.266: before her own look goes on (skee recolours her hair from it)
             MarkBakedHead(a_npc, name);  // 0.4.204: before her own look goes on (its rebuild picks the head)
+            {
+                auto base = a_npc->GetActorBase();  // 0.5.24: its FaceGen head shape as sculpt (ShapeAtDone)
+                ShapeAtDone(a_npc, name, base && g_bakedHeads.contains(base->GetFormID()));
+            }
             ApplyOwnLook(a_npc, name, "made at Done");
         }
 
@@ -5626,9 +6460,13 @@ namespace RealMenu
             }
             REL::Relocation<void* (*)(void*)>                      listOf{ Addr::Game(kTintListOf) };
             REL::Relocation<bool (*)(void*, RE::NiSourceTexture*)> apply{ Addr::Game(kApplyMasks) };
-            if (!apply(listOf(g_shadow + kTintList), g_ownTint.get())) {
+            // 0.5.19 (0.5.22 back, user: replacer NPCs): a colours file its layers don't match - the edits on top of the file
+            Probe::HeapCheck("before a colour render");  // 0.5.28
+            if (!BakedTint::Render(listOf(g_shadow + kTintList), g_ownTint.get(), g_shadowRace, g_shadowFemale) &&
+                !apply(listOf(g_shadow + kTintList), g_ownTint.get())) {
                 return false;
             }
+            Probe::HeapCheck("after a colour render");
             auto facegen = static_cast<RE::BSLightingShaderMaterialFacegen*>(f.mat);
             if (facegen->tintTexture.get() != g_ownTint.get()) {
                 facegen->tintTexture = g_ownTint;
@@ -5897,6 +6735,39 @@ namespace RealMenu
             }).detach();
         }
 
+        // 0.5.33 (user video 2026-12-05 18-31-44: Complexion broke Bijin Adrianne's skin - face lighter than its neck, its
+        // eye makeup gone): the race's complexions (Imperial female: FemaleHead.dds + one detail map each - freckles, age)
+        // share one skin texture and differ only in the detail map. Such a pick keeps the replacer's baked skin (diffuse /
+        // normal / subsurface / specular put back) under the complexion's detail map. A complexion with a skin texture of
+        // its own (no other complexion of the race shares it) is the user's: the baked face is not put back any more.
+        void BakedTexturesComplexion(RE::Actor* a_npc)
+        {
+            if (!g_bakedTex) {
+                return;
+            }
+            auto        f = FaceOf(a_npc);
+            auto        set = f.mat ? f.mat->textureSet.get() : nullptr;
+            const auto  diffuse = TexKeyOf(set ? set->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr);
+            auto        race = a_npc ? a_npc->GetRace() : nullptr;
+            auto        base = a_npc ? a_npc->GetActorBase() : nullptr;
+            auto        face = race && base ? race->faceRelatedData[base->IsFemale() ? 1 : 0] : nullptr;
+            auto        sets = face ? face->faceDetailsTextureSets : nullptr;
+            std::size_t sharing = 0;
+            for (std::uint32_t i = 0; sets && !diffuse.empty() && i < sets->size(); ++i) {
+                auto other = (*sets)[i];
+                if (other && TexKeyOf(other->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse)) == diffuse) {
+                    ++sharing;
+                }
+            }
+            if (sharing >= 2) {
+                logger::info("RealMenu: Complexion only changes the detail map ({} of the race's complexions share '{}') - its baked skin stays under it",
+                    sharing, diffuse);
+                PartTexturesLater(a_npc->GetHandle(), 50);
+                return;
+            }
+            BakedTexturesFaceDropped();
+        }
+
         struct SetFaceDetails
         {
             static void Thunk(RE::RaceSexMenu* a_menu, float a_value, std::uint32_t a_id)
@@ -5910,6 +6781,7 @@ namespace RealMenu
                 }
                 Original(a_menu, a_value, a_id);
                 if (npc) {
+                    BakedTexturesComplexion(npc.get());  // 0.5.29; 0.5.33: a detail-only complexion keeps the baked skin
                     LogFaceLater(npc->GetHandle(), a_value);
                 } else if (auto player = RE::PlayerCharacter::GetSingleton()) {
                     LogFaceLater(player->GetHandle(), a_value);
@@ -6067,6 +6939,7 @@ namespace RealMenu
                     auto npc = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>();
                     if (npc) {
                         SyncMappedFace(npc->GetActorBase());
+                        ShapeSnapshot(npc.get());  // 0.5.24: the baked head's shape with this slider edit
                     }
                 });
             }).detach();
@@ -7058,7 +7931,11 @@ namespace RealMenu
         auto       npc = SessionNpc();
         auto       base = npc ? npc->GetActorBase() : nullptr;
         auto       hair = base && base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
-        const auto hairColor = 0xFF000000u | (hair ? std::uint32_t(hair->color.red) << 16 | std::uint32_t(hair->color.green) << 8 | hair->color.blue : 0u);
+        // 0.5.41 (user video 2026-12-05 23-17-30: Delphine's Hair Color box black, her hair blonde): no hair colour form ->
+        // the colour her hair shows (the box was 0 = black); no hair mesh with a hair tint either -> black as before
+        const auto shown = hair ? std::nullopt : ShownHairColor(npc.get());
+        const auto hairColor = 0xFF000000u | (hair ? std::uint32_t(hair->color.red) << 16 | std::uint32_t(hair->color.green) << 8 | hair->color.blue :
+                                                     shown.value_or(0u));
         std::vector<std::string> entries;
         entries.push_back(std::format("128;;{};;", static_cast<std::int32_t>(hairColor)));  // RaceMenu.psc: TINT_TYPE_HAIR first
         for (auto tint : *list) {
@@ -7248,6 +8125,268 @@ namespace RealMenu
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 SKSE::GetTaskInterface()->AddTask([a_done, a_left]() { WaitStopped(a_done, a_left - 1); });
             }).detach();
+        }
+
+        // 0.5.34 step watch: one bone sample, offsets in the actor root's own frame (turning does not count).
+        struct StepSample
+        {
+            std::chrono::steady_clock::time_point t;
+            RE::NiPoint3                          pos;   // actor position (travel)
+            RE::NiPoint3                          left;  // left foot - root
+            RE::NiPoint3                          right; // right foot - root
+            float                                 headZ = 0.0f;
+        };
+
+        // 0.5.34 step watch state (main thread only).
+        struct StepWatchState
+        {
+            RE::NiAVObject*         root = nullptr;  // compared only, never dereferenced once stale
+            std::deque<StepSample>  samples;
+            std::string             state;           // last logged state
+            std::string             pending;         // a new state waiting for kStepHold
+            std::chrono::steady_clock::time_point pendingSince;
+            std::chrono::steady_clock::time_point stepSince;
+            double                  steppingSecs = 0.0;
+        };
+        StepWatchState g_stepWatch;
+
+        constexpr float kStepLift = 3.0f;    // BOTH feet rise / fall more than this (units) in 1 s = stepping (Frida step_watch.js)
+        constexpr float kStepWalk = 40.0f;   // the actor travelled more than this in 1 s = walking
+        constexpr auto  kStepHold = std::chrono::milliseconds(400);  // a new state must last this long before it is logged
+
+        // Offset of a_p from a_root in a_root's own frame (R^T * d).
+        RE::NiPoint3 InRootFrame(const RE::NiTransform& a_root, const RE::NiPoint3& a_p)
+        {
+            const auto  d = a_p - a_root.translate;
+            const auto& m = a_root.rotate.entry;
+            return { m[0][0] * d.x + m[1][0] * d.y + m[2][0] * d.z, m[0][1] * d.x + m[1][1] * d.y + m[2][1] * d.z,
+                m[0][2] * d.x + m[1][2] * d.y + m[2][2] * d.z };
+        }
+
+        std::string MoveStateText(RE::Actor* a_actor);  // 0.4.257, defined further down
+
+        // Main thread, every 50 ms of a session: samples the actor's feet / head, logs its state when it changes.
+        void StepWatchTick(RE::Actor* a_actor)
+        {
+            auto&      w = g_stepWatch;
+            const auto now = std::chrono::steady_clock::now();
+            auto       root = a_actor->Get3D(false);
+            if (!root) {
+                w.root = nullptr;
+                w.samples.clear();
+                return;
+            }
+            if (root != w.root) {  // new 3D (DoReset3D / rebuild): its bones are new
+                if (w.root) {
+                    logger::info("RealMenu: step watch - {}: new 3D (rebuild), state was {}", a_actor->GetDisplayFullName(),
+                        w.state.empty() ? "unknown" : w.state);
+                }
+                w.root = root;
+                w.samples.clear();
+            }
+            auto lf = root->GetObjectByName("NPC L Foot [Lft ]");
+            auto rf = root->GetObjectByName("NPC R Foot [Rft ]");
+            auto hd = root->GetObjectByName("NPC Head [Head]");
+            if (!lf || !rf) {
+                return;
+            }
+            const auto& rw = root->world;
+            w.samples.push_back({ now, a_actor->GetPosition(), InRootFrame(rw, lf->world.translate), InRootFrame(rw, rf->world.translate),
+                hd ? hd->world.translate.z - rw.translate.z : 0.0f });
+            while (!w.samples.empty() && now - w.samples.front().t > std::chrono::seconds(1)) {
+                w.samples.pop_front();
+            }
+            if (w.samples.size() < 10 || now - w.samples.front().t < std::chrono::milliseconds(800)) {
+                return;
+            }
+            float lzMin = 1e9f, lzMax = -1e9f, rzMin = 1e9f, rzMax = -1e9f, hMin = 1e9f, hMax = -1e9f, moved = 0.0f;
+            for (const auto& s : w.samples) {
+                lzMin = (std::min)(lzMin, s.left.z);
+                lzMax = (std::max)(lzMax, s.left.z);
+                rzMin = (std::min)(rzMin, s.right.z);
+                rzMax = (std::max)(rzMax, s.right.z);
+                hMin = (std::min)(hMin, s.headZ);
+                hMax = (std::max)(hMax, s.headZ);
+                moved = (std::max)(moved, s.pos.GetDistance(w.samples.front().pos));
+            }
+            const float lz = lzMax - lzMin, rz = rzMax - rzMin;
+            const std::string state = moved > kStepWalk ? "walking" : (lz > kStepLift && rz > kStepLift) ? "STEPPING IN PLACE" : "still";
+            if (state == w.state) {
+                w.pending.clear();
+                return;
+            }
+            if (w.pending != state) {
+                w.pending = state;
+                w.pendingSince = now;
+                return;
+            }
+            if (now - w.pendingSince < kStepHold) {
+                return;
+            }
+            if (w.state == "STEPPING IN PLACE") {
+                w.steppingSecs += std::chrono::duration<double>(now - w.stepSince).count();
+            }
+            if (state == "STEPPING IN PLACE") {
+                w.stepSince = now;
+            }
+            w.state = state;
+            w.pending.clear();
+            logger::info("RealMenu: step watch - {}: {} (feet lift {:.1f} / {:.1f}, head bob {:.1f}, moved {:.1f} in 1 s; {})",
+                a_actor->GetDisplayFullName(), state, lz, rz, hMax - hMin, moved, MoveStateText(a_actor));
+        }
+
+        // 0.5.34 (user 2026-12-05, walk in place hunt): any thread; watches the session actor's steps until the session
+        // ends (g_session changes), then logs how long it stepped in place.
+        void StartStepWatch(RE::ActorHandle a_actor, std::uint32_t a_session)
+        {
+            SKSE::GetTaskInterface()->AddTask([]() { g_stepWatch = StepWatchState{}; });
+            std::thread([a_actor, a_session]() {
+                while (g_active && g_session == a_session) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    SKSE::GetTaskInterface()->AddTask([a_actor, a_session]() {
+                        auto actor = a_actor.get();
+                        if (actor && g_active && g_session == a_session) {
+                            StepWatchTick(actor.get());
+                        }
+                    });
+                }
+                SKSE::GetTaskInterface()->AddTask([a_actor]() {
+                    auto& w = g_stepWatch;
+                    if (w.state == "STEPPING IN PLACE") {
+                        w.steppingSecs += std::chrono::duration<double>(std::chrono::steady_clock::now() - w.stepSince).count();
+                    }
+                    auto actor = a_actor.get();
+                    logger::info("RealMenu: step watch - {}: session over, stepped in place {:.1f} s in total", actor ? actor->GetDisplayFullName() : "?",
+                        w.steppingSecs);
+                });
+            }).detach();
+        }
+    }
+
+    void FillMissingMorphs()
+    {
+        auto dh = RE::TESDataHandler::GetSingleton();
+        if (!dh) {
+            return;
+        }
+        const auto                                     start = std::chrono::steady_clock::now();
+        std::unordered_map<std::string, std::uint32_t> vertices;  // lower-case path -> its tri's vertex count (0 = missing)
+        auto triVertices = [&](const char* a_path) -> std::uint32_t {
+            if (!a_path || !*a_path) {
+                return 0;
+            }
+            const auto key = Lower(a_path);
+            if (auto it = vertices.find(key); it != vertices.end()) {
+                return it->second;
+            }
+            std::uint32_t               count = 0;
+            RE::BSResourceNiBinaryStream in(key.starts_with("meshes\\") ? std::string(a_path) : std::format("Meshes\\{}", a_path));
+            char                        head[12]{};
+            if (in.good() && in.read(head, 12) && std::memcmp(head, "FRTRI", 5) == 0) {
+                std::memcpy(&count, head + 8, 4);
+            }
+            vertices.emplace(key, count);
+            return count;
+        };
+        using M = RE::BGSHeadPart::MorphIndices;
+        constexpr M::MorphIndex kSlots[] = { M::kRaceMorph, M::kChargenMorph };
+        auto&       parts = dh->GetFormArray<RE::BGSHeadPart>();
+        // expression tri (lower case) -> a part's race / chargen tri that is there (the first part found)
+        std::unordered_map<std::string, std::array<std::string, M::kTotal>> donors;
+        for (auto part : parts) {
+            const char* expr = part ? part->morphs[M::kDefaultMorph].GetModel() : nullptr;
+            if (!expr || !*expr) {
+                continue;
+            }
+            auto& donor = donors[Lower(expr)];
+            for (auto slot : kSlots) {
+                const char* path = part->morphs[slot].GetModel();
+                if (donor[slot].empty() && triVertices(path) > 0) {
+                    donor[slot] = path;
+                }
+            }
+        }
+        int fixed = 0;
+        for (auto part : parts) {
+            const char* expr = part ? part->morphs[M::kDefaultMorph].GetModel() : nullptr;
+            const auto  count = triVertices(expr);
+            auto        donor = count ? donors.find(Lower(expr)) : donors.end();
+            if (donor == donors.end()) {
+                continue;
+            }
+            for (auto slot : kSlots) {
+                const char* path = part->morphs[slot].GetModel();
+                const auto& use = donor->second[slot];
+                if (!path || !*path || triVertices(path) > 0 || use.empty() || triVertices(use.c_str()) != count) {
+                    continue;
+                }
+                const std::string was = path;
+                part->morphs[slot].SetModel(use.c_str());
+                ++fixed;
+                logger::info("RealMenu: head part {} [{:08X}] - its {} morphs '{}' are not installed - '{}' used ({} vertices, like its expression morphs '{}')",
+                    part->GetFormEditorID(), part->GetFormID(), slot == M::kRaceMorph ? "race" : "face slider", was, use, count, expr);
+            }
+        }
+        logger::info("RealMenu: missing head part morph files - {} filled in from parts of the same mesh ({} tri files checked, {:.0f} ms)", fixed,
+            vertices.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+
+    bool DropShiftedSculpt(const std::filesystem::path& a_jslot, std::string_view a_name)
+    {
+        try {
+            std::ifstream in(a_jslot);
+            if (!in) {
+                return false;
+            }
+            auto root = nlohmann::ordered_json::parse(in, nullptr, false);
+            in.close();
+            if (!root.is_object() || !root.contains("morphs") || !root["morphs"].is_object()) {
+                return false;
+            }
+            auto& morphs = root["morphs"];
+            if (!morphs.contains("sculpt") || !morphs["sculpt"].is_array()) {
+                return false;
+            }
+            const auto div = static_cast<double>(morphs.value("sculptDivisor", 10000) > 0 ? morphs.value("sculptDivisor", 10000) : 10000);
+            auto        kept = nlohmann::ordered_json::array();
+            std::string dropped;
+            for (const auto& h : morphs["sculpt"]) {
+                bool shifted = false;
+                if (h.is_object() && h.contains("data") && h["data"].is_array() && h["data"].size() >= 20) {
+                    for (int axis = 1; axis <= 3 && !shifted; ++axis) {
+                        double      lo = 0.0, hi = 0.0, sum = 0.0;
+                        std::size_t n = 0;
+                        for (const auto& d : h["data"]) {
+                            if (!d.is_array() || d.size() < 4 || !d[axis].is_number()) {
+                                continue;
+                            }
+                            const double v = d[axis].get<double>() / div;
+                            lo = n == 0 ? v : std::min(lo, v);
+                            hi = n == 0 ? v : std::max(hi, v);
+                            sum += v;
+                            ++n;
+                        }
+                        const double avg = n ? sum / static_cast<double>(n) : 0.0;
+                        shifted = n >= 20 && std::abs(avg) > 5.0 && (hi - lo) < 0.25 * std::abs(avg);
+                    }
+                }
+                if (shifted) {
+                    dropped += std::format(" '{}'", h.value("host", std::string("?")));
+                } else {
+                    kept.push_back(h);
+                }
+            }
+            if (dropped.empty()) {
+                return false;
+            }
+            morphs["sculpt"] = std::move(kept);
+            std::ofstream out(a_jslot, std::ios::trunc);
+            out << root.dump(3);
+            logger::info("RealMenu: {} - sculpt that only moved a whole part taken out (0.5.24-0.5.31 bug):{}", a_name, dropped);
+            return true;
+        } catch (const std::exception& e) {
+            logger::warn("RealMenu: {} - sculpt not checked ({})", a_name, e.what());
+            return false;
         }
     }
 
@@ -7482,18 +8621,8 @@ namespace RealMenu
         if (OpenAfterOwnPreset(a_npc)) {
             return;  // 0.4.258: opened again once the last Done's own preset is on
         }
-        // 0.5.8 (user): Auto Save on - a backup game save first, then this Open again (without a second save)
-        if (!std::exchange(g_autoSaveDone, false) && AutoSave::Enabled()) {
-            const auto id = a_npc->GetFormID();
-            AutoSave::Before(std::format("{} [{:08X}]", a_npc->GetDisplayFullName(), id), [id]() {
-                if (auto actor = RE::TESForm::LookupByID<RE::Actor>(id)) {
-                    g_autoSaveDone = true;
-                    Open(actor);
-                    g_autoSaveDone = false;
-                }
-            });
-            return;
-        }
+        g_shape.reset();  // 0.5.24: a new session keeps its own FaceGen head shape
+        BakedTexturesLoad(nullptr, nullptr);  // 0.5.29: its own look's are read below
         logger::info("RealMenu: opening the real RaceMenu on {} [{:08X}]", a_npc->GetDisplayFullName(), a_npc->GetFormID());
         Anims::Install();  // RaceMenu Enhancer idle buttons -> the NPC (0.4.62; once)
 
@@ -7528,6 +8657,21 @@ namespace RealMenu
                 g_lfPreset = g_ownPreset;
                 logger::info("RealMenu: its own preset {} (from an earlier Done)", g_ownPreset);
             }
+            // 0.5.15 (user: Reset NPC changed its OBody preset): its OBody sliders from before its first edit - from its
+            // own look file when an earlier Done kept them there, else as it has them now
+            g_obodyAtOpen = nullptr;
+            if (!g_ownPreset.empty()) {
+                if (std::ifstream in(PresetJslot(g_ownPreset)); in) {
+                    const auto old = nlohmann::ordered_json::parse(in, nullptr, false);
+                    if (old.is_object() && old.contains("srmnpcOBody") && old["srmnpcOBody"].is_array()) {
+                        g_obodyAtOpen = old["srmnpcOBody"];
+                    }
+                }
+                if (g_obodyAtOpen.is_null()) {
+                    g_obodyAtOpen = RaceSwitch::OBodyMorphs(a_npc);
+                }
+                logger::info("RealMenu: its OBody body before the edit: {} slider value(s)", g_obodyAtOpen.size());
+            }
         }
         if (!g_lfPreset.empty()) {
             LoadPresetTints(g_lfPreset);
@@ -7558,6 +8702,22 @@ namespace RealMenu
         }
         g_doneColoursChanged = false;
         g_tintsAtOpen = ShadowColors();
+        {
+            // 0.5.19 (0.5.22 back, user: replacer NPCs - keep the baked colours): its colours file vs its colour layers
+            REL::Relocation<void* (*)(void*)> listOf{ Addr::Game(kTintListOf) };
+            nlohmann::ordered_json            saved;  // 0.5.26: its baked colours from an earlier Done (its own look file)
+            if (!g_ownPreset.empty()) {
+                if (std::ifstream in(PresetJslot(g_ownPreset)); in) {
+                    const auto old = nlohmann::ordered_json::parse(in, nullptr, false);
+                    if (old.is_object() && old.contains("srmnpcBakedTint")) {
+                        saved = old["srmnpcBakedTint"];
+                    }
+                    BakedTexturesLoad(old, base);  // 0.5.29
+                }
+            }
+            BakedTint::Begin(a_npc, listOf(g_shadow + kTintList), *reinterpret_cast<const std::uint32_t*>(Addr::Game(kTintWidth)),
+                *reinterpret_cast<const std::uint32_t*>(Addr::Game(kTintHeight)), saved);
+        }
         ApplyBodyTint(a_npc);  // 0.4.51: her body colour from her Skin Tone (was the default grey)
         {
             std::lock_guard lock(g_lock);
@@ -7575,6 +8735,7 @@ namespace RealMenu
         logger::info("RealMenu: its bHeadTrackSpine / IsNPC before the session: {} / {}", g_spineAtOpen, g_isNpcAtOpen);
         g_active = true;
         const auto session = ++g_session;  // 0.4.146
+        StartStepWatch(a_npc->GetHandle(), session);  // 0.5.34: logs when the actor steps in place
         FaceSetFollowsRace("session start");  // 0.4.155: before the menu builds her head
         SetRaceLabels(a_npc);  // 0.4.83: Complexion / Facial Hair labels for her race (put back in End)
         if constexpr (kProfileFreezes) {
@@ -8082,6 +9243,7 @@ namespace RealMenu
                     a_npc->actorData.actorBaseFlags.reset(RE::ACTOR_BASE_DATA::Flag::kFemale);
                 }
                 a_npc->AddChange(RE::TESNPC::ChangeFlags::kGender);
+                NewSkeletonForSex(a_actor, "Reset NPC");  // 0.5.44
                 changed = true;
             }
             if (own.race && a_actor->GetRace() != own.race) {
@@ -8514,6 +9676,11 @@ namespace RealMenu
                     auto load = BakedHeadSkip::Original ? BakedHeadSkip::Original :
                                                           reinterpret_cast<bool (*)(RE::TESNPC*, void*, void*)>(Addr::Game(kLoadBakedHead));
                     if (load(a_npc->faceNPC ? a_npc->faceNPC : a_npc, a_out, a_arg)) {
+                        {
+                            std::lock_guard lock(g_bakedShownLock);  // 0.5.23
+                            g_bakedShown.insert(a_npc);
+                        }
+                        ShapeOnHeadBuild(a_npc, true);  // 0.5.24
                         static RE::TESNPC* last = nullptr;  // log changes only
                         if (std::exchange(last, a_npc) != a_npc) {
                             logger::info("RealMenu: {} [{:08X}] - its head is its original: baked FaceGen head loaded (not built at runtime)",
@@ -8522,7 +9689,14 @@ namespace RealMenu
                         return 1;
                     }
                 }
+                {
+                    std::lock_guard lock(g_bakedShownLock);  // 0.5.23: a runtime build (or another race's FaceGen head)
+                    g_bakedShown.erase(a_npc);
+                }
+                Probe::HeapCheck("before a head build");  // 0.5.28
                 const auto result = Original(a_npc, a_out, a_arg);
+                Probe::HeapCheck("after a head build (game + skee)");
+                ShapeOnHeadBuild(a_npc, false);  // 0.5.24: its FaceGen head shape as sculpt
                 PartTexturesAfterHeadBuild(a_npc);  // 0.4.239: head part texture sets after a runtime head build
                 KeepDoneTintAfterHeadBuild(a_npc);  // 0.4.256: the menu's colours after Done until the preset's file is on
                 return result;
@@ -8819,11 +9993,267 @@ namespace RealMenu
                     if (!file || !head.ends_with("_" + Lower(std::string(file->GetFilename())))) {
                         continue;
                     }
-                    const auto id = handler->LookupFormID(local, file->GetFilename());
+                    auto id = handler->LookupFormID(local, file->GetFilename());
+                    // 0.5.14 (user 2026-12-05: the Whiterun Guard [000D0FF4] edited, not in the Modified tab): OwnSuffix
+                    // names the file GetFile(0) gives (here USSEP), but the form ID can belong to an earlier plugin
+                    // (Skyrim.esm) - then the ID under each plugin is tried, the form whose first file is this one taken
+                    if (!id || !RE::TESForm::LookupByID(id)) {
+                        id = 0;
+                        for (auto other : handler->files) {
+                            const auto cand = other ? handler->LookupFormID(local, other->GetFilename()) : 0;
+                            auto       form = cand ? RE::TESForm::LookupByID(cand) : nullptr;
+                            auto       first = form ? form->GetFile(0) : nullptr;
+                            if (first && _stricmp(first->GetFilename().data(), file->GetFilename().data()) == 0) {
+                                id = cand;
+                                break;
+                            }
+                        }
+                    }
                     if (id && std::none_of(out.begin(), out.end(), [id](const ModifiedForm& a_m) { return a_m.id == id; })) {
                         out.push_back({ id, false });
+                    } else if (!id) {
+                        logger::info("RealMenu: Modified list - own look {} names no form found now", stem);
                     }
                     break;
+                }
+            }
+        }
+        return out;
+    }
+
+    namespace
+    {
+        // 0.5.36 missing parts: per look file, its write time and the lines found (main thread; files change only at Done).
+        std::mutex                                                                                  g_missingLock;
+        std::unordered_map<std::string, std::pair<std::filesystem::file_time_type, std::vector<std::string>>> g_missingCache;
+        std::unordered_map<std::string, bool>                                                       g_dataFileSeen;  // lower path -> exists
+        std::unordered_set<std::string>                                                             g_missingWarned;  // logged once each
+
+        // 0.5.36: a file the game can load (loose or in a BSA), a_root "textures" / "meshes" put in front when missing.
+        bool DataFileExists(std::string a_path, std::string_view a_root)
+        {
+            std::ranges::replace(a_path, '/', '\\');
+            while (!a_path.empty() && a_path.front() == '\\') {
+                a_path.erase(0, 1);
+            }
+            auto low = Lower(a_path);
+            if (low.starts_with("data\\")) {
+                a_path.erase(0, 5);
+                low.erase(0, 5);
+            }
+            if (!low.starts_with(std::string(a_root) + "\\")) {
+                a_path = std::format("{}\\{}", a_root, a_path);
+                low = std::format("{}\\{}", a_root, low);
+            }
+            if (auto it = g_dataFileSeen.find(low); it != g_dataFileSeen.end()) {
+                return it->second;
+            }
+            RE::BSResourceNiBinaryStream in(a_path);
+            const bool ok = in.good();
+            g_dataFileSeen.emplace(low, ok);
+            return ok;
+        }
+
+        // 0.5.36: the form of a skee identifier "Mod.esp|1099BC"; a_why gets the reason when there is none.
+        RE::TESForm* IdentifierForm(const std::string& a_id, std::string& a_why)
+        {
+            const auto bar = a_id.find('|');
+            auto       dh = RE::TESDataHandler::GetSingleton();
+            if (bar == std::string::npos || !dh) {
+                a_why = "not readable";
+                return nullptr;
+            }
+            const auto mod = a_id.substr(0, bar);
+            auto       file = dh->LookupModByName(mod);
+            if (!file || file->compileIndex == 0xFF) {
+                a_why = std::format("its mod {} is not loaded", mod);
+                return nullptr;
+            }
+            auto local = static_cast<RE::FormID>(std::strtoul(a_id.c_str() + bar + 1, nullptr, 16));
+            local = file->IsLight() ? local & 0xFFF : local & 0xFFFFFF;  // skee writes ID & 0xFFFFFF (re-notes: light plugins)
+            auto form = RE::TESForm::LookupByID(dh->LookupFormID(local, mod));
+            if (!form) {
+                a_why = std::format("{} has no such record now", mod);
+            }
+            return form;
+        }
+
+        // 0.5.36: name of a head part type for the list.
+        const char* PartTypeName(RE::BGSHeadPart* a_part)
+        {
+            switch (a_part ? a_part->type.get() : RE::BGSHeadPart::HeadPartType::kMisc) {
+            case RE::BGSHeadPart::HeadPartType::kFace:
+                return "Head";
+            case RE::BGSHeadPart::HeadPartType::kEyes:
+                return "Eyes";
+            case RE::BGSHeadPart::HeadPartType::kHair:
+                return "Hair";
+            case RE::BGSHeadPart::HeadPartType::kFacialHair:
+                return "Facial hair";
+            case RE::BGSHeadPart::HeadPartType::kScar:
+                return "Scar";
+            case RE::BGSHeadPart::HeadPartType::kEyebrows:
+                return "Brows";
+            default:
+                return "Head part";
+            }
+        }
+
+        // 0.5.36: what a look file (.jslot) names that the game does not have: head parts (mod / record / mesh), the Skin
+        // Texture set, visible makeup / tint layer textures, overlay textures, face textures. One line each.
+        std::vector<std::string> MissingInLook(const std::filesystem::path& a_jslot)
+        {
+            std::vector<std::string> out;
+            std::ifstream            in(a_jslot);
+            if (!in) {
+                return out;
+            }
+            const auto root = nlohmann::json::parse(in, nullptr, false);
+            if (!root.is_object()) {
+                return out;
+            }
+            std::unordered_set<std::string> seen;
+            auto add = [&](std::string a_line) {
+                if (seen.insert(a_line).second) {
+                    out.push_back(std::move(a_line));
+                }
+            };
+            auto str = [](const nlohmann::json& a_j, const char* a_key) {
+                return a_j.is_object() && a_j.contains(a_key) && a_j[a_key].is_string() ? a_j[a_key].get<std::string>() : std::string();
+            };
+            if (root.contains("headParts") && root["headParts"].is_array()) {
+                for (const auto& e : root["headParts"]) {
+                    const auto id = str(e, "formIdentifier");
+                    if (id.empty()) {
+                        continue;
+                    }
+                    std::string why;
+                    auto        form = IdentifierForm(id, why);
+                    auto        part = form ? form->As<RE::BGSHeadPart>() : nullptr;
+                    if (!form) {
+                        add(std::format("Head part {} - {}", id, why));
+                    } else if (!part) {
+                        add(std::format("Head part {} - that record is not a head part now", id));
+                    } else if (const char* model = part->GetModel(); model && *model && !DataFileExists(model, "meshes")) {
+                        add(std::format("{} {} ({}) - its mesh {} is not installed", PartTypeName(part), part->GetFormEditorID(), id, model));
+                    }
+                }
+            }
+            if (root.contains("actor") && root["actor"].is_object()) {
+                if (const auto id = str(root["actor"], "headTexture"); !id.empty()) {
+                    std::string why;
+                    if (!IdentifierForm(id, why)) {
+                        add(std::format("Skin Texture set {} - {}", id, why));
+                    }
+                }
+            }
+            if (root.contains("tintInfo") && root["tintInfo"].is_array()) {
+                for (const auto& e : root["tintInfo"]) {
+                    const auto tex = str(e, "texture");
+                    const auto color = e.is_object() && e.contains("color") && e["color"].is_number() ? e["color"].get<std::int64_t>() : 0;
+                    if (!tex.empty() && ((color >> 24) & 0xFF) != 0 && !DataFileExists(tex, "textures")) {  // shown layers only
+                        add(std::format("Makeup / colour layer texture {} - not installed", tex));
+                    }
+                }
+            }
+            if (root.contains("overrides") && root["overrides"].is_array()) {
+                for (const auto& node : root["overrides"]) {
+                    const auto name = str(node, "node");
+                    if (!node.is_object() || !node.contains("values") || !node["values"].is_array()) {
+                        continue;
+                    }
+                    for (const auto& v : node["values"]) {
+                        const auto tex = str(v, "data");
+                        if (tex.size() > 4 && Lower(tex).ends_with(".dds") && !DataFileExists(tex, "textures")) {
+                            add(std::format("Overlay texture on {} {} - not installed", name, tex));
+                        }
+                    }
+                }
+            }
+            if (root.contains("faceTextures") && root["faceTextures"].is_array()) {
+                for (const auto& e : root["faceTextures"]) {
+                    if (const auto tex = str(e, "texture"); !tex.empty() && !DataFileExists(tex, "textures")) {
+                        add(std::format("Face texture {} - not installed", tex));
+                    }
+                }
+            }
+            return out;
+        }
+
+        // 0.5.36: the newest own look file (stem) of an NPC record that has no actor loaded ("" = none).
+        std::string OwnStemOfNpc(RE::TESNPC* a_npc)
+        {
+            auto file = a_npc && a_npc->GetFormID() < 0xFF000000 ? a_npc->GetFile(0) : nullptr;
+            if (!file) {
+                return {};
+            }
+            const auto local = file->IsLight() ? a_npc->GetFormID() & 0xFFF : a_npc->GetFormID() & 0xFFFFFF;
+            const auto suffix = std::format("_{}_{:06X}", file->GetFilename(), local);
+            std::lock_guard lock(g_ownLookLock);
+            std::string     best;
+            int             bestVersion = -1;
+            for (const auto& stem : g_ownLookFiles) {
+                if (OwnStemMatches(stem, suffix)) {
+                    if (const auto v = OwnVersion(stem, suffix.size()); v > bestVersion) {
+                        best = stem;
+                        bestVersion = v;
+                    }
+                }
+            }
+            return best;
+        }
+    }
+
+    std::vector<std::vector<std::string>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
+    {
+        std::vector<std::vector<std::string>> out(a_actors.size());
+        const auto                            lf = LfFollowers();
+        std::lock_guard                       lock(g_missingLock);
+        for (std::size_t i = 0; i < a_actors.size(); ++i) {
+            auto actor = a_actors[i];
+            auto npc = actor ? actor->GetActorBase() : i < a_npcs.size() ? a_npcs[i] : nullptr;
+            if (!npc) {
+                continue;
+            }
+            // its look file: a Lazy Follower's RaceMenu preset, else this mod's own look file
+            std::filesystem::path jslot;
+            auto                  it = actor ? lf.find(actor->GetFormID()) : lf.end();
+            if (it == lf.end()) {
+                it = lf.find(npc->GetFormID());
+            }
+            if (it != lf.end() && !it->second.first.empty()) {
+                jslot = PresetJslot(it->second.first);
+            } else {
+                std::string stem;
+                if (actor) {
+                    stem = OwnPresetName(actor);
+                    std::lock_guard ownLock(g_ownLookLock);
+                    if (!g_ownLookFiles.contains(OwnStem(stem))) {
+                        stem.clear();
+                    }
+                } else {
+                    stem = OwnStemOfNpc(npc);
+                }
+                if (stem.empty()) {
+                    continue;
+                }
+                jslot = PresetJslot(stem);
+            }
+            std::error_code ec;
+            const auto      time = std::filesystem::last_write_time(jslot, ec);
+            if (ec) {
+                continue;
+            }
+            const auto key = Lower(jslot.string());
+            auto       cached = g_missingCache.find(key);
+            if (cached == g_missingCache.end() || cached->second.first != time) {
+                cached = g_missingCache.insert_or_assign(key, std::make_pair(time, MissingInLook(jslot))).first;
+            }
+            out[i] = cached->second.second;
+            const auto who = std::format("{} [{:08X}]", npc->GetName() ? npc->GetName() : "?", actor ? actor->GetFormID() : npc->GetFormID());
+            for (const auto& line : out[i]) {
+                if (g_missingWarned.insert(who + line).second) {  // Plugin Status > Warning (once per run)
+                    logger::warn("Missing part: {} - {} (look file {})", who, line, jslot.filename().string());
                 }
             }
         }
@@ -8964,6 +10394,18 @@ namespace RealMenu
         } else {  // 0.4.272 (user: reset without spawning her)
             logger::info("RealMenu: Reset NPC - {} is not loaded: reset without spawning, shown on its next 3D load", name);
         }
+        // 0.5.15 (user: Reset NPC changed its OBody preset - ClearBody takes OBody's sliders + marker off, OBody then gives
+        // it a new random preset): its OBody sliders from before its first edit (own look file), else as it has them now,
+        // go back on after the clear
+        auto obody = std::make_shared<nlohmann::ordered_json>(RaceSwitch::OBodyMorphs(a_npc));
+        if (const auto own = OwnPresetName(a_npc); !own.empty()) {
+            if (std::ifstream in(PresetJslot(own)); in) {
+                const auto old = nlohmann::ordered_json::parse(in, nullptr, false);
+                if (old.is_object() && old.contains("srmnpcOBody") && old["srmnpcOBody"].is_array()) {
+                    *obody = old["srmnpcOBody"];
+                }
+            }
+        }
         if (const auto own = OwnPresetName(a_npc); !own.empty()) {  // 0.4.98: her own preset (colours) goes too
             // 0.4.260: every version of it (one per Done; normally only the newest is left)
             std::vector<std::string> names{ own };
@@ -9006,10 +10448,12 @@ namespace RealMenu
         // 0.4.149: her race / sex back + body sliders / transforms off first; 0.4.150: after a race / sex change the game
         // gets 1 s to finish the switch before her head data, the overlay clear and the rebuild.
         auto switched = std::make_shared<std::atomic<bool>>(false);
-        chain->Then([handle, base, switched](Papyrus::Done d) {
-            SKSE::GetTaskInterface()->AddTask([handle, base, switched, d]() {
+        chain->Then([handle, base, switched, obody](Papyrus::Done d) {
+            SKSE::GetTaskInterface()->AddTask([handle, base, switched, obody, d]() {
                 if (auto actor = handle.get()) {
                     *switched = RestoreOwnRaceAndBody(actor.get(), base);
+                    const auto put = RaceSwitch::PutOBodyMorphs(actor.get(), *obody);  // 0.5.15
+                    logger::info("RealMenu: Reset NPC - its OBody body put back ({} slider value(s))", put);
                 }
                 d(Papyrus::Variable{});
             });

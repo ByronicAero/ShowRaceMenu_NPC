@@ -58,8 +58,8 @@ namespace
             Edit::Install();
             Probe::Install();
             RealMenu::Install();
+            RealMenu::FillMissingMorphs();  // 0.5.33: face sliders on replacer head parts without their .tri
             Inventory::Install();  // 0.4.279: after RealMenu::Install (its trampoline)
-            AutoSave::Install();   // 0.5.8: RaceMenu close -> the After save
             RaceSwitch::Install();  // 0.4.119: each race + sex keeps its look while RaceMenu is open
             SkinTrace::Install();  // 0.4.85: skin data log (her 3D loads after a session)
             HairPos::Install();
@@ -77,7 +77,7 @@ namespace
         case SKSE::MessagingInterface::kSaveGame:
             RealMenu::GuardTintTypes("game saving");  // 0.4.89: before the save is written (pale face after load)
             SkinTrace::LogPlayer("game saving");  // 0.4.86: what this save keeps of her colours
-            if (a_message->data && a_message->dataLen) {  // 0.5.9: Auto Save's own saves (the save's file name)
+            if (a_message->data && a_message->dataLen) {  // 0.5.40: Auto Save's own saves (the save's file name)
                 const auto* name = static_cast<const char*>(a_message->data);
                 AutoSave::OnGameSaved(std::string(name, strnlen(name, a_message->dataLen)));
             }

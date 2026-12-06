@@ -76,8 +76,16 @@ namespace RaceSwitch
     // Main thread. Returns the number of body slider values taken off.
     std::size_t ClearBody(RE::Actor* a_actor);
 
+    // 0.5.15 (user: Reset NPC changed the NPC's OBody preset): the actor's OBody body slider values (skee key "OBody",
+    // with OBody's "obody_processed" marker) as [{ "name", "value" }], and putting such a list back (applied at once).
+    nlohmann::ordered_json OBodyMorphs(RE::Actor* a_actor);
+    std::size_t            PutOBodyMorphs(RE::Actor* a_actor, const nlohmann::ordered_json& a_values);
+
     // 0.4.202: Reset NPC - The New Gentleman's genital size + addon back to TNG's defaults (its Papyrus calls). Main thread.
     void ResetTng(RE::Actor* a_actor);
+
+    // 0.5.41: TNG re-checks the NPC a_ms from now (its cover item under clothes for the NPC's sex then). Any thread.
+    void TngRecheck(RE::Actor* a_actor, int a_ms, std::string_view a_why);
 
     // kDataLoaded: hooks the menu's ChangeRace / ChangeSex handlers (bytes checked) and watches the menu close.
     void Install();

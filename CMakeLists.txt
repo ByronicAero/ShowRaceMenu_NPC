@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 0.5.9 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 0.5.5 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 0.5.9
+    VERSION 0.5.5
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -57,12 +57,14 @@ add_commonlibsse_plugin(
         src/Addr.cpp
         src/Teleport.cpp
         src/Inventory.cpp
+        src/BakedTint.cpp
         src/AutoSave.cpp
 )
 
 target_precompile_headers(${PROJECT_NAME} PRIVATE include/PCH.h)
 target_include_directories(${PROJECT_NAME} PRIVATE include src)
-target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook)
+find_package(directxtex CONFIG REQUIRED)  # 0.5.19 (0.5.22 back): BakedTint decodes .dds (replacer colours files)
+target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook Microsoft::DirectXTex)
 target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(${PROJECT_NAME} PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4 /wd4100)
 

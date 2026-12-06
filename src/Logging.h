@@ -29,6 +29,9 @@ namespace Logging
         std::string location;
         std::string state;       // "Default", "LF Default" (Lazy Follower) or "Modified"
         bool        lf = false;  // a Lazy Follower (0.4.88: right-click Reset Lazy Follower, else Reset NPC)
+        bool        unique = true;     // 0.5.13: her NPC record has the Unique flag (Hide Generic Names keeps her)
+        bool        raceMenu = false;  // 0.5.10: her race is playable (listed in RaceMenu) - Race filter "RaceMenu Races"
+        std::vector<std::string> missing;  // 0.5.36: Modified - what its saved look names that is not installed (RealMenu::MissingParts)
     };
 
     // Starts a scan on the main thread (any thread). a_meters: radius for kArea. Ignored while one runs. The mode and

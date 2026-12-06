@@ -9,6 +9,7 @@ the software; the full license texts are in each project's repository.
 | MinHook | BSD 2-Clause | https://github.com/TsudaKageyu/minhook |
 | nlohmann/json | MIT | https://github.com/nlohmann/json |
 | spdlog (with {fmt}) | MIT | https://github.com/gabime/spdlog |
+| DirectXTex | MIT | https://github.com/microsoft/DirectXTex |
 | SKSE Menu Framework header (`include/SKSEMenuFramework.h`) | see the SKSE Menu Framework mod (Thiago099) | ships with SKSE Menu Framework for plugin authors |
 
 MinHook - BSD 2-Clause License:
@@ -35,4 +36,4 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The MIT-licensed libraries: "Permission is hereby granted, free of charge, to any person obtaining a copy of this
 software ... The above copyright notice and this permission notice shall be included in all copies or substantial
 portions of the Software." - copyright: CommonLibSSE-NG contributors; Niels Lohmann (nlohmann/json); Gabi Melman
-(spdlog); Victor Zverovich and {fmt} contributors.
+(spdlog); Victor Zverovich and {fmt} contributors; Microsoft Corporation (DirectXTex).

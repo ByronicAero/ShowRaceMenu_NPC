@@ -17,12 +17,14 @@
 //    was Shift) + click / Take / Give on a weapon, armor, ammo or torch: the NPC's side = equip / unequip it on
 //    the NPC (no transfer), your side = give it and equip it on the NPC. Hook: the ContainerMenu transfer (ID 51141).
 //    Just equips - the NPC's AI / outfit may put its own gear back later (user: "just equip").
+//  - 0.5.16 (user): a child actor's side of a trade window always shows the game's normal list.
 // Game 1.6.1170 only (offsets inside the functions).
 
 #include "Inventory.h"
 
 #include "Hotkey.h"
 #include "Papyrus.h"
+#include "RealMenu.h"
 
 #include <MinHook.h>
 #include <Windows.h>
@@ -276,6 +278,12 @@ namespace Inventory
             const auto option = a_ctx->containerSide ? Hotkey::Option::kFullInvNpc : Hotkey::Option::kFullInvPlayer;
             if (!Hotkey::GetOption(option)) {
                 return g_filter[I](a_ctx, a_entry);
+            }
+            // 0.5.16 (user): a child's side always shows the game's normal list (Full Inventory NPC skipped for children)
+            if (a_ctx->containerSide) {
+                if (auto actor = a_ctx->target->As<RE::Actor>(); actor && RealMenu::IsChildActor(actor)) {
+                    return g_filter[I](a_ctx, a_entry);
+                }
             }
             ContainerFilter ctx = *a_ctx;
             ctx.mode = 0;  // the filter only reads it: not 3 = no outfit subtraction, not 2 = no steal checks

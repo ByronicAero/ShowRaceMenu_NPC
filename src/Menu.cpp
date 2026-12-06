@@ -18,6 +18,8 @@
 // hotkey, like Lazy Followers NG: AddWindow, Esc / X close it, a pending RaceMenu open closes it and runs).
 // 0.4.273 (user): right-click menus not see-through; Actors filters Sex / Race / Relations / Location / Mod (replace
 // the plugin drop-down); column Mod; columns shown / hidden and moved (header right-click menu, header drag), saved.
+// 0.5.36 (user): red "Mis." next to Modified when its saved look names parts / textures not installed; right-click
+// "Find Missing Part" opens the Missing Parts window (the list is also logged as warnings - Plugin Status).
 
 #include "Menu.h"
 
@@ -40,6 +42,11 @@ namespace Menu
         constexpr ImVec4 kSectionBlue{ 0.40f, 0.70f, 1.00f, 1.0f };
         constexpr ImVec4 kValueBlue{ 0.55f, 0.85f, 1.00f, 1.0f };
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
+        constexpr ImVec4 kMissingRed{ 1.0f, 0.35f, 0.35f, 1.0f };  // 0.5.36: missing parts
+
+        // 0.5.36 (user): the "Missing Parts" window - opened from a row's right-click, drawn by DrawActors.
+        bool             g_openMissing = false;
+        Logging::Row     g_missingRow;
         constexpr float  kDefaultMeters = 20.0f;  // 0.4.212: Scan radius default (Reset)
         constexpr float  kResetWidth = 60.0f;
 
@@ -54,6 +61,30 @@ namespace Menu
             PushStyleColor(ImGuiCol_PopupBg, bg);
             SetTooltip("%s", a_text);
             PopStyleColor();
+        }
+
+        // 0.5.15 (user: "references to her / him should follow the actor's sex"): the words for one actor from its Sex
+        // column (Female / Male; anything else: it) - several actors: they.
+        struct Pron
+        {
+            const char* subj;  // she / he / it / they
+            const char* obj;   // her / him / it / them
+            const char* poss;  // her / his / its / their
+            const char* Subj;  // She / He / It / They
+            const char* Poss;  // Her / His / Its / Their
+        };
+        Pron PronFor(const std::string& a_sex, bool a_several = false)
+        {
+            if (a_several) {
+                return { "they", "them", "their", "They", "Their" };
+            }
+            if (a_sex == "Female") {
+                return { "she", "her", "her", "She", "Her" };
+            }
+            if (a_sex == "Male") {
+                return { "he", "him", "his", "He", "His" };
+            }
+            return { "it", "it", "its", "It", "Its" };
         }
 
         // 0.4.273 (user): right-click menus with a solid background (the theme's popup colour is see-through).
@@ -176,7 +207,8 @@ namespace Menu
 
         // Right-click menu of one Actors row (0.4.88, user): Reset NPC (0.4.177: one reset - a Lazy Follower gets the Lazy
         // Followers reset, any other NPC her plugin look; RestoreErinSkin picks).
-        // Greyed out when she is not loaded, a session is open, or (not a Lazy Follower, 0.4.140) her look is not "Modified". 0.4.91: the lists are
+        // Greyed out while a session is open (0.5.21, user: every NPC, not only Modified ones - an NPC replacer added to a
+        // running save shows the face the save kept until Reset NPC). 0.4.91: the lists are
         // scanned again by themselves 3 s later.
         // 0.4.212 (user): Teleport to Me (every selected row of this list) / Teleport to Actor (the right-clicked one).
         void DrawRowMenu(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows)
@@ -217,8 +249,9 @@ namespace Menu
             // in the world is brought to you, edited, and sent back when RaceMenu closes (RaceMenu needs her 3D)
             const bool notNear = count <= 1 && openIds.empty() && a_row.ref != 0 && a_row.ref != 0x14 && !a_row.loaded;
             const bool canOpen = (!openIds.empty() || notNear) && !RealMenu::Active() && !Edit::OpenPending();
+            const auto pr = PronFor(a_row.sex, count > 1);  // 0.5.15: he / she / they
             const auto openLabel = count > 1 ? std::format("Open RaceMenu ({})", openIds.size()) :
-                                   notNear   ? std::string("Open RaceMenu (brings her here)") :
+                                   notNear   ? std::format("Open RaceMenu (brings {} here)", pr.obj) :
                                                std::string("Open RaceMenu");
             if (MenuItem(openLabel.c_str(), nullptr, false, canOpen)) {
                 if (notNear) {
@@ -228,18 +261,21 @@ namespace Menu
                 }
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                SolidTooltip(notNear && !RealMenu::Active() && !Edit::OpenPending()
-                                 ? "She is not near you: when this window closes she is brought to you (Teleport to Me), RaceMenu\n"
-                                   "opens on her, and after Done / Leave she is sent back where she was. Save your game first."
-                             : openIds.empty() && !notNear ? (count > 1 ? "None of them is loaded - go near them first, or open them one at a time."
-                                                               : "The game holds no reference of her (not placed in the world) - can't bring her here.")
-                             : RealMenu::Active() ? "RaceMenu is already open on an NPC."
-                             : Edit::OpenPending() ? "A RaceMenu already opens when you close this menu."
-                             : openIds.size() > 1 ? "Opens the game's own RaceMenu on each selected actor that is loaded, one after the other:\n"
-                                                    "the next one opens about 2 s after you leave RaceMenu on the one before.\n"
-                                                    "Open this window between them to stop the queue (RaceMenu section). Save your game first."
-                                                  : "Makes her the target and opens the game's own RaceMenu on her.\n"
-                                                    "Save your game first. It opens when you close this menu.");
+                const auto tip =
+                    notNear && !RealMenu::Active() && !Edit::OpenPending()
+                        ? std::format("{0} is not near you: when this window closes {1} is brought to you (Teleport to Me), RaceMenu\n"
+                                      "opens on {2}, and after Done / Leave {1} is sent back where {1} was. Save your game first.",
+                              pr.Subj, pr.subj, pr.obj)
+                    : openIds.empty() && !notNear ? (count > 1 ? std::string("None of them is loaded - go near them first, or open them one at a time.")
+                                                               : std::format("The game holds no reference of {0} (not placed in the world) - can't bring {0} here.", pr.obj))
+                    : RealMenu::Active() ? std::string("RaceMenu is already open on an NPC.")
+                    : Edit::OpenPending() ? std::string("A RaceMenu already opens when you close this menu.")
+                    : openIds.size() > 1 ? std::string("Opens the game's own RaceMenu on each selected actor that is loaded, one after the other:\n"
+                                                       "the next one opens about 2 s after you leave RaceMenu on the one before.\n"
+                                                       "Open this window between them to stop the queue (RaceMenu section). Save your game first.")
+                                         : std::format("Makes {0} the target and opens the game's own RaceMenu on {0}.\n"
+                                                       "Save your game first. It opens when you close this menu.", pr.obj);
+                SolidTooltip(tip.c_str());
             }
             Separator();
             const auto here = refs.size() > 1 ? std::format("Teleport to Me ({})", refs.size()) : std::string("Teleport to Me");
@@ -247,8 +283,9 @@ namespace Menu
                 Teleport::ToPlayer(refs);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                SolidTooltip(refs.empty() ? "The game holds no reference of her (not placed in the world) - can't teleport."
-                                          : "Brings the selected actor(s) to you.");
+                const auto tip = refs.empty() ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", pr.obj)
+                                              : std::string("Brings the selected actor(s) to you.");
+                SolidTooltip(tip.c_str());
             }
             // 0.4.214 (user): Send Back - where they stood before Teleport to Me (else their own editor location)
             const auto back = refs.size() > 1 ? std::format("Send Back ({})", refs.size()) : std::string("Send Back");
@@ -257,27 +294,67 @@ namespace Menu
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const bool kept = std::ranges::all_of(refs, [](RE::FormID id) { return Teleport::HasSpot(id); });
-                SolidTooltip(refs.empty() ? "The game holds no reference of her (not placed in the world) - can't teleport."
-                             : kept       ? "Sends the selected actor(s) back where they stood before Teleport to Me."
-                                          : "Sends the selected actor(s) back where they stood before Teleport to Me.\n"
-                                            "One not brought here with Teleport to Me since the game started goes to her own\n"
-                                            "place (where her plugin put her).");
+                const auto tip = refs.empty() ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", pr.obj)
+                                 : kept       ? std::string("Sends the selected actor(s) back where they stood before Teleport to Me.")
+                                              : std::format("Sends the selected actor(s) back where they stood before Teleport to Me.\n"
+                                                            "One not brought here with Teleport to Me since the game started goes to {0} own\n"
+                                                            "place (where {0} plugin put {1}).", pr.poss, pr.obj);
+                SolidTooltip(tip.c_str());
             }
             const auto to = std::format("Teleport to {}", count > 1 ? a_row.actor : std::string("Actor"));
             if (MenuItem(to.c_str(), nullptr, false, a_row.ref != 0)) {
                 Teleport::PlayerTo(a_row.ref);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                SolidTooltip(a_row.ref == 0 ? "The game holds no reference of her (not placed in the world) - can't teleport."
-                                            : "Takes you to the actor you right-clicked.");
+                const auto tip = a_row.ref == 0 ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", PronFor(a_row.sex).obj)
+                                                : std::string("Takes you to the actor you right-clicked.");
+                SolidTooltip(tip.c_str());
             }
             Separator();
+            // 0.5.10 (user: "can't reset multiple modified actors"): several selected -> "Reset NPC (N)" for every selected
+            // one that can be reset, one after the other (2 s apart; RestoreErinSkin rebuilds each)
+            if (count > 1) {
+                std::vector<std::pair<RE::FormID, bool>> resets;
+                for (const auto& r : a_rows) {
+                    if (g_selected.contains(RowKey(r)) && r.ref != 0) {  // 0.5.21: every NPC, not only Modified ones
+                        resets.emplace_back(r.ref, r.lf);
+                    }
+                }
+                const auto label = std::format("Reset NPC ({})", resets.size());
+                if (MenuItem(label.c_str(), nullptr, false, !resets.empty() && !RealMenu::Active())) {
+                    logger::info("Logging: right-click Reset NPC on {} selected actors", resets.size());
+                    std::thread([resets]() {
+                        for (std::size_t i = 0; i < resets.size(); ++i) {
+                            if (i > 0) {
+                                std::this_thread::sleep_for(2s);
+                            }
+                            SKSE::GetTaskInterface()->AddTask([id = resets[i].first, lf = resets[i].second]() {
+                                auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                                if (!actor || RealMenu::Active()) {
+                                    logger::info("Logging: Reset NPC on {:08X} skipped ({})", id, actor ? "RaceMenu is open" : "not in memory now");
+                                    return;
+                                }
+                                logger::info("Logging: Reset NPC on {:08X} ({}{})", id, lf ? "Lazy Follower" : "NPC", actor->Is3DLoaded() ? "" : ", not loaded");
+                                RealMenu::RestoreErinSkin(actor);
+                            });
+                        }
+                    }).detach();
+                }
+                if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    SolidTooltip(resets.empty() ? "None of the selected actors is placed in the world - nothing to reset."
+                                                : "Resets every selected actor, one after the other\n"
+                                                  "(2 s apart): each gets its own look back. Not loaded ones are reset where they are.");
+                }
+                EndPopup();
+                return;
+            }
             const RE::FormID id = a_row.ref;
             const bool       lf = a_row.lf;
             // 0.4.140: a Lazy Follower can always be reset (her race can be wrong while her files are "LF Default")
             // 0.4.272 (user 2026-12-03: reset without spawning her): a not-loaded NPC is reset where she is - her saved look
             // (files, record, skee data) goes back now and shows the next time her 3D loads
-            const bool       can = (lf || a_row.state == "Modified") && id != 0 && !RealMenu::Active();
+            // 0.5.21 (user): every NPC, Modified or not (an NPC replacer added to a running save: the face the save kept goes)
+            const bool       can = id != 0 && !RealMenu::Active();
             if (MenuItem("Reset NPC", nullptr, false, can)) {
                 SKSE::GetTaskInterface()->AddTask([id, lf]() {
                     auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
@@ -292,17 +369,63 @@ namespace Menu
                 });
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                const auto  one = PronFor(a_row.sex);  // 0.5.15
+                std::string tip;
                 if (id == 0) {
-                    SolidTooltip("The game holds no reference of her (not placed in the world) - can't reset her here.");
+                    tip = std::format("The game holds no reference of {0} (not placed in the world) - can't reset {0} here.", one.obj);
                 } else if (!a_row.loaded) {
-                    SolidTooltip("She is not near you: she is reset where she is (not brought here). Her look shows\n"
-                                 "the next time she loads (when you meet her).");
+                    tip = std::format("{0} is not near you: {1} is reset where {1} is (not brought here). {2} look shows\n"
+                                      "the next time {1} loads (when you meet {3}).", one.Subj, one.subj, one.Poss, one.obj);
                 } else {
-                    SolidTooltip(lf ? "Puts her Skin Texture, RaceMenu preset and race back to before REAL RaceMenu first changed\n"
-                                      "them, and reloads her."
-                                    : "Gives her own look back (as her plugin has her) and rebuilds her where she\n"
-                                      "stands. Body sliders and overlays are left alone.");
+                    tip = lf ? std::format("Puts {0} Skin Texture, RaceMenu preset and race back to before REAL RaceMenu first changed\n"
+                                           "them, and reloads {1}.", one.poss, one.obj)
+                             : std::format("Gives {0} own look back (as {0} plugin has {1}) and rebuilds {1} where {2}\n"
+                                           "stands. Body sliders and overlays are left alone.\n"
+                                           "Works on any NPC, also one not Modified: an NPC replacer added to a running save shows\n"
+                                           "the face the save kept - Reset NPC brings the replacer's face.", one.poss, one.obj, one.subj);
                 }
+                SolidTooltip(tip.c_str());
+            }
+            // 0.5.36 (user): what of its saved look is not installed (a removed mod) - opens the Missing Parts window
+            if (MenuItem("Find Missing Part", nullptr, false, a_row.state == "Modified")) {
+                g_missingRow = a_row;
+                g_openMissing = true;
+            }
+            if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                SolidTooltip(a_row.state == "Modified" ? "Lists the head parts and textures of this actor's saved look whose mod or file is not\n"
+                                                         "installed now (also listed under Plugin Status > Warning)."
+                                                       : "Only for Modified actors (they have a saved look to check).");
+            }
+            EndPopup();
+        }
+
+        // 0.5.36 (user): the Missing Parts window for the actor of the last "Find Missing Part" (its last scan's list).
+        void DrawMissingWindow()
+        {
+            constexpr const char* kId = "Missing Parts##srmnpcmissing";
+            if (std::exchange(g_openMissing, false)) {
+                OpenPopup(kId);
+            }
+            bool open = true;
+            if (!BeginPopupModal(kId, &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+                return;
+            }
+            TextColored(kValueBlue, "%s", g_missingRow.actor.c_str());
+            Separator();
+            if (g_missingRow.missing.empty()) {
+                TextColored(kGreen, "Nothing missing - every head part and texture of its saved look is installed.");
+            } else {
+                for (const auto& line : g_missingRow.missing) {
+                    TextColored(kMissingRed, "%s", line.c_str());
+                }
+                Separator();
+                TextUnformatted("When its look is put on again: a head part whose mod is not loaded is replaced by its race's\n"
+                                "default part of that type (the rest of the look stays); a part whose mesh is missing shows\n"
+                                "nothing; a missing makeup / overlay texture is not drawn.\n"
+                                "Install the mod again, or open RaceMenu on it and pick other parts, then Done.");
+            }
+            if (Button("Close")) {
+                CloseCurrentPopup();
             }
             EndPopup();
         }
@@ -485,7 +608,15 @@ namespace Menu
         };
         constexpr const char* kFilterNames[kFilterCount] = { "Sex", "Race", "Relations", "Location", "Mod" };
         constexpr float       kFilterWidths[kFilterCount] = { 120.0f, 180.0f, 150.0f, 200.0f, 240.0f };
-        std::array<std::array<std::string, kFilterCount>, 3> g_filters;
+        // 0.5.11 (user: pick several values - Ctrl / Shift + click like the Actors rows): the picked values per tab / filter
+        // (empty = All); a row passes when it has any of them
+        std::array<std::array<std::set<std::string>, kFilterCount>, 3> g_filters;
+        // 0.5.10 (user): values excluded per tab / filter (right-click a value in the drop-down; several allowed)
+        std::array<std::array<std::set<std::string>, kFilterCount>, 3> g_excluded;
+        // 0.5.10 (user): the Race filter's "RaceMenu Races" entry (races listed in RaceMenu = playable races)
+        const std::string kRaceMenuRaces = "RaceMenu Races";
+        const std::string kRaceMenuToken = "\x01RaceMenu";  // its value in g_filters / g_excluded (no race has this name)
+        const ImVec4      kExcludedRed{ 1.0f, 0.35f, 0.35f, 1.0f };
 
         // A row's value for filter a_filter.
         const std::string& FilterValue(const Logging::Row& a_row, int a_filter)
@@ -504,20 +635,69 @@ namespace Menu
             }
         }
 
+        // A row matches value a_value of filter a_filter (the RaceMenu Races entry: her race is playable).
+        bool Matches(const Logging::Row& a_row, int a_filter, const std::string& a_value)
+        {
+            return a_filter == kFilterRace && a_value == kRaceMenuToken ? a_row.raceMenu : FilterValue(a_row, a_filter) == a_value;
+        }
+
+        // The text a filter value shows (the RaceMenu Races token by its name).
+        const std::string& ValueText(const std::string& a_value) { return a_value == kRaceMenuToken ? kRaceMenuRaces : a_value; }
+
+        // The drop-down's text without " .Ex": "Race: All" / "Race: Nord" / "Race: Nord +2".
+        std::string FilterPreview(int a_tab, int a_filter)
+        {
+            const auto& picks = g_filters[static_cast<std::size_t>(a_tab)][static_cast<std::size_t>(a_filter)];
+            if (picks.empty()) {
+                return std::format("{}: All", kFilterNames[a_filter]);
+            }
+            const auto& first = ValueText(*picks.begin());
+            return picks.size() == 1 ? std::format("{}: {}", kFilterNames[a_filter], first.empty() ? "(none)" : first) :
+                                       std::format("{}: {} +{}", kFilterNames[a_filter], first.empty() ? "(none)" : first, picks.size() - 1);
+        }
+
+        // 0.5.11 (user: longer texts cut off): the drop-down's width - its default, or wider to fit its text (+ " .Ex").
+        float FilterWidth(int a_tab, int a_filter)
+        {
+            const auto  style = GetStyle();
+            const float padX = style ? style->FramePadding.x * 2.0f : 8.0f;
+            float       text = CalcTextSize(FilterPreview(a_tab, a_filter).c_str()).x;
+            if (!g_excluded[static_cast<std::size_t>(a_tab)][static_cast<std::size_t>(a_filter)].empty()) {
+                text += CalcTextSize(" .Ex").x;
+            }
+            return std::max(kFilterWidths[a_filter], text + padX + GetFrameHeight() + 6.0f);
+        }
+
         // One filter drop-down (0.4.221's searchable list: search box at the top, focus in it, scrolls after 8 entries):
-        // "All" + every value its tab's rows have (sorted).
+        // "All" + every value its tab's rows have (sorted). 0.5.10 (user): right-click a value = Exclude / Include again
+        // (several; a red "Excluded" next to it); " .Ex" (red) when something is excluded; the Race filter has "RaceMenu
+        // Races" under All. 0.5.11 (user): click = only that value (closes), Ctrl + click = add / remove it, Shift + click =
+        // the values from the last clicked one to it (the list stays open); several picked + right-click = Exclude (N).
         void FilterCombo(const std::vector<Logging::Row>& a_rows, int a_tab, int a_filter)
         {
             constexpr int kComboRows = 8;
-            auto&         pick = g_filters[static_cast<std::size_t>(a_tab)][static_cast<std::size_t>(a_filter)];
-            const auto    preview = std::format("{}: {}", kFilterNames[a_filter], pick.empty() ? "All" : pick);
+            auto&         picks = g_filters[static_cast<std::size_t>(a_tab)][static_cast<std::size_t>(a_filter)];
+            auto&         excluded = g_excluded[static_cast<std::size_t>(a_tab)][static_cast<std::size_t>(a_filter)];
+            const auto    preview = FilterPreview(a_tab, a_filter);
+            const auto    at = GetCursorScreenPos();  // the drop-down's top-left: " .Ex" is drawn after its text
             PushID(a_filter);
-            if (!BeginSolidCombo("##filter", preview.c_str(), kFilterWidths[a_filter], ImGuiComboFlags_HeightLargest)) {
-                if (IsItemHovered()) {
-                    SolidTooltip(a_filter == kFilterMod ? "Only the actors of one mod: the plugin that has her NPC record (a leveled NPC made while\n"
-                                                          "playing: the plugin that placed her). All = every mod."
-                                                        : "Only the actors with this value. All = no filter.");
-                }
+            const bool open = BeginSolidCombo("##filter", preview.c_str(), FilterWidth(a_tab, a_filter), ImGuiComboFlags_HeightLargest);
+            if (!open && IsItemHovered()) {
+                SolidTooltip(a_filter == kFilterMod ? "Only the actors of the picked mods: the plugin that has the NPC record (a leveled NPC made\n"
+                                                      "while playing: the plugin that placed it). All = every mod.\n"
+                                                      "Ctrl + click: several mods, Shift + click: a range. Right-click a mod to exclude it (.Ex)."
+                                                    : "Only the actors with the picked values. All = no filter.\n"
+                                                      "Ctrl + click: several values, Shift + click: a range.\n"
+                                                      "Right-click a value to exclude it (several allowed); .Ex = some are excluded.");
+            }
+            if (!excluded.empty()) {  // 0.5.11 (user): " .Ex" in red
+                const auto  style = GetStyle();
+                const float padX = style ? style->FramePadding.x : 4.0f;
+                const float padY = style ? style->FramePadding.y : 3.0f;
+                const ImVec2 pos{ at.x + padX + CalcTextSize(preview.c_str()).x, at.y + padY };
+                ImDrawListManager::AddText(GetWindowDrawList(), pos, ColorConvertFloat4ToU32(kExcludedRed), " .Ex");
+            }
+            if (!open) {
                 PopID();
                 return;
             }
@@ -531,9 +711,11 @@ namespace Menu
                 values.insert(FilterValue(r, a_filter));
             }
             static std::array<char, 64> search{};
+            static std::string          anchor;  // the last value clicked (Shift + click range start)
             const bool                  appearing = IsWindowAppearing();
             if (appearing) {
                 search[0] = '\0';
+                anchor.clear();
                 SetKeyboardFocusHere();
             }
             SetNextItemWidth(-FLT_MIN);
@@ -542,6 +724,9 @@ namespace Menu
             const std::string               all = "All";
             if (Contains(all, search.data())) {
                 shown.push_back(&all);
+            }
+            if (a_filter == kFilterRace && Contains(kRaceMenuRaces, search.data())) {  // 0.5.10
+                shown.push_back(&kRaceMenuToken);
             }
             for (const auto& value : values) {
                 if (Contains(value, search.data())) {
@@ -555,13 +740,79 @@ namespace Menu
             if (shown.empty()) {
                 TextDisabled("No match.");
             }
-            for (const auto* value : shown) {
-                const bool isAll = value == &all;
-                const bool current = isAll ? pick.empty() : *value == pick;
+            const auto* io = GetIO();
+            const bool  ctrl = io && io->KeyCtrl;
+            const bool  shift = io && io->KeyShift;
+            for (std::size_t i = 0; i < shown.size(); ++i) {
+                const auto* value = shown[i];
+                const bool  isAll = value == &all;
+                const bool  current = isAll ? picks.empty() : picks.contains(*value);
+                const bool  out = !isAll && excluded.contains(*value);
                 PushID(value->c_str());
-                if (Selectable(value->empty() ? "(none)" : value->c_str(), current)) {
-                    pick = isAll ? std::string() : *value;
-                    CloseCurrentPopup();
+                const auto& text = ValueText(*value);
+                if (Selectable(text.empty() ? "(none)" : text.c_str(), current, ImGuiSelectableFlags_DontClosePopups)) {
+                    if (isAll) {
+                        picks.clear();
+                        CloseCurrentPopup();
+                    } else if (shift && !anchor.empty()) {  // the values from the last clicked one to this one
+                        const auto from = std::ranges::find_if(shown, [](const std::string* a_v) { return *a_v == anchor; });
+                        if (from != shown.end()) {
+                            auto a = static_cast<std::size_t>(from - shown.begin());
+                            auto b = i;
+                            if (a > b) {
+                                std::swap(a, b);
+                            }
+                            for (auto k = a; k <= b; ++k) {
+                                if (shown[k] != &all) {
+                                    picks.insert(*shown[k]);
+                                    excluded.erase(*shown[k]);
+                                }
+                            }
+                        } else {
+                            picks.insert(*value);
+                            excluded.erase(*value);
+                        }
+                    } else if (ctrl) {  // add / remove this one
+                        if (current) {
+                            picks.erase(*value);
+                        } else {
+                            picks.insert(*value);
+                            excluded.erase(*value);
+                        }
+                        anchor = *value;
+                    } else {  // only this one
+                        picks = { *value };
+                        excluded.erase(*value);  // picking it = it is wanted
+                        anchor = *value;
+                        CloseCurrentPopup();
+                    }
+                }
+                // 0.5.10 (user): right-click = exclude / include again (All: include everything again); 0.5.11: on a picked
+                // value while several are picked = all of them
+                if (BeginPopupContextItem("##exclude")) {
+                    if (isAll) {
+                        if (MenuItem("Include all again", nullptr, false, !excluded.empty())) {
+                            excluded.clear();
+                        }
+                    } else if (out) {
+                        if (MenuItem("Include again")) {
+                            excluded.erase(*value);
+                        }
+                    } else if (current && picks.size() > 1) {
+                        const auto label = std::format("Exclude ({})", picks.size());
+                        if (MenuItem(label.c_str())) {
+                            excluded.insert(picks.begin(), picks.end());
+                            picks.clear();
+                        }
+                    } else if (MenuItem("Exclude")) {
+                        excluded.insert(*value);
+                        picks.erase(*value);
+                    }
+                    EndPopup();
+                }
+                if (out) {
+                    SameLine();
+                    TextColored(kExcludedRed, "Excluded");
                 }
                 if (current && appearing) {
                     SetScrollHereY();
@@ -573,20 +824,30 @@ namespace Menu
             PopID();
         }
 
+        // 0.5.13 (user: many actors with the same name - Planter, Stormcloak Soldier, Blackblood Marauder): "Hide Generic
+        // Names" (Actors section, kept in the settings file "ui" hideGeneric). Hidden: a row whose NPC record is not Unique
+        // and whose name more rows of this tab have. Modified actors and Lazy Followers are never hidden.
+        bool HideGeneric() { return Hotkey::GetText("hideGeneric") == "1"; }
+
         std::vector<const Logging::Row*> SearchRows(const std::vector<Logging::Row>& a_rows, int a_tab)
         {
             auto& filters = g_filters[static_cast<std::size_t>(a_tab)];
             for (int f = 0; f < kFilterCount; ++f) {  // 0.4.273: one row of filters (wraps in a narrow window)
                 if (f > 0) {
-                    NextToWidth(kFilterWidths[f]);
+                    NextToWidth(FilterWidth(a_tab, f));
                 }
                 FilterCombo(a_rows, a_tab, f);
             }
-            if (std::ranges::any_of(filters, [](const std::string& a_f) { return !a_f.empty(); })) {
+            auto& excluded = g_excluded[static_cast<std::size_t>(a_tab)];
+            if (std::ranges::any_of(filters, [](const std::set<std::string>& a_f) { return !a_f.empty(); }) ||
+                std::ranges::any_of(excluded, [](const std::set<std::string>& a_e) { return !a_e.empty(); })) {
                 NextTo("Clear filters");
                 if (Button("Clear filters")) {
                     for (auto& f : filters) {
                         f.clear();
+                    }
+                    for (auto& e : excluded) {  // 0.5.10
+                        e.clear();
                     }
                 }
             }
@@ -600,11 +861,24 @@ namespace Menu
             }
             const std::string_view           needle = g_logSearch.data();
             std::vector<const Logging::Row*> shown;
+            std::unordered_map<std::string_view, int> names;  // 0.5.13: rows per name (Hide Generic Names)
+            const bool                                hideGeneric = HideGeneric();
+            if (hideGeneric) {
+                for (const auto& r : a_rows) {
+                    ++names[r.actor];
+                }
+            }
             for (const auto& r : a_rows) {
+                if (hideGeneric && !r.unique && !r.lf && r.state != "Modified" && names[r.actor] > 1) {
+                    continue;
+                }
                 bool pass = true;
                 for (int f = 0; f < kFilterCount && pass; ++f) {
-                    const auto& pick = filters[static_cast<std::size_t>(f)];
-                    pass = pick.empty() || FilterValue(r, f) == pick;
+                    const auto& picks = filters[static_cast<std::size_t>(f)];
+                    pass = picks.empty() || std::ranges::any_of(picks, [&](const std::string& a_v) { return Matches(r, f, a_v); });  // 0.5.11
+                    for (const auto& ex : excluded[static_cast<std::size_t>(f)]) {  // 0.5.10: excluded values
+                        pass = pass && !Matches(r, f, ex);
+                    }
                 }
                 if (!pass) {
                     continue;
@@ -672,10 +946,13 @@ namespace Menu
             case kColRelations:
                 TextUnformatted(a_row.relation.c_str());  // 0.4.217
                 if (IsItemHovered()) {
-                    SolidTooltip("Her relationship rank with you (the game's GetRelationshipRank):\n"
-                                 "Lover, Ally, Confidant, Friend, Acquaintance, Rival, Foe, Enemy, Archnemesis.\n"
-                                 "Acquaintance is also what the game uses when she has no relationship with you.\n"
-                                 "Hostile: she would attack you (her factions / crime / combat - the game's own check).");
+                    const auto pr = PronFor(a_row.sex);  // 0.5.15
+                    const auto tip = std::format("{0} relationship rank with you (the game's GetRelationshipRank):\n"
+                                                 "Lover, Ally, Confidant, Friend, Acquaintance, Rival, Foe, Enemy, Archnemesis.\n"
+                                                 "Acquaintance is also what the game uses when {1} has no relationship with you.\n"
+                                                 "Hostile: {1} would attack you ({2} factions / crime / combat - the game's own check).",
+                        pr.Poss, pr.subj, pr.poss);
+                    SolidTooltip(tip.c_str());
                 }
                 break;
             case kColBaseId:
@@ -694,17 +971,37 @@ namespace Menu
                     TextUnformatted(a_row.state.c_str());
                 }
                 if (IsItemHovered()) {
-                    SolidTooltip("Modified: her look was edited and saved with Done here (a Lazy Follower: her preset was\n"
-                                 "saved over; any other NPC: this mod keeps her own look file).\n"
-                                 "LF Default: a Lazy Follower with her preset as Lazy Followers made it.\n"
-                                 "Default: as her plugin has her. ?: not known (an NPC made while playing).");
+                    const auto pr = PronFor(a_row.sex);  // 0.5.15
+                    const auto tip = std::format("Modified: {0} look was edited and saved with Done here (a Lazy Follower: {0} preset was\n"
+                                                 "saved over; any other NPC: this mod keeps {0} own look file).\n"
+                                                 "LF Default: a Lazy Follower with {0} preset as Lazy Followers made it.\n"
+                                                 "Default: as {0} plugin has {1}. ?: not known (an NPC made while playing).",
+                        pr.poss, pr.obj);
+                    SolidTooltip(tip.c_str());
+                }
+                // 0.5.36 (user): red "Mis." when its saved look names parts / textures that are not installed
+                if (!a_row.missing.empty()) {
+                    SameLine();
+                    TextColored(kMissingRed, "Mis.");
+                    if (IsItemHovered()) {
+                        std::string tip = std::format("{} of its saved look not installed (right-click > Find Missing Part):", a_row.missing.size());
+                        for (std::size_t i = 0; i < a_row.missing.size() && i < 8; ++i) {
+                            tip += "\n- " + a_row.missing[i];
+                        }
+                        if (a_row.missing.size() > 8) {
+                            tip += std::format("\n... and {} more", a_row.missing.size() - 8);
+                        }
+                        SolidTooltip(tip.c_str());
+                    }
                 }
                 break;
             case kColMod:
                 TextUnformatted(a_row.plugin.c_str());  // 0.4.273 (user): where the actor comes from
                 if (IsItemHovered()) {
-                    SolidTooltip("The mod (plugin) that has her NPC record (a leveled NPC made while playing: the plugin\n"
-                                 "that placed her).");
+                    const auto pr = PronFor(a_row.sex);  // 0.5.15
+                    const auto tip = std::format("The mod (plugin) that has {0} NPC record (a leveled NPC made while playing: the plugin\n"
+                                                 "that placed {1}).", pr.poss, pr.obj);
+                    SolidTooltip(tip.c_str());
                 }
                 break;
             default:
@@ -735,12 +1032,14 @@ namespace Menu
                     g_anchor = key;
                 }
                 if (IsItemHovered()) {
-                    SolidTooltip(r->loaded ? "Click: make this actor the target (Target / RaceMenu above).\n"
-                                             "Ctrl + click: add / remove her, Shift + click: select a range.\n"
-                                             "Right-click: teleport, reset her look."
-                                           : "Not loaded: go near her to pick her.\n"
-                                             "Ctrl + click: add / remove her, Shift + click: select a range.\n"
-                                             "Right-click: RaceMenu (brings her here), teleport, reset her look.");
+                    const auto pr = PronFor(r->sex);  // 0.5.15
+                    const auto tip = r->loaded ? std::format("Click: make this actor the target (the hotkeys and right-click act on it).\n"
+                                                             "Ctrl + click: add / remove {0}, Shift + click: select a range.\n"
+                                                             "Right-click: RaceMenu, teleport, reset {1} look.", pr.obj, pr.poss)
+                                               : std::format("Not loaded: go near {0} to pick {0}.\n"
+                                                             "Ctrl + click: add / remove {0}, Shift + click: select a range.\n"
+                                                             "Right-click: RaceMenu (brings {0} here), teleport, reset {1} look.", pr.obj, pr.poss);
+                    SolidTooltip(tip.c_str());
                 }
                 DrawRowMenu(*r, a_rows);
             }
@@ -883,7 +1182,7 @@ namespace Menu
         {
             const bool scanning = Logging::ScanningAll();
             BeginDisabled(scanning);
-            if (TipButton(scanning ? "Looking..." : "Find all actors",
+            if (TipButton(scanning ? "Looking..." : "Find All Actors",
                     "Lists every actor the game holds: everyone in the loaded cells and every persistent NPC anywhere\n"
                     "(named NPCs, followers...), loaded or not. Generic NPCs of cells far away are not in memory.\n"
                     "Type in the search box to find one; right-click a row to teleport.")) {
@@ -906,7 +1205,7 @@ namespace Menu
             const bool scanning = Logging::ScanningModified();
             BeginDisabled(scanning);
             if (TipButton(scanning ? "Looking..." : "Refresh",
-                    "Lists every NPC whose look this mod changed, wherever she is. Also done by itself after loading\n"
+                    "Lists every NPC whose look this mod changed, wherever they are. Also done by itself after loading\n"
                     "a save, after a reset and after closing RaceMenu on an NPC.")) {
                 Logging::ScanModified();
             }
@@ -924,6 +1223,16 @@ namespace Menu
         void DrawActors()
         {
             Section("Actors");
+            bool hide = HideGeneric();  // 0.5.13 (user)
+            if (Checkbox("Hide Generic Names", &hide)) {
+                Hotkey::SetText("hideGeneric", hide ? "1" : "0");
+            }
+            if (IsItemHovered()) {
+                SolidTooltip("Hides actors with a generic name that several actors share (Planter, Stormcloak Soldier,\n"
+                             "Blackblood Marauder...): their NPC record is not marked Unique. Named NPCs, Modified actors\n"
+                             "and Lazy Followers always stay.");
+            }
+            DrawMissingWindow();  // 0.5.36
             if (!BeginTabBar("##actortabs")) {
                 return;
             }
@@ -947,9 +1256,9 @@ namespace Menu
         // the game started (Status) - a hook another mod took, a skee / RaceMenu part not found (that feature is off).
         void DrawStatus()
         {
-            Section("Plugin status");
+            Section("Plugin Status");  // 0.5.12 (user): capital S
             const auto ver = REL::Module::get().version();
-            Text("ShowRaceMenu NPC %s - Skyrim %u.%u.%u", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string().c_str(), ver.major(),
+            Text("ShowRaceMenu NPC %s - Skyrim %u.%u.%u", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(".").c_str(), ver.major(),
                 ver.minor(), ver.patch());
             // 0.4.173: the mods this plugin has its own handling for (green = installed, grey = not: that part does nothing)
             if (TreeNode("##statusmods", "Mods it works with")) {
@@ -968,7 +1277,7 @@ namespace Menu
                     TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%s (unknown RaceMenu add-on)", dll.c_str());
                     if (IsItemHovered()) {
                         SolidTooltip("This DLL works with RaceMenu itself and ShowRaceMenu NPC has no handling for it.\n"
-                                     "With RaceMenu open on an NPC it may change you instead of her - if it does, report it.");
+                                     "With RaceMenu open on an NPC it may change you instead of the NPC - if it does, report it.");
                     }
                 }
                 TreePop();
@@ -986,7 +1295,7 @@ namespace Menu
                              "(another mod changed the same game code, or a RaceMenu / game version this build doesn't know).\n"
                              "Include ShowRaceMenuNPC.log when you report it.");
             }
-            if (TreeNode("##statusrows", "Show them")) {
+            if (TreeNode("##statusrows", "Warning")) {
                 for (const auto& row : rows) {
                     const ImVec4 colour = row.error ? ImVec4{ 1.0f, 0.45f, 0.45f, 1.0f } : ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f };
                     PushStyleColor(ImGuiCol_Text, colour);
@@ -1019,14 +1328,14 @@ namespace Menu
 
             // 0.4.180 (user): the Yes / No boxes can be turned off
             Section("Options", true);  // 0.4.227 (user): was "Confirm boxes"
-            OptionBox("Ask before loading / saving a RaceMenu preset",
+            OptionBox("Ask before Loading / Saving a RaceMenu Preset",
                 "RaceMenu's Presets tab (yours and an NPC's): a Yes / No box before Load Preset and Save Preset.", Hotkey::Option::kConfirmPresets);
-            OptionBox("Ask before importing / exporting a head (Sculpt)",
+            OptionBox("Ask before Importing / Exporting a RaceMenu Head (Sculpt)",
                 "RaceMenu's Sculpt tab (yours and an NPC's): a Yes / No box before Import Head and Export Head.", Hotkey::Option::kConfirmSculpt);
             // 0.4.227 (user)
             OptionBox("Keep Modified NPC into a New Save",
                 "On: NPCs you edited keep their look in a new game too (their look files are used in every new game).\n"
-                "Off: a new game starts every NPC with her plugin look - the look files are set aside, and loading a\n"
+                "Off: a new game starts every NPC with its plugin look - the look files are set aside, and loading a\n"
                 "save made with them puts them back. Lazy Followers' own presets are not touched.",
                 Hotkey::Option::kKeepLooksNewGame);
             // 0.4.279 (user: from Lazy Followers NG)
@@ -1038,12 +1347,12 @@ namespace Menu
                 "The NPC's side of Open Inventory (Hotkeys page) lists every item it carries, also its worn outfit pieces\n"
                 "and non-playable items. Off: the game's normal list (like a follower's trade). Game 1.6.1170 only.",
                 Hotkey::Option::kFullInvNpc);
-            // 0.5.8 (user)
-            OptionBox("Auto Save (backup saves)",
-                "On: a normal game save right before this mod opens RaceMenu (on an NPC or yourself) and one after that\n"
-                "RaceMenu closed (a notification says which). If an edit goes wrong, load the backup save (the one before).\n"
-                "Only this mod's last 3 of each are kept - its older ones are deleted; your own saves are never touched.\n"
-                "Not for RaceMenu opened from the console. Off by default.",
+            // 0.5.40 (user): back, after Done only
+            OptionBox("Auto Save after Done",
+                "On: after RaceMenu on an NPC closes with Done and something was changed, the game is saved (a normal save,\n"
+                "listed under your character; a notification says so). Each save keeps its own NPC looks, so this makes sure\n"
+                "the edit is not lost if you load an older save or the game crashes. Only this mod's last 3 are kept - its\n"
+                "older ones are deleted; your own saves are never touched. Leave, or Done with no change: no save. Off by default.",
                 Hotkey::Option::kAutoSave);
 
             DrawStatus();  // 0.4.173
@@ -1073,6 +1382,7 @@ namespace Menu
                 "Reset NPC (Logging page button; a Lazy Follower gets the Lazy Followers reset) for the NPC under the crosshair\n"
                 "(nothing happens if there is none).",
                 Hotkey::Key::kRestore);
+            Section("Hotkeys when RaceMenu is Open");  // 0.5.39 (user): the in-menu keys under their own heading
             HotkeyRow("RaceMenu Reset Look",
                 "Only while RaceMenu is open (yours or on an NPC): back to the look the menu opened with - sex and race go back to the ones it opened on, then the look to how it was then. The menu stays open (Leave does the same and closes it). Takes a few seconds after a race / sex change - don't press anything meanwhile.",
                 Hotkey::Key::kRaceReset);
@@ -1080,7 +1390,7 @@ namespace Menu
                 "Only while RaceMenu is open (yours or on an NPC): sex and race go back to the ones the menu opened on, the look to how it was then, and the menu closes (like Done, no name box). Takes a few seconds - don't press anything meanwhile.",
                 Hotkey::Key::kLeaveUndo);
             HotkeyRow("RaceMenu Default Race/Sex Reset",
-                "Only while RaceMenu is open (yours or on an NPC): the race + sex you / she are on now goes back to that race's defaults - its own head parts, face sliders at 0, race colours, no sculpt, paints or RaceMenu body scales. Other races keep their changes; weight and hair colour stay.",
+                "Only while RaceMenu is open (yours or on an NPC): the race + sex you / the NPC are on now goes back to that race's defaults - its own head parts, face sliders at 0, race colours, no sculpt, paints or RaceMenu body scales. Other races keep their changes; weight and hair colour stay.",
                 Hotkey::Key::kDefaultReset);  // 0.4.180
             HotkeyRow("RaceMenu Undo",
                 "Only while RaceMenu is open (yours or on an NPC): one step back. Each slider value you pause on (about a quarter second, also while dragging) is one step and goes back smoothly. Race, sex, presets, colour pickers, makeup and paints go back to the look before them (the model reloads; a race / sex step switches back first, a few seconds). Up to 100 steps per menu session. Sculpt-tab edits are not steps.",

@@ -118,6 +118,12 @@ namespace RealMenu
     // kDataLoaded (base IDs) + every Lazy Follower whose preset this mod saved over (a .srmnpc.bak exists).
     std::vector<ModifiedForm> ModifiedForms();
 
+    // Main thread (0.5.36, user: mods removed after an edit): per actor (a_npcs[i] when a_actors[i] is null - not loaded),
+    // what its saved look (own look file, a Lazy Follower's preset) names that the game no longer has - head parts (mod not
+    // loaded / record gone / mesh missing), Skin Texture set, shown makeup layers, overlay and face textures. One readable
+    // line each; empty = nothing missing or no look file. Each new line is logged once as a warning (Plugin Status).
+    std::vector<std::vector<std::string>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs);
+
     // Main thread (0.4.71, "Reset NPC"): an NPC with no Lazy Followers preset gets its own look back - skee's preset,
     // sculpt and extra morphs cleared, its own head parts / face / hair colour / weight written back, 3D rebuilt.
     // Body morphs and overlays are left alone (other mods' too). Not during a session.
@@ -143,6 +149,16 @@ namespace RealMenu
 
     // 0.4.264: main thread, NPC session - the session NPC's hair colour set to a_rgb (0xRRGGBB) like the Hair Color picker
     // does (her own colour form) + skee's in-memory preset, so a head build keeps it.
+    // 0.5.32 (user video 2026-12-05 18-15-24: teeth gone after Done): 0.5.24-0.5.31 could write a part's mesh placement
+    // as its sculpt (Bijin mouth: every vertex -120 z). Sculpt hosts in a_jslot that are one uniform shift of more than
+    // 5 units are taken out of the file before it is loaded. True if the file was changed.
+    bool DropShiftedSculpt(const std::filesystem::path& a_jslot, std::string_view a_name);
+
+    // 0.5.33 (user video 2026-12-05 18-31-44: face sliders did nothing on Bijin Adrianne): a head part whose race / face
+    // slider morph file (.tri) is not installed (Bijin NPCs SE ships none of 'actors\character\Adrianne\*.tri') gets the
+    // one of a part that uses the same expression morphs, if that tri has the same vertex count. kDataLoaded.
+    void FillMissingMorphs();
+
     void SetSessionHairColor(RE::Actor* a_actor, std::uint32_t a_rgb);
 
     // 0.4.265: main thread, NPC session - the session NPC back to NO hair colour form (her hair colour then comes from her

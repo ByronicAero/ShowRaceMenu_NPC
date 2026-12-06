@@ -13,7 +13,6 @@
 
 #include "Hotkey.h"
 
-#include "AutoSave.h"
 #include "Edit.h"
 #include "Inventory.h"
 #include "Menu.h"
@@ -52,9 +51,9 @@ namespace Hotkey
         };
 
         std::array<std::atomic<std::uint64_t>, 12> g_keys{};  // vk | mods << 32, per Key
-        std::array<std::atomic<bool>, 6>          g_options{ true, true, true, true, true, false };  // 0.4.180: per Option (0.5.8: Auto Save off)
+        std::array<std::atomic<bool>, 6>          g_options{ true, true, true, true, true, false };  // 0.4.180: per Option (0.5.40: Auto Save off)
         constexpr const char*                     kOptionIds[6] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // 0.4.227: + 3rd
-            "fullInventoryPlayer", "fullInventoryNpc", "autoSave" };  // 0.4.279; 0.5.8
+            "fullInventoryPlayer", "fullInventoryNpc", "autoSave" };  // 0.4.279; 0.5.40 (0.5.8's key)
         std::atomic<bool>                         g_capturing{ false };
         std::atomic<Key>                          g_captureFor{ Key::kPlayerMenu };
         std::atomic<bool>                         g_capturePrimed{ false };  // first read of a capture done
@@ -232,7 +231,7 @@ namespace Hotkey
             switch (a_key) {
             case Key::kPlayerMenu:
                 logger::info("Hotkey: Show RaceMenu (player)");
-                AutoSave::Before("yourself", []() { Papyrus::CallStatic("Game", "ShowRaceMenu", [](const Papyrus::Variable&) {}); });  // 0.5.8
+                Papyrus::CallStatic("Game", "ShowRaceMenu", [](const Papyrus::Variable&) {});
                 break;
             case Key::kNpcMenu:
                 if (auto npc = HotkeyNpc()) {

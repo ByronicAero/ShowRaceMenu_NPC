@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.9. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.33. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -35,20 +35,25 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 | Erin Race | 1.4.28 | Erin skin / eyes / parts on a switch to Erin, Erin positioner sliders on the NPC |
 | High Poly Head | 1.4 | head part swaps (old mesh taken off) |
 | Mu Skeleton Editor | 0.6.3 | bone keys taken off / put back on race changes |
-| Hair Positioner | 2.5 | edits the NPC (needs a script patch, not in this repository) |
 | RaceMenu Enhancer + FLICK | 2.3.1 / 1.8.2 (Enhancer 3.0: idles) | camera and idle buttons on the NPC |
 | The New Gentleman | 4.2 | genital size / addon per NPC, kept per race + sex |
+
+## Recommended
+
+- [ShowRaceMenu NG](https://www.nexusmods.com/skyrimspecialedition/mods/173086) by Seb263 (tested 1.0.5): keeps your
+  stats, skills and level when you change your own race in RaceMenu (Show RaceMenu on yourself).
 
 ## Features
 
 SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotkey):
 
 - **Logging page**
-  - Actors list: scan nearby actors, search, filters, **Modified** tab (NPCs you edited and saved with Done).
-    Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC, Teleport to Me / to Actor.
+  - Actors list: scan nearby actors, search, filters (Sex / Race - also RaceMenu Races / Relations / Location / Mod; Ctrl / Shift + click
+    for several values, right-click to exclude, several allowed), **Hide Generic Names** (actors sharing a generic name), **Modified** tab (NPCs you edited and saved with Done).
+    Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC (several at once), Teleport to Me / to Actor.
   - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
-    NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save (backup saves)** - off by default; on: a normal game
-    save before this mod opens RaceMenu and one after it closes; only this mod's last 3 of each are kept.
+    NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save after Done** - off by default; on: a normal game
+    save after RaceMenu on an NPC closes with Done and a change (each save keeps its own NPC looks); only this mod's last 3 are kept.
   - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Equip / Unequip Key) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
     taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
   - **Plugin status**: version, every warning / error since the game started, which of the mods above are installed.
@@ -103,7 +108,7 @@ the function / data each address belongs to + the offset inside it). A new game 
 
 | Folder | What |
 |---|---|
-| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp` (Hair Positioner), `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
+| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
 | `include` | precompiled header, SKSE Menu Framework header |
 
 ## License
@@ -116,5 +121,11 @@ same license, with the credits kept. The libraries it is built with keep their o
 
 - Made by Byronic, with Claude (Anthropic's AI assistant) assisting with the code, reverse engineering and testing
   analysis.
-- CommonLibSSE-NG, SKSE, SKSE Menu Framework, RaceMenu by expired (skee64), Address Library, and the mods listed above.
-- Third-party code compiled into the DLL: see `THIRD-PARTY-NOTICES.md`.
+- expired6978 - RaceMenu (skee64)
+- SKSE Team - SKSE64
+- meh321 - Address Library for SKSE Plugins
+- Thiago099 - SKSE Menu Framework
+- CharmedBaryon and contributors - CommonLibSSE-NG
+- Ghidra and Frida - used for the reverse engineering
+- The authors of the mods listed above.
+- Third-party code compiled into the DLL (MinHook, nlohmann/json, spdlog / {fmt}, DirectXTex): see `THIRD-PARTY-NOTICES.md`.

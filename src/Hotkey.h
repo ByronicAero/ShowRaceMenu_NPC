@@ -32,7 +32,7 @@ namespace Hotkey
         kKeepLooksNewGame,  // 0.4.227: edited NPCs' look files used in a new game (off: set aside at kNewGame)
         kFullInvPlayer,     // 0.4.279 (from Lazy Followers NG): your inventory lists every item
         kFullInvNpc,        // 0.4.279: the NPC's side of Open Inventory lists every item
-        kAutoSave           // 0.5.8: game saves before / after RaceMenu (AutoSave.cpp); OFF by default
+        kAutoSave           // 0.5.40: a game save after Done on an NPC with an edit (AutoSave.cpp); OFF by default
     };
 
     // A key: Windows virtual key + Ctrl / Shift / Alt (kModCtrl...). vk 0 = none.

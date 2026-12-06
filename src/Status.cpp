@@ -141,7 +141,7 @@ namespace Status
             { { "High Poly Head", "head part swaps (old mesh off), preset head parts" }, nullptr, "High Poly Head.esm" },
             { { "Lazy Followers NG", "her preset is saved / reset (Reset Lazy Follower)" }, L"LazyFollowersNG.dll", nullptr },
             { { "Mu Skeleton Editor", "MUSE bone keys taken off / put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
-            { { "Hair Positioner", "edits the NPC (patch), lashes follow eye sliders" }, L"HairPositioner.dll", nullptr },
+            // 0.5.38 (user 2026-12-05): Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons on the NPC" }, L"FUCK.dll", nullptr },
         };
         std::vector<Mod> out;

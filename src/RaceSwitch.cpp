@@ -54,6 +54,7 @@
 #include "Hotkey.h"
 
 #include "Papyrus.h"
+#include "Probe.h"
 #include "RealMenu.h"
 #include "SkinTrace.h"
 
@@ -905,6 +906,96 @@ namespace RaceSwitch
                 female);
         }
 
+        // 0.5.41 (user video 2026-12-05 23-17-30: Delphine switched to male showed TNG's genitals through her clothes): TNG
+        // hides them under clothes with its own cover item, decided only on its events (3D load, equip, race switch
+        // complete) - a sex / race change in the menu sends none for an NPC. TNG_PapyrusUtil.WhyProblem(actor, 3 =
+        // iidCanSeeRep, TNG 4.2.6 source) runs TNG's own full update on the actor (cover item on / off for its sex now).
+        // Any thread: a_ms later on the main thread; nothing without TNG / that function.
+        // 0.5.42 (user: 0.5.41 covered them only after Done; log: TNG answered $TNG_PD2 in the menu, $TNG_PD1 after close):
+        // TNG adds its cover item and asks for a QUEUED equip - an NPC's queued equip waits for its AI, frozen while
+        // RaceMenu is open. Its cover item in the inventory but not worn -> put on at once (same call as the trade window's
+        // Ctrl + click, which works in a paused menu). TNG removes the item when the actor needs no cover.
+        void TngCoverNow(RE::Actor* a_actor, std::string_view a_why)
+        {
+            auto data = RE::TESDataHandler::GetSingleton();
+            auto cover = data ? data->LookupForm<RE::TESObjectARMO>(0xAFF, kTngFile) : nullptr;  // TNG Util.h coverID
+            auto eq = RE::ActorEquipManager::GetSingleton();
+            if (!a_actor || !cover || !eq) {
+                return;
+            }
+            const auto inv = a_actor->GetInventory([cover](RE::TESBoundObject& a_obj) { return &a_obj == cover; });
+            const auto it = inv.find(cover);
+            if (it == inv.end() || it->second.first <= 0 || (it->second.second && it->second.second->IsWorn())) {
+                return;  // no cover needed, or already worn
+            }
+            eq->EquipObject(a_actor, cover, nullptr, 1, nullptr, false, false, false, true);
+            logger::info("RaceSwitch: TNG's cover item put on {} at once ({}; TNG's own equip waits for the AI)", a_actor->GetDisplayFullName(), a_why);
+        }
+
+        // 0.5.43 (user video 2026-12-05 23-40-19: 0.5.42 covered them, but they still showed in the switch's frames): BEFORE
+        // a race / sex change of a dressed NPC TNG's cover item goes on at once when it wears clothes TNG counts as covering
+        // a man (keyword Covering 0xFFD, or RevealingF 0xFFB = reveals women only; TNG Util::IsCovering) - the new body is
+        // built with it on. TNG's re-check after the change takes it off again where it is not needed (a woman).
+        void TngPreCover(RE::Actor* a_actor)
+        {
+            auto data = RE::TESDataHandler::GetSingleton();
+            auto cover = data ? data->LookupForm<RE::TESObjectARMO>(0xAFF, kTngFile) : nullptr;
+            auto covering = TngKeyword(0xFFD);
+            auto revealsWomen = TngKeyword(0xFFB);
+            auto eq = RE::ActorEquipManager::GetSingleton();
+            if (!a_actor || !cover || !covering || !eq) {
+                return;
+            }
+            bool       dressed = false;
+            bool       worn = false;
+            const auto inv = a_actor->GetInventory([](RE::TESBoundObject& a_obj) { return a_obj.IsArmor(); });
+            for (const auto& [obj, item] : inv) {
+                if (!item.second || !item.second->IsWorn()) {
+                    continue;
+                }
+                if (obj == cover) {
+                    worn = true;
+                } else if (auto armo = obj->As<RE::TESObjectARMO>();
+                           armo && (armo->HasKeyword(covering) || (revealsWomen && armo->HasKeyword(revealsWomen)))) {
+                    dressed = true;
+                }
+            }
+            if (!dressed || worn) {
+                return;
+            }
+            if (!inv.contains(cover)) {
+                a_actor->AddObjectToContainer(cover, nullptr, 1, nullptr);
+            }
+            eq->EquipObject(a_actor, cover, nullptr, 1, nullptr, false, false, false, true);
+            logger::info("RaceSwitch: TNG's cover item put on {} before the change (it wears covering clothes)", a_actor->GetDisplayFullName());
+        }
+
+        void TngRecheckLater(RE::ActorHandle a_actor, int a_ms, std::string a_why)
+        {
+            std::thread([a_actor, a_ms, why = std::move(a_why)]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+                SKSE::GetTaskInterface()->AddTask([a_actor, why]() {
+                    auto actor = a_actor.get();
+                    if (!actor || actor->IsPlayerRef() || !TngKeyword(0xFE1) || !Papyrus::HasFunction("TNG_PapyrusUtil", "WhyProblem")) {
+                        return;
+                    }
+                    const auto name = std::string(actor->GetDisplayFullName());
+                    Papyrus::CallStatic(
+                        "TNG_PapyrusUtil", "WhyProblem",
+                        [a_actor, name, why](const Papyrus::Variable& a_v) {
+                            logger::info("RaceSwitch: TNG re-check of {} ({}): TNG answered '{}'", name, why,
+                                a_v.IsString() ? std::string(a_v.GetString()) : std::string("?"));
+                            SKSE::GetTaskInterface()->AddTask([a_actor, why]() {  // 0.5.42
+                                if (auto actor = a_actor.get()) {
+                                    TngCoverNow(actor.get(), why);
+                                }
+                            });
+                        },
+                        actor.get(), static_cast<std::int32_t>(3));
+                });
+            }).detach();
+        }
+
         // Main thread, 1 s after a look load: a_tng on her if she is still on a_key and nothing changed since (a_ticket).
         // After TNG's own update on the race change (TESSwitchRaceCompleteEvent, player 0.5 s later).
         void ApplyTngIfCurrent(const Key& a_key, int a_ticket, const std::optional<TngLook>& a_tng, std::string a_why)
@@ -1225,6 +1316,8 @@ namespace RaceSwitch
                 logger::warn("RaceSwitch: RaceMenu's preset load not found in the menu - look not put back");
                 return false;
             }
+            // 0.5.32: a bad mouth sculpt (0.5.24-0.5.31) kept in an earlier look file taken out first
+            RealMenu::DropShiftedSculpt(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot"), a_name);
             const auto   path = std::format("SKSE\\Plugins\\CharGen\\Exported\\{}.jslot", a_name);
             RE::GFxValue data;
             movie->CreateObject(&data);
@@ -2218,12 +2311,15 @@ namespace RaceSwitch
                 SKSE::GetTaskInterface()->AddUITask([key, ticket, known]() {
                     // 0.4.125: marks where a hang is (2026-11-19 11:24 freeze on a sex change came before this step)
                     logger::info("RaceSwitch: {} - the 0.3 s step starts", KeyText(key));
+                    Probe::HeapCheck("race / sex 0.3 s step start");  // 0.5.28
                     ClearPaintsForSwitch(key);  // 0.4.232: before this race's look (its own paints) goes on
+                    Probe::HeapCheck("after ClearPaintsForSwitch");
                     if (known) {
                         Restore(key, ticket);
                     } else {
                         CleanFirstVisit(key, ticket);
                     }
+                    Probe::HeapCheck(known ? "after Restore (saved look back)" : "after CleanFirstVisit");
                 });
             }).detach();
             ErinPresetLater(*now, ticket, known);  // 0.4.132: an Erin LF follower's Erin preset (0.4.160: first visit only)
@@ -2261,11 +2357,17 @@ namespace RaceSwitch
                 TraceTints(std::format("before the {} ({})", a_what, KeyText(*before)));
             }
             g_hairBefore = HairOf(actor.get());  // 0.4.264: a first visit keeps it
+            Probe::HeapCheck("race / sex change start");  // 0.5.28
             if (actor && before && SaveCurrent(actor.get(), *before)) {
                 takenOff = TakeOffBodySliders(actor.get(), *before);
                 museOff = TakeOffMuse(actor.get(), *before);
             }
+            Probe::HeapCheck("after saving the old look + body sliders / MUSE off");
+            if (actor && !actor->IsPlayerRef()) {
+                TngPreCover(actor.get());  // 0.5.43: the new body is built with TNG's cover on
+            }
             a_original(a_args);
+            Probe::HeapCheck("after the game's race / sex change");
             TraceTints(std::format("right after the {} (game handler done)", a_what));
             if (actor && before) {
                 const auto now = KeyOf(actor.get());
@@ -2274,7 +2376,11 @@ namespace RaceSwitch
                     PutBackMuse(actor.get(), *before, museOff);
                 }
                 AfterChange(actor.get(), *before, a_what);
+                if (!actor->IsPlayerRef()) {
+                    TngRecheckLater(actor->GetHandle(), 1500, std::format("after the {}", a_what));  // 0.5.41: TNG's cover item
+                }
             }
+            Probe::HeapCheck("after AfterChange");
         }
 
         // The menu's ChangeRace callback.
@@ -2661,6 +2767,32 @@ namespace RaceSwitch
             return out;
         }
 
+        // 0.5.43 (user 2026-12-05: 'what is the point of the .later files?'): every save keeps a full copy of its own look
+        // files and puts them back on its load, so a look set aside on loading an older save is never needed again.
+        // Deletes every set-aside own look file ("SRMNPC_<own look file>.later") in both look folders; returns the count.
+        int DeleteSetAsideLooks()
+        {
+            int gone = 0;
+            for (const auto folder : { "Data/SKSE/Plugins/CharGen/Exported", "Data/Textures/CharGen/Exported" }) {
+                std::error_code                    ec;
+                std::vector<std::filesystem::path> later;
+                for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+                    const auto name = entry.path().filename().string();
+                    if (entry.is_regular_file(ec) && name.ends_with(".later") && RealMenu::IsOwnLookFile(name.substr(0, name.size() - 6))) {
+                        later.push_back(entry.path());
+                    }
+                }
+                for (const auto& path : later) {
+                    if (std::filesystem::remove(path, ec)) {
+                        ++gone;
+                    } else if (ec) {
+                        logger::warn("RaceSwitch: {} not deleted ({})", path.string(), ec.message());
+                    }
+                }
+            }
+            return gone;
+        }
+
         // Game save: the edited preset files (0.4.171) + the own look files (0.4.201).
         void SavePresetFiles(SKSE::SerializationInterface* a_intfc)
         {
@@ -2675,6 +2807,7 @@ namespace RaceSwitch
             for (const auto& path : files) {
                 std::string data;
                 if (!ReadFileBytes(path, data)) {
+                    logger::warn("RaceSwitch: {} could not be read - not kept in this save", path);  // 0.5.12: was silent
                     continue;
                 }
                 const auto         packed = Pack(data);
@@ -2739,12 +2872,36 @@ namespace RaceSwitch
             if (put || originals) {
                 logger::info("RaceSwitch: preset files as in this save - {} put back, {} back to their original", put, originals);
             }
+            // 0.5.12 (user 2026-12-05: Plugin status 'own look ... incomplete on disk' after a load): the save brought a look's
+            // .jslot but not its face tint .dds (an Auto Save made right after Done, before MO2 showed skee's .dds) -
+            // a set-aside .dds of the same look is taken back (else the look is never put on)
+            for (const auto& [path, data] : a_files) {
+                const std::filesystem::path jslot(path);
+                if (jslot.extension() != ".jslot" || !jslot.filename().string().starts_with("SRMNPC_")) {
+                    continue;
+                }
+                const auto dds = "Data/Textures/CharGen/Exported/" + jslot.stem().string() + ".dds";
+                std::error_code ec;
+                if (a_files.contains(dds) || std::filesystem::exists(dds, ec)) {
+                    continue;
+                }
+                const auto aside = RealMenu::SideFile(dds, "later");
+                if (std::filesystem::exists(aside, ec)) {
+                    std::filesystem::rename(aside, dds, ec);
+                    logger::info("RaceSwitch: {} - not in this save, its set-aside file taken back ({})", dds, ec ? ec.message() : "ok");
+                }
+            }
             // 0.4.201: own looks made after this save (not in it) are set aside - a later save puts them back on its load
+            // 0.5.43: and then deleted (that later save has its own copy of them) - no .later files left behind
             int later = 0;
             if (a_hasOwnList) {
                 for (const auto& path : OwnLookFiles()) {
                     if (a_files.contains(path)) {
                         continue;
+                    }
+                    if (path.ends_with(".dds") && a_files.contains("Data/SKSE/Plugins/CharGen/Exported/" +
+                                                                    std::filesystem::path(path).stem().string() + ".jslot")) {
+                        continue;  // 0.5.12: its .jslot is in this save (the .dds was missing from it) - kept
                     }
                     std::error_code ec;
                     std::filesystem::rename(path, RealMenu::SideFile(path, "later"), ec);
@@ -2760,6 +2917,9 @@ namespace RaceSwitch
                 }
             } else {
                 logger::info("RaceSwitch: this save has no own look list (made before 0.4.201) - own looks left as they are");
+            }
+            if (const int gone = DeleteSetAsideLooks(); gone > 0) {  // 0.5.43
+                logger::info("RaceSwitch: {} set-aside own look file(s) (.later) deleted - every save keeps its own copy", gone);
             }
             RealMenu::RescanOwnLooks(std::format("game load: {} own look file(s) from the save, {} set aside", put, later));
         }
@@ -2938,6 +3098,9 @@ namespace RaceSwitch
             }
         }
         logger::info("RaceSwitch: new game - {} own look file(s) set aside (option 'Keep Modified NPC into a New Save' off)", later);
+        if (const int gone = DeleteSetAsideLooks(); gone > 0) {  // 0.5.43: your older saves keep their own copies
+            logger::info("RaceSwitch: new game - {} set-aside own look file(s) (.later) deleted", gone);
+        }
         RealMenu::RescanOwnLooks("new game, own looks set aside");
     }
 
@@ -4104,6 +4267,45 @@ namespace RaceSwitch
             a_actor->GetFormID(), g_bodyMorph ? std::to_string(values) : std::string("no (skee interface missing)"),
             g_transform ? "all" : "no (skee interface missing)");
         return values;
+    }
+
+    nlohmann::ordered_json OBodyMorphs(RE::Actor* a_actor)
+    {
+        auto out = nlohmann::ordered_json::array();
+        if (!g_bodyMorph || !a_actor) {
+            return out;
+        }
+        MorphCollector collector;
+        g_bodyMorph->VisitMorphValues(a_actor, collector);
+        for (const auto& v : collector.values) {
+            if (_stricmp(v.key.c_str(), "OBody") == 0) {
+                out.push_back({ { "name", v.name }, { "value", v.value } });
+            }
+        }
+        return out;
+    }
+
+    std::size_t PutOBodyMorphs(RE::Actor* a_actor, const nlohmann::ordered_json& a_values)
+    {
+        if (!g_bodyMorph || !a_actor || !a_values.is_array() || a_values.empty()) {
+            return 0;
+        }
+        std::size_t put = 0;
+        for (const auto& v : a_values) {
+            if (v.is_object() && v.contains("name") && v["name"].is_string() && v.contains("value") && v["value"].is_number()) {
+                g_bodyMorph->SetMorph(a_actor, v["name"].get<std::string>().c_str(), "OBody", v["value"].get<float>());
+                ++put;
+            }
+        }
+        g_bodyMorph->ApplyBodyMorphs(a_actor, true);
+        return put;
+    }
+
+    void TngRecheck(RE::Actor* a_actor, int a_ms, std::string_view a_why)
+    {
+        if (a_actor) {
+            TngRecheckLater(a_actor->GetHandle(), a_ms, std::string(a_why));
+        }
     }
 
     void Install()
