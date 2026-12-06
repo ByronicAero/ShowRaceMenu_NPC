@@ -9,9 +9,15 @@
 //    gives its file name; this mod keeps the names of its own saves (settings file "ui" autoSaveAfter, the same list as
 //    0.5.8's After saves) and deletes its oldest (.ess + .skse) when a 4th is made. Saves made by you are never touched.
 //  - A game Autosave / Quicksave is never taken for ours (0.5.18). No save seen within 8 s: a warning, nothing else.
+//  - 0.5.9 (user: Plugin Status warnings 'the game stayed busy' x3 + one 'made no save within 8 s', log 2026-12-06): (a) the
+//    .dds wait counted SRMNPC_Switch_ / SRMNPC_Undo_ / Clean files (never have a .dds) -> every save waited 10 s first;
+//    now own look files only (RealMenu::IsOwnLookFile). (b) the RaceMenu queue opened the next NPC within the 20 s ->
+//    gave up; now it waits while RaceMenu / a session is open or the queue still has actors (10 min at most), and makes
+//    ONE save for every NPC edited meanwhile. (c) a save the game refused (8 s, none seen) is asked for once more.
 
 #include "AutoSave.h"
 
+#include "Edit.h"
 #include "Hotkey.h"
 #include "Papyrus.h"
 #include "RealMenu.h"
@@ -23,10 +29,15 @@ namespace AutoSave
         constexpr std::size_t kKeep = 3;
         constexpr const char* kListId = "autoSaveAfter";  // settings "ui" key (0.5.8 name kept: its old saves still count)
 
-        std::mutex    g_lock;
-        bool          g_pending = false;  // a save this mod asked for, waiting for kSaveGame
-        std::uint32_t g_request = 0;      // counts requests (a timeout only acts on its own request)
-        std::string   g_who;              // the NPC of the session the save is for (log / notification)
+        std::mutex        g_lock;
+        bool              g_pending = false;      // a save this mod asked for, waiting for kSaveGame
+        std::uint32_t     g_request = 0;          // counts requests (a timeout only acts on its own request)
+        std::string       g_who;                  // the NPC(s) the save is for (log), main thread
+        std::atomic<bool> g_scheduled{ false };   // 0.5.9: a save is on its way (waiting / requested) - one at a time
+        bool              g_retried = false;      // 0.5.9: the game refused once, asked again (main thread)
+        constexpr int     kQueueWaitMax = 600;    // 0.5.9: seconds to wait for RaceMenu / its queue (10 min)
+
+        void SaveWhenFree(int a_tries, int a_queueWait);  // below
 
         // a_fn on the main thread after a_ms.
         void After(int a_ms, std::function<void()> a_fn)
@@ -109,7 +120,7 @@ namespace AutoSave
             }
             const bool ok = Papyrus::CallStatic("Game", "RequestSave", [](const Papyrus::Variable&) {});
             logger::info("AutoSave: save after Done on {} requested{}", g_who, ok ? "" : " - FAILED");
-            After(8000, [request]() {  // no save seen: give up waiting
+            After(8000, [request]() {  // no save seen
                 {
                     std::lock_guard lock(g_lock);
                     if (g_request != request || !g_pending) {
@@ -117,7 +128,15 @@ namespace AutoSave
                     }
                     g_pending = false;
                 }
-                logger::warn("AutoSave: the game made no save within 8 s after Done (saving not allowed now?) - save yourself");
+                if (!std::exchange(g_retried, true)) {  // 0.5.9: once more when the game is free again
+                    logger::info("AutoSave: the game made no save within 8 s - asking once more");
+                    After(2000, []() { SaveWhenFree(20, 0); });
+                    return;
+                }
+                logger::warn("AutoSave: the game made no save after Done on {} (asked twice; saving not allowed now?) - save yourself", g_who);
+                g_who.clear();
+                g_retried = false;
+                g_scheduled = false;
             });
         }
 
@@ -128,7 +147,8 @@ namespace AutoSave
             std::error_code ec;
             for (const auto& entry : std::filesystem::directory_iterator("Data/SKSE/Plugins/CharGen/Exported", ec)) {
                 const auto name = entry.path().filename().string();
-                if (!name.starts_with("SRMNPC_") || entry.path().extension() != ".jslot" || name.find(" Clean") != std::string::npos) {
+                // 0.5.9: own looks only (Switch / Undo / Clean files never have a .dds)
+                if (!name.starts_with("SRMNPC_") || entry.path().extension() != ".jslot" || !RealMenu::IsOwnLookFile(name)) {
                     continue;
                 }
                 std::ifstream dds("Data/Textures/CharGen/Exported/" + entry.path().stem().string() + ".dds", std::ios::binary);
@@ -139,17 +159,26 @@ namespace AutoSave
             return false;
         }
 
-        // Main thread: the save once the session's Done work is over (a_tries left, 1 s apart).
-        void SaveWhenFree(int a_tries)
+        // Main thread: the save once the session's Done work is over (a_tries left, 1 s apart). 0.5.9: while RaceMenu / a
+        // session is open or its queue has actors left it waits without using tries (a_queueWait seconds so far).
+        void SaveWhenFree(int a_tries, int a_queueWait)
         {
             auto       ui = RE::UI::GetSingleton();
-            const bool busy = RealMenu::Active() || !ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) ||
-                              (a_tries > 10 && LookFilesPending());  // up to 10 s for the look's .dds
+            const bool raceMenu = RealMenu::Active() || (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) || !Edit::QueueNames().empty() ||
+                                  Edit::OpenPending();
+            if (raceMenu && a_queueWait < kQueueWaitMax) {
+                After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries, a_queueWait + 1); });
+                return;
+            }
+            const bool busy = raceMenu || !ui || ui->GameIsPaused() || (a_tries > 10 && LookFilesPending());  // up to 10 s for the look's .dds
             if (busy) {
                 if (a_tries > 0) {
-                    After(1000, [a_tries]() { SaveWhenFree(a_tries - 1); });
+                    After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries - 1, a_queueWait); });
                 } else {
                     logger::warn("AutoSave: the game stayed busy (menu / RaceMenu work) - no save after Done on {}", g_who);
+                    g_who.clear();
+                    g_retried = false;
+                    g_scheduled = false;
                 }
                 return;
             }
@@ -168,8 +197,14 @@ namespace AutoSave
             logger::info("AutoSave: RaceMenu on {} closed without a change (Leave / no edit) - no save", a_who);
             return;
         }
-        g_who = a_who;
-        After(2000, []() { SaveWhenFree(20); });
+        // 0.5.9: one save for every NPC edited before it is made (RaceMenu queue)
+        if (g_who.find(a_who) == std::string::npos) {
+            g_who += (g_who.empty() ? "" : ", ") + a_who;
+        }
+        if (!g_scheduled.exchange(true)) {
+            g_retried = false;
+            After(2000, []() { SaveWhenFree(20, 0); });
+        }
     }
 
     void OnGameSaved(const std::string& a_name)
@@ -190,6 +225,9 @@ namespace AutoSave
             name.resize(name.size() - 4);
         }
         logger::info("AutoSave: save after Done on {} = {}", g_who, name);
+        g_who.clear();  // 0.5.9: the next Done starts a new save
+        g_retried = false;
+        g_scheduled = false;
         Remember(name);
         RE::DebugNotification("ShowRaceMenu NPC: game saved (NPC edit kept)");
     }

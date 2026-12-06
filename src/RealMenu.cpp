@@ -5851,14 +5851,46 @@ namespace RealMenu
         // body / parts on the loaded skeleton. The menu's ChangeSex (952380) asks the game for a new skeleton with
         // 711AC0(process, 0x20) = AIProcess::Set3DUpdateFlag(kSkeleton) (verified: middleHigh +0x311 |= flag), done at
         // the actor's next update. Same call here. Main thread.
+        // 0.5.6 (user video 2026-12-06 02-11-54, crash-2026-12-06-02-13-19: Reset NPC on Balgruuf ON HIS THRONE -> crash in
+        // his physics character controller, Character update 37348+0x1279, the moment the new skeleton was built): the menu
+        // always stands an actor up first (StandUp, 0.4.246); outside it a seated / sleeping / furniture actor got its
+        // skeleton rebuilt in place. Now it is taken out of the furniture first and the skeleton is asked for 1 s later,
+        // only if it is standing then (else skipped: its next 3D load builds the right one).
         void NewSkeletonForSex(RE::Actor* a_actor, std::string_view a_why)
         {
             auto process = a_actor ? a_actor->GetActorRuntimeData().currentProcess : nullptr;
             if (!process || !process->middleHigh) {
                 return;  // not loaded: its next 3D load builds the right skeleton anyway
             }
-            process->Set3DUpdateFlag(RE::RESET_3D_FLAGS::kSkeleton);
-            logger::info("RealMenu: {} - a new skeleton asked for ({}: the sex changed outside the menu)", a_actor->GetDisplayFullName(), a_why);
+            auto ask = [why = std::string(a_why)](RE::Actor* a_npc) {
+                auto proc = a_npc->GetActorRuntimeData().currentProcess;
+                if (!proc || !proc->middleHigh) {
+                    return;
+                }
+                if (a_npc->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+                    logger::info("RealMenu: {} - still seated / in furniture, no new skeleton now ({}; its next 3D load builds it)",
+                        a_npc->GetDisplayFullName(), why);
+                    return;
+                }
+                proc->Set3DUpdateFlag(RE::RESET_3D_FLAGS::kSkeleton);
+                logger::info("RealMenu: {} - a new skeleton asked for ({}: the sex changed outside the menu)", a_npc->GetDisplayFullName(), why);
+            };
+            const auto state = a_actor->AsActorState()->GetSitSleepState();
+            if (state == RE::SIT_SLEEP_STATE::kNormal) {
+                ask(a_actor);
+                return;
+            }
+            a_actor->StopInteractingQuick(true);
+            logger::info("RealMenu: {} was seated / sleeping / in furniture (state {}) - stood up, new skeleton in 1 s", a_actor->GetDisplayFullName(),
+                static_cast<int>(state));
+            std::thread([handle = a_actor->GetHandle(), ask]() {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                SKSE::GetTaskInterface()->AddTask([handle, ask]() {
+                    if (auto npc = handle.get()) {
+                        ask(npc.get());
+                    }
+                });
+            }).detach();
         }
 
         // 0.4.280 (user 2026-12-03, Sven M -> F, new game with 'Keep Modified NPC into a New Save': female look on the male

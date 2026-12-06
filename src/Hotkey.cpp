@@ -48,9 +48,10 @@ namespace Hotkey
             { Key::kOpenWindow, "openWindow", "Open Window" },  // 0.4.217
             { Key::kOpenInventory, "openInventory", "Open Inventory" },  // 0.4.279
             { Key::kEquipKey, "equipKey", "Equip / Unequip Key" },        // 0.5.7
+            { Key::kStopQueue, "stopRaceMenuQueue", "Stop RaceMenu Queue" },  // 0.5.8
         };
 
-        std::array<std::atomic<std::uint64_t>, 12> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 13> g_keys{};  // vk | mods << 32, per Key
         std::array<std::atomic<bool>, 6>          g_options{ true, true, true, true, true, false };  // 0.4.180: per Option (0.5.40: Auto Save off)
         constexpr const char*                     kOptionIds[6] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // 0.4.227: + 3rd
             "fullInventoryPlayer", "fullInventoryNpc", "autoSave" };  // 0.4.279; 0.5.40 (0.5.8's key)
@@ -253,6 +254,7 @@ namespace Hotkey
             case Key::kRedo:
             case Key::kOpenWindow:  // 0.4.217: in Poll (it also closes the window)
             case Key::kEquipKey:    // 0.5.7: read by Inventory.cpp while clicking
+            case Key::kStopQueue:   // 0.5.8: in Poll (also while RaceMenu is open)
                 break;
             case Key::kOpenInventory:  // 0.4.279: the NPC under the crosshair (Poll closes an inventory it opened)
                 if (auto npc = HotkeyNpc()) {
@@ -359,9 +361,22 @@ namespace Hotkey
                         SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Redo(); });
                     }
                     // 0.4.217: Open Window closes our window any time, opens it only when hotkeys may fire
-                    if (std::ranges::find(fired, Key::kOpenWindow) != fired.end() && !(ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME))) {
-                        const bool mayOpen = Allowed();
+                    // 0.5.7 (user video 2026-12-06 03-22-55: 'can't open the hotkey window while in RaceMenu'): it opens in
+                    // RaceMenu too (the game is paused there, so Allowed() is false) - not over the console / a blocking window
+                    if (std::ranges::find(fired, Key::kOpenWindow) != fired.end()) {
+                        const bool inRaceMenu = ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) && !ui->IsMenuOpen(RE::Console::MENU_NAME) &&
+                                                !SKSEMenuFramework::IsAnyBlockingWindowOpened();
+                        const bool mayOpen = Allowed() || inRaceMenu;
                         SKSE::GetTaskInterface()->AddUITask([mayOpen]() { Menu::ToggleWindow(mayOpen); });
+                    }
+                    // 0.5.8 (user): Stop RaceMenu Queue - any time but over the console (the queue runs between RaceMenu sessions)
+                    if (std::ranges::find(fired, Key::kStopQueue) != fired.end() && !(ui && ui->IsMenuOpen(RE::Console::MENU_NAME))) {
+                        logger::info("Hotkey: Stop RaceMenu Queue");
+                        SKSE::GetTaskInterface()->AddTask([]() {
+                            const auto waiting = Edit::QueueNames().size();
+                            Edit::StopQueue();
+                            RE::DebugNotification(waiting ? "ShowRaceMenu NPC: RaceMenu queue stopped" : "ShowRaceMenu NPC: no RaceMenu queue to stop");
+                        });
                     }
                     // 0.4.279: Open Inventory again while the inventory it opened is up (the game is paused then) closes it
                     if (std::ranges::find(fired, Key::kOpenInventory) != fired.end() && Inventory::CloseOpened()) {
@@ -398,9 +413,9 @@ namespace Hotkey
             }
         }).detach();
         logger::info("Hotkey: Equip / Unequip Key: {}", Name(Get(Key::kEquipKey)));  // 0.5.7
-        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
+        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
-            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), GetOption(Option::kConfirmPresets) ? "on" : "off",
+            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), GetOption(Option::kConfirmPresets) ? "on" : "off",
             GetOption(Option::kConfirmSculpt) ? "on" : "off", GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 

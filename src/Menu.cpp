@@ -248,7 +248,9 @@ namespace Menu
             // 0.4.272 (user: 'add back that function we had before' = 0.4.263's): one actor that is not loaded but placed
             // in the world is brought to you, edited, and sent back when RaceMenu closes (RaceMenu needs her 3D)
             const bool notNear = count <= 1 && openIds.empty() && a_row.ref != 0 && a_row.ref != 0x14 && !a_row.loaded;
-            const bool canOpen = (!openIds.empty() || notNear) && !RealMenu::Active() && !Edit::OpenPending();
+            auto       uiOpen = RE::UI::GetSingleton();  // 0.5.7: not from inside RaceMenu (the window opens there now)
+            const bool canOpen = (!openIds.empty() || notNear) && !RealMenu::Active() && !Edit::OpenPending() &&
+                                 !(uiOpen && uiOpen->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
             const auto pr = PronFor(a_row.sex, count > 1);  // 0.5.15: he / she / they
             const auto openLabel = count > 1 ? std::format("Open RaceMenu ({})", openIds.size()) :
                                    notNear   ? std::format("Open RaceMenu (brings {} here)", pr.obj) :
@@ -278,18 +280,22 @@ namespace Menu
                 SolidTooltip(tip.c_str());
             }
             Separator();
+            // 0.5.7: the window opens in RaceMenu now - no teleports while it is open (the edited actor / camera would move)
+            auto       ui = RE::UI::GetSingleton();
+            const bool inMenu = RealMenu::Active() || (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
             const auto here = refs.size() > 1 ? std::format("Teleport to Me ({})", refs.size()) : std::string("Teleport to Me");
-            if (MenuItem(here.c_str(), nullptr, false, !refs.empty())) {
+            if (MenuItem(here.c_str(), nullptr, false, !refs.empty() && !inMenu)) {
                 Teleport::ToPlayer(refs);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const auto tip = refs.empty() ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", pr.obj)
-                                              : std::string("Brings the selected actor(s) to you.");
+                const auto tip = inMenu         ? std::string("Not while RaceMenu is open.")
+                                 : refs.empty() ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", pr.obj)
+                                                : std::string("Brings the selected actor(s) to you.");
                 SolidTooltip(tip.c_str());
             }
             // 0.4.214 (user): Send Back - where they stood before Teleport to Me (else their own editor location)
             const auto back = refs.size() > 1 ? std::format("Send Back ({})", refs.size()) : std::string("Send Back");
-            if (MenuItem(back.c_str(), nullptr, false, !refs.empty())) {
+            if (MenuItem(back.c_str(), nullptr, false, !refs.empty() && !inMenu)) {
                 Teleport::SendBack(refs);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -302,11 +308,11 @@ namespace Menu
                 SolidTooltip(tip.c_str());
             }
             const auto to = std::format("Teleport to {}", count > 1 ? a_row.actor : std::string("Actor"));
-            if (MenuItem(to.c_str(), nullptr, false, a_row.ref != 0)) {
+            if (MenuItem(to.c_str(), nullptr, false, a_row.ref != 0 && !inMenu)) {
                 Teleport::PlayerTo(a_row.ref);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const auto tip = a_row.ref == 0 ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", PronFor(a_row.sex).obj)
+                const auto tip = inMenu ? std::string("Not while RaceMenu is open.") : a_row.ref == 0 ? std::format("The game holds no reference of {} (not placed in the world) - can't teleport.", PronFor(a_row.sex).obj)
                                                 : std::string("Takes you to the actor you right-clicked.");
                 SolidTooltip(tip.c_str());
             }
@@ -707,8 +713,12 @@ namespace Menu
                 });
             })>
                 values;
+            std::unordered_map<std::string, std::size_t> counts;  // 0.5.10 (user): rows per value, shown as "Ally (4)"
+            std::size_t                                  raceMenuCount = 0;
             for (const auto& r : a_rows) {
                 values.insert(FilterValue(r, a_filter));
+                ++counts[FilterValue(r, a_filter)];
+                raceMenuCount += r.raceMenu ? 1 : 0;
             }
             static std::array<char, 64> search{};
             static std::string          anchor;  // the last value clicked (Shift + click range start)
@@ -750,7 +760,9 @@ namespace Menu
                 const bool  out = !isAll && excluded.contains(*value);
                 PushID(value->c_str());
                 const auto& text = ValueText(*value);
-                if (Selectable(text.empty() ? "(none)" : text.c_str(), current, ImGuiSelectableFlags_DontClosePopups)) {
+                const auto  count = isAll ? a_rows.size() : *value == kRaceMenuToken ? raceMenuCount : counts[*value];
+                const auto  itemLabel = std::format("{} ({})", text.empty() ? "(none)" : text, count);  // 0.5.10
+                if (Selectable(itemLabel.c_str(), current, ImGuiSelectableFlags_DontClosePopups)) {
                     if (isAll) {
                         picks.clear();
                         CloseCurrentPopup();
@@ -1051,9 +1063,57 @@ namespace Menu
         // 0.4.212: only the rows in view are drawn (the Find list has thousands).
         // 0.4.273 (user): the user's columns (shown / order); the header row is drawn here: drag a header to move the
         // column, right-click a header for the column menu (replaces ImGui's own "Size column to fit" menu - user).
-        void DrawTable(const char* a_id, const std::vector<Logging::Row>& a_rows, const std::vector<const Logging::Row*>& a_shown,
+        // 0.5.10 (user: the few Ally / Friend actors get lost among hundreds of Acquaintance rows): the table sorted by a
+        // column - click its header (again = reverse; Actor = back to by name). -1 = by name (the lists' own order).
+        int  g_sortColumn = -1;
+        bool g_sortDesc = false;
+
+        // A row's text in column a_column (what the cell shows; for sorting).
+        const std::string& ColumnText(const Logging::Row& a_row, int a_column)
+        {
+            switch (a_column) {
+            case kColSex:
+                return a_row.sex;
+            case kColRace:
+                return a_row.race;
+            case kColRelations:
+                return a_row.relation;
+            case kColBaseId:
+                return a_row.baseId;
+            case kColRefId:
+                return a_row.refId;
+            case kColLocation:
+                return a_row.location;
+            case kColState:
+                return a_row.state;
+            case kColMod:
+                return a_row.plugin;
+            default:
+                return a_row.actor;
+            }
+        }
+
+        void DrawTable(const char* a_id, const std::vector<Logging::Row>& a_rows, const std::vector<const Logging::Row*>& a_unsorted,
             const char* a_empty)
         {
+            // 0.5.10: the shown rows in the picked column's order (ties keep the name order); Shift + click ranges follow it
+            std::vector<const Logging::Row*> a_shown = a_unsorted;
+            if (g_sortColumn > kColActor && g_sortColumn < kColCount) {
+                const int  col = g_sortColumn;
+                const bool desc = g_sortDesc;
+                std::ranges::stable_sort(a_shown, [col, desc](const Logging::Row* a_l, const Logging::Row* a_r) {
+                    const auto& l = ColumnText(*a_l, col);
+                    const auto& r = ColumnText(*a_r, col);
+                    const auto  less = [](const std::string& a, const std::string& b) {
+                        return std::ranges::lexicographical_compare(a, b, [](char x, char y) {
+                            return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+                        });
+                    };
+                    return desc ? less(r, l) : less(l, r);
+                });
+            } else if (g_sortColumn == kColActor && g_sortDesc) {
+                std::ranges::reverse(a_shown);
+            }
             LoadColumns();
             g_colMenuId = GetID("##actorcolumns");  // outside the table: DrawColumnMenu's BeginPopup has the same ID stack
             const auto columns = ShownColumns();
@@ -1089,7 +1149,20 @@ namespace Menu
                 const int column = columns[i];
                 TableSetColumnIndex(static_cast<int>(i));
                 PushID(column);
-                TableHeader(kColumns[column].name);
+                // 0.5.10: the sorted column shows ^ (A-Z) / v (Z-A); the ### part keeps its ID the same
+                const auto header = g_sortColumn == column ? std::format("{} {}###hdr", kColumns[column].name, g_sortDesc ? "v" : "^")
+                                                           : std::format("{}###hdr", kColumns[column].name);
+                TableHeader(header.c_str());
+                // 0.5.10: a click (not a drag - that moves the column) sorts by this column, again = reverse
+                const auto* io = GetIO();
+                if (IsItemHovered() && IsMouseReleased(ImGuiMouseButton_Left) && io && io->MouseDragMaxDistanceSqr[0] < 25.0f) {
+                    if (g_sortColumn == column) {
+                        g_sortDesc = !g_sortDesc;
+                    } else {
+                        g_sortColumn = column;
+                        g_sortDesc = false;
+                    }
+                }
                 if (IsItemHovered() && IsMouseReleased(ImGuiMouseButton_Right)) {
                     OpenPopup(g_colMenuId);  // after ImGui's own header menu opened: this one takes its place
                 }
@@ -1107,7 +1180,7 @@ namespace Menu
                     }
                 }
                 if (IsItemHovered() && !IsMouseDown(ImGuiMouseButton_Left)) {
-                    SolidTooltip("Drag to move this column. Right-click: show / hide / move columns.");
+                    SolidTooltip("Click: sort by this column (again: reverse). Drag: move this column.\nRight-click: show / hide / move columns.");
                 }
                 PopID();
             }
@@ -1382,6 +1455,10 @@ namespace Menu
                 "Reset NPC (Logging page button; a Lazy Follower gets the Lazy Followers reset) for the NPC under the crosshair\n"
                 "(nothing happens if there is none).",
                 Hotkey::Key::kRestore);
+            HotkeyRow("Stop RaceMenu Queue",
+                "Drops the actors still waiting in the RaceMenu queue (Open RaceMenu on several actors). RaceMenu that is\n"
+                "open now stays open. Works any time, also while RaceMenu is open.",
+                Hotkey::Key::kStopQueue);  // 0.5.8 (user)
             Section("Hotkeys when RaceMenu is Open");  // 0.5.39 (user): the in-menu keys under their own heading
             HotkeyRow("RaceMenu Reset Look",
                 "Only while RaceMenu is open (yours or on an NPC): back to the look the menu opened with - sex and race go back to the ones it opened on, then the look to how it was then. The menu stays open (Leave does the same and closes it). Takes a few seconds after a race / sex change - don't press anything meanwhile.",

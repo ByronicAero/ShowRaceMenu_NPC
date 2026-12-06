@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.33. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.10. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -21,7 +21,7 @@ should load it, but they are not tested - a part whose game code differs turns i
 | Skyrim Anniversary Edition | 1.6.1170 |
 | SKSE64 | 2.2.6 |
 | Address Library for SKSE Plugins | 13.0 (All in one, AE) |
-| SKSE Menu Framework | 3.80 |
+| SKSE Menu Framework | 3.23 (Nexus file version; it reports 3.8 to plugins) |
 | RaceMenu | 0.4.20 (AE) - only this version (its skee64.dll offsets are checked) |
 
 ## Optional
@@ -30,18 +30,21 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 
 | Mod | Version (tested) | What the plugin does for it |
 |---|---|---|
-| Lazy Followers NG | 1.5.4 | edits are saved into the follower's preset; Reset Lazy Follower; inventory hooks shared |
-| UBE 2.0 | - | UBE face texture set kept right on race changes / resets |
+| Lazy Followers NG | 1.5.5 | edits are saved into the follower's preset; Reset Lazy Follower; inventory hooks shared |
+| UBE 2.0 | U.0.7 | UBE face texture set kept right on race changes / resets |
 | Erin Race | 1.4.28 | Erin skin / eyes / parts on a switch to Erin, Erin positioner sliders on the NPC |
 | High Poly Head | 1.4 | head part swaps (old mesh taken off) |
 | Mu Skeleton Editor | 0.6.3 | bone keys taken off / put back on race changes |
 | RaceMenu Enhancer (needs FLICK) | 3.0.2 | camera and idle buttons on the NPC (the pause button still pauses you) |
-| The New Gentleman | 4.2 | genital size / addon per NPC, kept per race + sex |
+| The New Gentleman | 4.2.7 | genital size / addon per NPC, kept per race + sex; covered under clothes after a race / sex change |
+| Expressive Facegen Morphs | 1.0 | edited NPC heads keep the vanilla head shape (no head through vanilla hair) |
+| Follower Equip Control | 2.1.0 | works alongside it in the trade window |
 
 ## Recommended
 
 - [ShowRaceMenu NG](https://www.nexusmods.com/skyrimspecialedition/mods/173086) by Seb263 (tested 1.0.5): keeps your
   stats, skills and level when you change your own race in RaceMenu (Show RaceMenu on yourself).
+- CBBE 3BA (tested 2.47): the body the mod was tested with (body sliders work on NPCs through RaceMenu as usual).
 
 ## Features
 
@@ -50,15 +53,20 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
 - **Logging page**
   - Actors list: scan nearby actors, search, filters (Sex / Race - also RaceMenu Races / Relations / Location / Mod; Ctrl / Shift + click
     for several values, right-click to exclude, several allowed), **Hide Generic Names** (actors sharing a generic name), **Modified** tab (NPCs you edited and saved with Done).
-    Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC (several at once), Teleport to Me / to Actor.
+    Each filter value shows its count (`Ally (4)`); click a column header to sort by it (again = reverse).
+    State column: red **Mis.** when an edited look uses parts / textures whose mod is no longer installed.
+    Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC (several at once), Teleport to Me / to Actor,
+    **Find Missing Part** (what of the saved look is not installed).
   - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
     NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save after Done** - off by default; on: a normal game
     save after RaceMenu on an NPC closes with Done and a change (each save keeps its own NPC looks); only this mod's last 3 are kept.
   - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Equip / Unequip Key) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
     taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
-  - **Plugin status**: version, every warning / error since the game started, which of the mods above are installed.
-- **Hotkeys page** (each with Clear): Open Window, Show RaceMenu (yourself), Open Inventory (the NPC under the
-  crosshair), Show RaceMenu on NPC, Reset NPC, and inside RaceMenu (yours or an NPC's): **Reset Look** (back to the look
+  - **Plugin status**: version, every warning / error since the game started (also missing parts of edited looks),
+    which of the mods above are installed.
+- **Hotkeys page** (each with Clear): Open Window (also inside RaceMenu), Show RaceMenu (yourself), Open Inventory (the NPC
+  under the crosshair), Equip / Unequip Key, Show RaceMenu on NPC, Reset NPC, Stop RaceMenu Queue, and under **Hotkeys when
+  RaceMenu is Open** (yours or an NPC's): **Reset Look** (back to the look
   the menu opened with, menu stays open), **Leave** (same, then the menu closes), **Default Race/Sex Reset** (the race +
   sex on now back to that race's defaults), **Undo / Redo** (up to 100 steps per session).
 
@@ -67,8 +75,10 @@ Inside the menu:
 - Face sliders, Eye Shape / Nose Type / Mouth Shape, Weight, colours, makeup, paints and body scales move the NPC live.
 - Race / sex changes keep each race's own look (also after Done, in the save).
 - Presets load onto the NPC.
+- NPC replacers (tested: Northbourne NPCs, Bijin NPCs SE): the replacer's face, skin, colours and textures are kept.
 - Done saves the look: a default NPC gets its own look files (`SRMNPC_<name>_<plugin>_<id>.jslot` + `.dds` in
   `CharGen\Exported`); a Lazy Follower's look goes into its Lazy Followers preset. Reset NPC puts the plugin look back.
+- Each save keeps its own copy of the NPC looks - save after Done (or turn on Auto Save after Done).
 
 Log: `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log` (the previous run: `ShowRaceMenuNPC.old.log`).
 
@@ -98,7 +108,7 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-CommonLibSSE-NG, MinHook, spdlog and nlohmann-json are downloaded on the first run. The DLL is
+CommonLibSSE-NG, MinHook, spdlog, nlohmann-json and DirectXTex are downloaded on the first run. The DLL is
 `build/release/package/SKSE/Plugins/ShowRaceMenuNPC.dll`. The folder path must not contain `&`.
 
 Game addresses are written as 1.6.1170 RVAs; `src/AddrTable.inl` maps them to Address Library IDs (Address Library ID of
@@ -108,7 +118,7 @@ the function / data each address belongs to + the offset inside it). A new game 
 
 | Folder | What |
 |---|---|
-| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
+| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `BakedTint.cpp` (replacer NPCs' baked colours), `AutoSave.cpp` (Auto Save after Done), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
 | `include` | precompiled header, SKSE Menu Framework header |
 
 ## License
