@@ -70,6 +70,9 @@ namespace RealMenu
     // writes them), as at a session start on her own race. For a first visit back to her plugin race + sex. a_why: log text.
     void TintsFromRecord(std::string_view a_why);
 
+    // 0.5.97: a Lazy Follower back on its original race + sex: its original look (backup of its preset) and face colours file.
+    bool LfOriginalLook(RE::Actor* a_npc, nlohmann::ordered_json& a_out, std::filesystem::path& a_dds);
+
     // 0.5.15 (user: back on its own race + sex = its default look, no Reset NPC): main thread. If a_npc (not the player,
     // no Lazy Followers preset, a plugin look kept at data load) is on its plugin race + sex now, a_root (a first-visit
     // look file, skee's jslot format) gets its plugin head parts, face sliders / presets, weight, hair colour and skin

@@ -1746,6 +1746,7 @@ namespace RaceSwitch
             std::set<std::string> scaleNodes;  // 0.4.122: nodes whose RaceMenu scale is taken out
             std::set<std::string> moveNodes;   // 0.4.268: nodes whose RaceMenu position / rotation is taken out
             bool                         ownLook = false;  // 0.5.15: back on its plugin race + sex - its plugin look
+            bool                         lfLook = false;   // 0.5.97: a Lazy Follower back on its original race - its original look
             std::optional<std::uint32_t> ownHair;
             try {
                 std::ifstream in(path);
@@ -1755,6 +1756,28 @@ namespace RaceSwitch
                     logger::warn("RaceSwitch: {} not readable - {} not cleaned", PathText(path), KeyText(a_key));
                     return;
                 }
+                // 0.5.97: a Lazy Follower back on its original race + sex - its whole original look (parts, face, colours,
+                // body, RaceMenu transforms) is the first-visit file, its face colours file next to it
+                nlohmann::ordered_json original;
+                std::filesystem::path  originalDds;
+                if (RealMenu::LfOriginalLook(actor.get(), original, originalDds)) {
+                    lfLook = true;
+                    if (original.contains("actor") && original["actor"].is_object() && original["actor"].contains("hairColor") &&
+                        original["actor"]["hairColor"].is_number_integer()) {
+                        ownHair = static_cast<std::uint32_t>(original["actor"]["hairColor"].get<std::int64_t>()) & 0xFFFFFF;
+                    }
+                    std::ofstream out(path, std::ios::trunc);
+                    out << original.dump(3);
+                    out.close();
+                    std::error_code ec;
+                    const auto      dds = std::filesystem::path("Data/Textures/CharGen/Exported") / (name + ".dds");
+                    if (std::filesystem::exists(originalDds, ec)) {
+                        std::filesystem::copy_file(originalDds, dds, std::filesystem::copy_options::overwrite_existing, ec);
+                    }
+                    logger::info("RaceSwitch: {} first visit - its Lazy Followers original look instead of the race's defaults{}", KeyText(a_key),
+                        ec ? std::string(" (face colours file not copied)") : std::string());
+                }
+                if (!lfLook) {
                 root["headParts"] = nlohmann::ordered_json::array();     // race defaults
                 root["faceTextures"] = nlohmann::ordered_json::array();  // race's skin texture
                 root["tintInfo"] = nlohmann::ordered_json::array();      // colours: the race's (her list is rebuilt already)
@@ -1792,6 +1815,7 @@ namespace RaceSwitch
                 out.close();
                 logger::info("RaceSwitch: {} first visit - old look taken out ({} RaceMenu transform keys, {} body shape morphs){}",
                     KeyText(a_key), transforms, body, ownLook ? " - its own plugin look instead of the race's defaults" : "");
+                }  // 0.5.97: not for a Lazy Follower's original look
             } catch (const std::exception& e) {
                 logger::warn("RaceSwitch: {} not cleaned - {}", KeyText(a_key), e.what());
                 return;
@@ -1822,7 +1846,8 @@ namespace RaceSwitch
             }
             PendScales(a_key, want, {});  // 0.4.198
             // 0.5.15: its plugin hair colour on its own race + sex (none kept: the colour from before the change, as before)
-            auto hair = ownLook && ownHair ? std::optional<HairLook>(HairLook{ false, *ownHair }) : g_hairBefore;
+            // 0.5.97: a Lazy Follower's original hair colour too
+            auto hair = (ownLook || lfLook) && ownHair ? std::optional<HairLook>(HairLook{ false, *ownHair }) : g_hairBefore;
             InOneSecond([a_key, a_ticket, want = std::move(want), moveNodes = std::move(moveNodes), hair, ownLook]() {
                 ApplyScales(a_key, a_ticket, want, {}, "1 s after the first visit (RaceMenu scales taken out -> 1)");
                 RedrawMovedNodes(a_key, a_ticket, moveNodes, "1 s after the first visit");  // 0.4.268
@@ -2482,6 +2507,7 @@ namespace RaceSwitch
             for (const auto& name : files) {
                 std::error_code ec;
                 std::filesystem::remove(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (name + ".jslot"), ec);
+                std::filesystem::remove(std::filesystem::path("Data/Textures/CharGen/Exported") / (name + ".dds"), ec);  // 0.5.97
             }
             if (!files.empty()) {
                 logger::info("RaceSwitch: menu closed - {} race / sex look file(s) deleted", files.size());

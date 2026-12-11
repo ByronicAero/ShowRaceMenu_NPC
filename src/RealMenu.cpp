@@ -13513,6 +13513,53 @@ namespace RealMenu
         return std::make_pair(it->second.race->GetFormID(), it->second.female);
     }
 
+    // 0.5.97 (user video 2026-12-11 10-00-27, Lazy Follower Ciel: Erin > Breton > Done, then back to Erin in the next session =
+    // Erin race defaults): a Lazy Follower on the race its preset was made for (<preset>.race.bak) and its record's sex gets
+    // its look from before this mod's first save over its preset (SRMNPC_<preset>.jslot.bak = what Reset Lazy Follower puts
+    // back; no backup = the preset was never saved over, it is the original). a_dds = its face colours backup (may not exist).
+    bool LfOriginalLook(RE::Actor* a_npc, nlohmann::ordered_json& a_out, std::filesystem::path& a_dds)
+    {
+        auto       base = a_npc && !a_npc->IsPlayerRef() ? a_npc->GetActorBase() : nullptr;
+        const auto preset = base ? LfField(a_npc, "Preset") : std::string();
+        if (preset.empty()) {
+            return false;
+        }
+        std::string key;
+        {
+            std::ifstream in(RaceBackup(preset));
+            std::getline(in, key);
+        }
+        key.erase(key.find_last_not_of(" \t\r\n") + 1);
+        auto race = key.empty() ? nullptr : FormOfKey<RE::TESRace>(key);
+        if (!race || a_npc->GetRace() != race) {
+            return false;
+        }
+        if (const auto own = OwnLookOf(base); own && own->female != base->IsFemale()) {
+            return false;  // not on its record's sex
+        }
+        auto jslot = SideFile(PresetJslot(preset), "bak");
+        auto dds = SideFile(PresetDds(preset), "bak");
+        std::error_code ec;
+        if (!std::filesystem::exists(jslot, ec)) {
+            jslot = PresetJslot(preset);  // never saved over by this mod: the preset itself
+            dds = PresetDds(preset);
+        }
+        try {
+            std::ifstream in(jslot);
+            auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
+            if (!root.is_object() || !root.contains("headParts")) {
+                return false;
+            }
+            a_out = std::move(root);
+            a_dds = dds;
+            logger::info("RealMenu: {} - back on its Lazy Followers race {}: its original look from {}", a_npc->GetDisplayFullName(),
+                race->GetFormEditorID(), PathText(jslot));
+            return true;
+        } catch (...) {
+            return false;
+        }
+    }
+
     bool OwnLookInto(RE::Actor* a_npc, nlohmann::ordered_json& a_root, std::optional<std::uint32_t>& a_hairRgb)
     {
         auto base = a_npc && !a_npc->IsPlayerRef() ? a_npc->GetActorBase() : nullptr;
