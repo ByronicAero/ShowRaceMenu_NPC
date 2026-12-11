@@ -11,6 +11,18 @@ namespace RealMenu
     // Main thread: redirect the menu to a_npc and open it (Game.ShowRaceMenu). Undone when the menu closes.
     void Open(RE::Actor* a_npc);
 
+    // 0.5.53 (user): the plugin name when a_npc's face uses head parts from a mod RaceMenu can't edit (fitted to each NPC:
+    // RedguarddiasporaRefinedSeries.esp, also used by Women of Skyrim Refined), else "". Open refuses those. Main thread.
+    std::string UnsupportedLook(RE::Actor* a_npc);
+    std::string UnsupportedLook(RE::TESNPC* a_base);  // 0.5.55: the same for an NPC record (Actors list rows)
+
+    // 0.5.73 (user 2026-12-11: "disable those actors for now"): an actor the game made while playing (base and reference
+    // FF..., a spawned dragon / leveled spawn) with no Lazy Followers preset - no look file can be kept for it, so RaceMenu is
+    // not opened on it (Open refuses, Open RaceMenu greyed out). The record form: a_ref = its reference (0 = none).
+    bool MadeWhilePlaying(RE::Actor* a_npc);
+    bool MadeWhilePlaying(RE::TESNPC* a_base, RE::FormID a_ref);
+    inline constexpr const char* kMadeWhilePlaying = "(made while playing)";  // Logging::Row::unsupported for those
+
     // 0.4.244 (user): a child actor (its race has the Child flag) - not listed, never opened in RaceMenu.
     bool IsChildActor(RE::Actor* a_actor);
 
@@ -54,6 +66,20 @@ namespace RealMenu
     // 0.4.214: in a session her list gets the race's default colours (her record's own tint layers left out); also
     // called on an NPC's first visit to a race + sex.
     void TintsToRaceDefaults(std::string_view a_why);
+    // 0.5.15, in an NPC session: her tint list built again from her RECORD colour layers (her plugin's - this mod never
+    // writes them), as at a session start on her own race. For a first visit back to her plugin race + sex. a_why: log text.
+    void TintsFromRecord(std::string_view a_why);
+
+    // 0.5.15 (user: back on its own race + sex = its default look, no Reset NPC): main thread. If a_npc (not the player,
+    // no Lazy Followers preset, a plugin look kept at data load) is on its plugin race + sex now, a_root (a first-visit
+    // look file, skee's jslot format) gets its plugin head parts, face sliders / presets, weight, hair colour and skin
+    // texture set; a_hairRgb = its plugin hair colour (none: no colour form). False = not its own race + sex / no look.
+    bool OwnLookInto(RE::Actor* a_npc, nlohmann::ordered_json& a_root, std::optional<std::uint32_t>& a_hairRgb);
+
+    // 0.5.70: main thread, right after the first-visit look loaded back on its plugin race + sex in a session: its plugin
+    // head parts the load dropped (skee drops extra-flagged parts the record lists itself - Nyr's hair line, scar) go back
+    // on, then its head is rebuilt. Returns how many went back.
+    int PutBackOwnParts(RE::Actor* a_npc);
 
     // 0.4.126 (RaceSwitch, player's own RaceMenu): for a_ms the player's slider reloads keep her tint list (a race +
     // sex's look was just put back; the menu's reload 0.5 s later reset it to race defaults). 0 = off. Any thread.
@@ -159,6 +185,19 @@ namespace RealMenu
     // one of a part that uses the same expression morphs, if that tri has the same vertex count. kDataLoaded.
     void FillMissingMorphs();
 
+    // 0.5.78 (user 2026-12-11: one start): plugins' BSA-only FaceGenMorphs morphs.ini files copied loose with our own BSA
+    // reader, before skee reads them at kDataLoaded. SKSEPluginLoad.
+    void CopyBsaMorphInis();
+
+    // 0.5.81: skee64 0.4.20's ReadMorphs hooked so RaceMenu also reads Meshes\ShowRaceMenuNPC\morphs.ini + expressions.ini. kPostLoad.
+    void InstallMorphListHook();
+
+    // 0.5.17 (user 2026-12-09, Chooey's Choice Eudora: face gone in RaceMenu / with overlays - its head part's mesh
+    // CCAssets\Head\FemaleHead.nif is not in the download; only its baked FaceGen head hid it): a head part whose mesh is
+    // not installed gets the mesh of an installed part of the same type whose morph files have the same vertex count
+    // (best: same file name + sex + extra flag; Chooey 3832 = High Poly Head). In memory only. kDataLoaded.
+    void FillMissingMeshes();
+
     void SetSessionHairColor(RE::Actor* a_actor, std::uint32_t a_rgb);
 
     // 0.4.265: main thread, NPC session - the session NPC back to NO hair colour form (her hair colour then comes from her
@@ -179,4 +218,19 @@ namespace RealMenu
     // 0.4.262, data loaded: older "<file>.srmnpc.<kind>" side files and "ShowRaceMenu_..." own looks in the preset folders
     // renamed to the SRMNPC_ format (SideFile names).
     void MigrateSideFiles();
+
+    // 0.5.39 (user): Freeze NPC Toggle hotkey - holds a_npc on its spot (RaceMenu's hold) until pressed again on it.
+    // Main thread. True = frozen now.
+    bool ToggleFreeze(RE::Actor* a_npc);
+
+    // 0.5.39 (user): Outfit Toggle hotkey while RaceMenu is open - its actor's worn playable armor off / back on.
+    // Main thread. True = off now.
+    bool ToggleOutfit();
+
+    // 0.5.45 (user): Helmet Toggle hotkey while RaceMenu is open - its actor's worn head-slot pieces (helmet, hood, circlet)
+    // off / back on. Main thread. True = off now.
+    bool ToggleHelmet();
+
+    // 0.5.39: what Outfit Toggle took off goes back on (RaceMenu closing). Main thread.
+    void RestoreOutfit(std::string_view a_why);
 }

@@ -34,3 +34,38 @@
 
 namespace logger = SKSE::log;
 using namespace std::literals;
+
+// 0.5.80 (user report 2026-12-11: Russian setup, 0.5.10 crashed at start in RealMenu::MigrateSideFiles - std::system_error 1113
+// 'No mapping for the Unicode character exists in the target multi-byte code page'): path::string() throws when a file name
+// (NPC names in preset files) has a character the ANSI code page can't hold. Same text as .string() when that works (CP_ACP);
+// otherwise the code page's nearest / default character - never throws. Use it instead of .string() on every path.
+inline std::string PathText(const std::filesystem::path& a_path)
+{
+    const auto& w = a_path.native();
+    if (w.empty()) {
+        return {};
+    }
+    const int   len = static_cast<int>(w.size());
+    const int   n = SKSE::WinAPI::WideCharToMultiByte(0, 0, w.data(), len, nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<std::size_t>(n > 0 ? n : 0), '\0');
+    if (n <= 0 || SKSE::WinAPI::WideCharToMultiByte(0, 0, w.data(), len, out.data(), n, nullptr, nullptr) != n) {
+        const auto u8 = a_path.u8string();  // not expected - UTF-8 then
+        return std::string(u8.begin(), u8.end());
+    }
+    return out;
+}
+
+// 0.5.83 (review 2026-12-11: one exception in a startup step ended the game - the 0.5.10 code page crash): runs one step of
+// plugin load / an SKSE message; a C++ exception is logged as an error (also on the Logging page's Plugin status) and the
+// next step still runs. A crash that is not a C++ exception (bad memory read) is not caught here.
+template <class F>
+void SafeStep(const char* a_name, F&& a_step) noexcept
+{
+    try {
+        a_step();
+    } catch (const std::exception& e) {
+        logger::error("Step '{}' failed - {} (the other steps still ran)", a_name, e.what());
+    } catch (...) {
+        logger::error("Step '{}' failed - unknown error (the other steps still ran)", a_name);
+    }
+}

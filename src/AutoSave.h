@@ -13,6 +13,10 @@ namespace AutoSave
     // Main thread, RealMenu::End: an NPC session closed. a_edited = Done after an edit (Leave / no edit = no save).
     void SessionClosed(const std::string& a_who, bool a_edited);
 
+    // Any thread (0.5.11, user: Uninstall Mod then a save): one normal game save once the game is free (the menu closed;
+    // 10 min at most). Kept as yours (not one of this mod's last 3, never deleted); a notification + Logging is told.
+    void SaveForUninstall();
+
     // kSaveGame: a_name = the save's file name - the one this mod asked for is remembered (and its 4th-oldest deleted).
     void OnGameSaved(const std::string& a_name);
 }

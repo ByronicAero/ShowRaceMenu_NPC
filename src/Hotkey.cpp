@@ -49,9 +49,12 @@ namespace Hotkey
             { Key::kOpenInventory, "openInventory", "Open Inventory" },  // 0.4.279
             { Key::kEquipKey, "equipKey", "Equip / Unequip Key" },        // 0.5.7
             { Key::kStopQueue, "stopRaceMenuQueue", "Stop RaceMenu Queue" },  // 0.5.8
+            { Key::kFreeze, "freezeNpc", "Freeze NPC Toggle" },            // 0.5.39
+            { Key::kOutfit, "raceMenuOutfit", "RaceMenu Outfit Toggle" },     // 0.5.39
+            { Key::kHelmet, "raceMenuHelmet", "RaceMenu Helmet Toggle" },     // 0.5.45 (0.5.55 renamed, user)
         };
 
-        std::array<std::atomic<std::uint64_t>, 13> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 16> g_keys{};  // vk | mods << 32, per Key
         std::array<std::atomic<bool>, 6>          g_options{ true, true, true, true, true, false };  // 0.4.180: per Option (0.5.40: Auto Save off)
         constexpr const char*                     kOptionIds[6] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // 0.4.227: + 3rd
             "fullInventoryPlayer", "fullInventoryNpc", "autoSave" };  // 0.4.279; 0.5.40 (0.5.8's key)
@@ -223,6 +226,39 @@ namespace Hotkey
             return nullptr;
         }
 
+        // 0.5.39 (user: walking NPCs are hard to aim at): the NPC under the crosshair, else the nearest living NPC in front of
+        // you (within 6 m, inside a 60 degree cone). Main thread; null = none.
+        RE::Actor* FreezeNpc()
+        {
+            if (auto actor = Edit::CrosshairActor(); actor && !actor->IsPlayerRef()) {
+                return actor;
+            }
+            auto player = RE::PlayerCharacter::GetSingleton();
+            auto lists = RE::ProcessLists::GetSingleton();
+            if (!player || !lists) {
+                return nullptr;
+            }
+            const auto  from = player->GetPosition();
+            const float heading = player->GetAngleZ();
+            const float fx = std::sin(heading), fy = std::cos(heading);
+            RE::Actor*  best = nullptr;
+            float       bestDist = 6.0f * 70.0f;  // ~6 m in game units
+            for (auto& handle : lists->highActorHandles) {
+                auto actor = handle.get();
+                if (!actor || actor->IsDead() || actor->IsDisabled() || !actor->Is3DLoaded()) {
+                    continue;
+                }
+                const auto  to = actor->GetPosition() - from;
+                const float dist = std::sqrt(to.x * to.x + to.y * to.y);
+                if (dist < 1.0f || dist >= bestDist || (to.x * fx + to.y * fy) / dist < 0.866f) {
+                    continue;
+                }
+                best = actor.get();
+                bestDist = dist;
+            }
+            return best;
+        }
+
         // Main thread: the hotkey's action.
         void Run(Key a_key)
         {
@@ -255,6 +291,17 @@ namespace Hotkey
             case Key::kOpenWindow:  // 0.4.217: in Poll (it also closes the window)
             case Key::kEquipKey:    // 0.5.7: read by Inventory.cpp while clicking
             case Key::kStopQueue:   // 0.5.8: in Poll (also while RaceMenu is open)
+            case Key::kOutfit:      // 0.5.39: in Poll (RaceMenu open only)
+            case Key::kHelmet:      // 0.5.45: in Poll (RaceMenu open only)
+                break;
+            case Key::kFreeze:  // 0.5.39
+                if (auto npc = FreezeNpc()) {
+                    const bool frozen = RealMenu::ToggleFreeze(npc);
+                    RE::DebugNotification(std::format("ShowRaceMenu NPC: {} {}", npc->GetDisplayFullName(), frozen ? "frozen" : "unfrozen").c_str());
+                } else {
+                    logger::info("Hotkey: Freeze NPC Toggle - no NPC under the crosshair or in front");
+                    RE::DebugNotification("ShowRaceMenu NPC: no NPC to freeze in front of you");
+                }
                 break;
             case Key::kOpenInventory:  // 0.4.279: the NPC under the crosshair (Poll closes an inventory it opened)
                 if (auto npc = HotkeyNpc()) {
@@ -360,6 +407,18 @@ namespace Hotkey
                         logger::info("Hotkey: RaceMenu Redo");
                         SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Redo(); });
                     }
+                    // 0.5.39 (user): Outfit Toggle - RaceMenu open only (yours or on an NPC), not over the console
+                    if (std::ranges::find(fired, Key::kOutfit) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
+                        !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+                        logger::info("Hotkey: RaceMenu Outfit Toggle");
+                        RealMenu::ToggleOutfit();
+                    }
+                    // 0.5.45 (user): Helmet Toggle - RaceMenu open only, not over the console
+                    if (std::ranges::find(fired, Key::kHelmet) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
+                        !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+                        logger::info("Hotkey: RaceMenu Helmet Toggle");
+                        RealMenu::ToggleHelmet();
+                    }
                     // 0.4.217: Open Window closes our window any time, opens it only when hotkeys may fire
                     // 0.5.7 (user video 2026-12-06 03-22-55: 'can't open the hotkey window while in RaceMenu'): it opens in
                     // RaceMenu too (the game is paused there, so Allowed() is false) - not over the console / a blocking window
@@ -413,9 +472,9 @@ namespace Hotkey
             }
         }).detach();
         logger::info("Hotkey: Equip / Unequip Key: {}", Name(Get(Key::kEquipKey)));  // 0.5.7
-        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
+        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
-            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), GetOption(Option::kConfirmPresets) ? "on" : "off",
+            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
             GetOption(Option::kConfirmSculpt) ? "on" : "off", GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 

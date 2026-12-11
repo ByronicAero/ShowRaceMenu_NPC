@@ -50,6 +50,7 @@ namespace Teleport
 
         std::mutex                                 g_homeLock;
         std::unordered_map<RE::FormID, RE::FormID> g_homes;  // 0.4.214: actor ref -> marker where she stood before Teleport to Me
+        std::set<RE::FormID>                       g_placed;  // 0.5.41: actors PlaceAtPlayer made this game run (main thread)
 
         // A Papyrus call that needs no answer.
         void NoAnswer(const Papyrus::Variable&) {}
@@ -303,6 +304,25 @@ namespace Teleport
         void SendBackOne(RE::Actor* a_actor)
         {
             const RE::FormID markerId = HomeOf(a_actor->GetFormID());
+            // 0.5.41 (user video 2026-12-10 05-40-42: Bagrak sent back, then next to you again): an actor made while playing
+            // (FF... reference) has no editor location - the move went nowhere. One this plugin placed (its record had no
+            // actor) is taken out of the game again; any other one stays where it is (another mod's actor).
+            if (!markerId && (a_actor->GetFormID() >> 24) == 0xFF) {
+                if (g_placed.erase(a_actor->GetFormID()) > 0) {
+                    const auto name = Name(a_actor);
+                    auto       chain = Papyrus::Chain::Make();
+                    chain->Then([a_actor](Papyrus::Done d) { return Papyrus::CallMethod(a_actor, "ObjectReference", "Disable", d, false); });
+                    chain->Then([a_actor](Papyrus::Done d) { return Papyrus::CallMethod(a_actor, "ObjectReference", "Delete", d); });
+                    chain->Run();
+                    logger::info("Teleport: Send Back - {}: placed by Teleport to Me (its record had no actor) - taken out of the game again", name);
+                    RE::DebugNotification(std::format("ShowRaceMenu NPC: {} removed (it had no place in the game)", name).c_str());
+                    Logging::RescanSoon(2000);
+                } else {
+                    logger::info("Teleport: Send Back - {}: made while playing, no place of its own and no spot kept - left where it is", Name(a_actor));
+                    RE::DebugNotification(std::format("ShowRaceMenu NPC: {} has no place to go back to", Name(a_actor)).c_str());
+                }
+                return;
+            }
             auto             marker = markerId ? RE::TESForm::LookupByID<RE::TESObjectREFR>(markerId) : nullptr;
             const bool       blink = !a_actor->IsDisabled() && a_actor->Is3DLoaded();
             auto             worn = blink ? WornIds(a_actor) : std::vector<RE::FormID>{};
@@ -416,6 +436,29 @@ namespace Teleport
             });
             chain->Run();
         }
+    }
+
+    void PlaceAtPlayer(std::vector<RE::FormID> a_bases)
+    {
+        if (a_bases.empty()) {
+            return;
+        }
+        SKSE::GetTaskInterface()->AddTask([a_bases]() {
+            auto player = RE::PlayerCharacter::GetSingleton();
+            if (!player) {
+                return;
+            }
+            for (const auto id : a_bases) {
+                auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
+                auto placed = npc ? player->PlaceObjectAtMe(npc, false) : RE::NiPointer<RE::TESObjectREFR>();
+                if (placed) {
+                    g_placed.insert(placed->GetFormID());  // 0.5.41: Send Back takes it out again
+                }
+                logger::info("Teleport: {} [{:08X}] had no actor in the game - {}", npc && npc->GetFullName() ? npc->GetFullName() : "?", id,
+                    placed ? std::format("a new one placed next to you ({:08X})", placed->GetFormID()) : std::string("could not be placed"));
+            }
+            Logging::RescanSoon(2000);
+        });
     }
 
     void ToPlayer(std::vector<RE::FormID> a_refs)

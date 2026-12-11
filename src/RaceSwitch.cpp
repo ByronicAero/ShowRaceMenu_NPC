@@ -17,8 +17,8 @@
 // 0.4.126: after a look is put back, the menu's slider reload (0.5 s later) keeps the player's tints (RealMenu
 // GuardPlayerReloads) - it reset them to race defaults (UBE return: makeup and skin colour gone).
 // 0.4.130 (user 2026-11-19: keep looks after Done, in the save): on close each race + sex look of the session (not the
-// one the actor has now) is kept in memory and in the SKSE co-save (KeepSessionLooks, OnGameSave / OnGameLoad); a later
-// change to that race + sex in any menu session loads it like one saved in the same session.
+// one the actor has now) is kept in memory and in the SKSE co-save; a later change to that race + sex in any menu
+// session loads it like one saved in the same session. (Removed 0.5.14 - see below.)
 // 0.4.131: kept looks as compact JSON, compressed in the co-save (record v2); Reset NPC / Reset Lazy Follower drop
 // the actor's kept looks (ForgetActor).
 // 0.4.132: a return keeps the saved look's own Mu Skeleton Editor keys (only the ones MuSE re-added replace theirs;
@@ -48,9 +48,19 @@
 // 0.4.232: on an NPC's race / sex change her paints (skee node overrides + overlay shapes) are taken off before the
 // new race's look loads (ClearPaintsForSwitch) - each race keeps its own paints.
 
+// 0.5.11: DeleteLeftoverFiles - SRMNPC_Switch_ / SRMNPC_Undo_ .jslot left by a game closed with RaceMenu open.
+// 0.5.14 (user 2026-12-09: other race / sex looks = the user's own RaceMenu presets): race / sex looks are kept only
+// while the menu is open again - no longer kept after the menu closes, none written to the co-save (0.4.130-0.4.135
+// undone). An older save's 'RSLK' records are read only for their actor + race (KeptRacesOf, old-save race rescue)
+// and are gone from the next save.
+// 0.5.15 (user 2026-12-09): a first visit of an NPC to its plugin race + sex (no Lazy Followers preset) loads its plugin
+// look (RealMenu::OwnLookInto: head parts, face, weight, hair colour, skin texture; record colours) instead of the race's
+// defaults - going back to its own race + sex in a later session needs no Reset NPC.
+
 #include "RaceSwitch.h"
 
 #include "Addr.h"
+#include "HairPos.h"
 #include "Hotkey.h"
 
 #include "Papyrus.h"
@@ -340,15 +350,9 @@ namespace RaceSwitch
         using Positions = std::map<std::string, RE::NiPoint3>;  // 0.4.135: CME node name -> drawn local position
         std::map<Key, Positions> g_positions;                    // per saved race + sex, read with its look
 
-        // 0.4.130: a race + sex look kept after the menu closed (user: in the save) - its look file's text + its scales
-        // (+ 0.4.135 its CME node positions).
-        struct Kept
-        {
-            std::string look;
-            Scales      scales;
-            Positions   positions;
-        };
-        std::map<Key, Kept> g_kept;  // under g_lock; written into / read from the SKSE co-save
+        // 0.5.14: actor ref -> races it had a kept look of in an older save (0.4.130-0.5.13 'RSLK' records; only for
+        // RealMenu's old-save race rescue). Never written. Under g_lock.
+        std::set<std::pair<RE::FormID, RE::FormID>> g_oldKeptRaces;
 
         // 0.4.166 (user: no way to undo a wrong preset inside the menu): per race + sex, her look when this NPC session
         // opened on it / first got to it ("_Start" files) - the "Reset race look" hotkey loads it back. Under g_lock.
@@ -1741,12 +1745,14 @@ namespace RaceSwitch
             const auto            path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (name + ".jslot");
             std::set<std::string> scaleNodes;  // 0.4.122: nodes whose RaceMenu scale is taken out
             std::set<std::string> moveNodes;   // 0.4.268: nodes whose RaceMenu position / rotation is taken out
+            bool                         ownLook = false;  // 0.5.15: back on its plugin race + sex - its plugin look
+            std::optional<std::uint32_t> ownHair;
             try {
                 std::ifstream in(path);
                 auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
                 in.close();
                 if (!root.is_object()) {
-                    logger::warn("RaceSwitch: {} not readable - {} not cleaned", path.string(), KeyText(a_key));
+                    logger::warn("RaceSwitch: {} not readable - {} not cleaned", PathText(path), KeyText(a_key));
                     return;
                 }
                 root["headParts"] = nlohmann::ordered_json::array();     // race defaults
@@ -1776,13 +1782,16 @@ namespace RaceSwitch
                         }
                     }
                 }
+                // 0.5.15 (user: no Reset NPC needed after going back): an NPC back on its plugin race + sex gets its plugin
+                // head parts / face / weight / hair colour / skin texture instead of the race's defaults
+                ownLook = RealMenu::OwnLookInto(actor.get(), root, ownHair);
                 const auto transforms = root.contains("transforms") ? DropKeys(root["transforms"], "name", RaceMenuTransformKey, &scaleNodes, &moveNodes) : 0;
                 const auto body = root.contains("bodyMorphs") ? DropKeys(root["bodyMorphs"], "key", BodyShapeMorphKey) : 0;
                 std::ofstream out(path, std::ios::trunc);
                 out << root.dump(3);
                 out.close();
-                logger::info("RaceSwitch: {} first visit - old look taken out ({} RaceMenu transform keys, {} body shape morphs)",
-                    KeyText(a_key), transforms, body);
+                logger::info("RaceSwitch: {} first visit - old look taken out ({} RaceMenu transform keys, {} body shape morphs){}",
+                    KeyText(a_key), transforms, body, ownLook ? " - its own plugin look instead of the race's defaults" : "");
             } catch (const std::exception& e) {
                 logger::warn("RaceSwitch: {} not cleaned - {}", KeyText(a_key), e.what());
                 return;
@@ -1790,9 +1799,16 @@ namespace RaceSwitch
             // 0.4.190: the player's colours / makeup too (the clean file has no tints).
             // 0.4.214 (user video 2026-11-27 19-43-50): the NPC too - the list built at the change carried her record's
             // colours (Imperial cheeks / lips on the Dark Elf); now the race's defaults, like the player.
-            RealMenu::TintsToRaceDefaults("first visit");
+            if (ownLook) {
+                RealMenu::TintsFromRecord("first visit back on its plugin race + sex");  // 0.5.15: its plugin colours
+            } else {
+                RealMenu::TintsToRaceDefaults("first visit");
+            }
             if (!LoadThroughMenu(name)) {
                 return;
+            }
+            if (ownLook) {
+                RealMenu::PutBackOwnParts(actor.get());  // 0.5.70: parts skee's load dropped (Nyr's hair line, scar)
             }
             TraceTints("right after the first visit's clean load");
             TraceTintsLater("1.5 s after the first visit's clean load", 1500);
@@ -1805,10 +1821,14 @@ namespace RaceSwitch
                 want.emplace(node, 1.0f);
             }
             PendScales(a_key, want, {});  // 0.4.198
-            InOneSecond([a_key, a_ticket, want = std::move(want), moveNodes = std::move(moveNodes), hair = g_hairBefore]() {
+            // 0.5.15: its plugin hair colour on its own race + sex (none kept: the colour from before the change, as before)
+            auto hair = ownLook && ownHair ? std::optional<HairLook>(HairLook{ false, *ownHair }) : g_hairBefore;
+            InOneSecond([a_key, a_ticket, want = std::move(want), moveNodes = std::move(moveNodes), hair, ownLook]() {
                 ApplyScales(a_key, a_ticket, want, {}, "1 s after the first visit (RaceMenu scales taken out -> 1)");
                 RedrawMovedNodes(a_key, a_ticket, moveNodes, "1 s after the first visit");  // 0.4.268
-                HairBackIfCurrent(a_key, a_ticket, hair, "first visit keeps the hair colour from before the change");  // 0.4.264
+                HairBackIfCurrent(a_key, a_ticket, hair,
+                    ownLook ? "first visit back on its plugin race + sex: its plugin hair colour" :
+                              "first visit keeps the hair colour from before the change");  // 0.4.264
                 ApplyTngIfCurrent(a_key, a_ticket, TngLook{}, "first visit: TNG's defaults");  // 0.4.202
                 LogOddScales(a_key, a_ticket, "1 s after the first visit");
                 LogFaceParts(Target().get(), std::format("{} 1 s after the first visit", KeyText(a_key)));  // 0.4.177
@@ -2265,33 +2285,14 @@ namespace RaceSwitch
             RealMenu::TintsFollowRace(a_what);
             int  ticket = 0;
             bool known = false;
-            bool fromSave = false;
             {
                 std::lock_guard lock(g_lock);
-                known = g_saved.contains(*now);
-                if (auto it = g_kept.find(*now); !known && it != g_kept.end()) {
-                    // 0.4.130: a look kept from an earlier menu session (in the save) - written out as this session's file
-                    const auto      name = FileName(*now);
-                    std::ofstream   out(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (name + ".jslot"),
-                          std::ios::binary | std::ios::trunc);
-                    out << it->second.look;
-                    if (out) {
-                        g_saved.insert(*now);
-                        g_files.insert(name);
-                        g_scales[*now] = it->second.scales;
-                        g_positions[*now] = it->second.positions;
-                        known = fromSave = true;
-                    } else {
-                        logger::warn("RaceSwitch: {} - kept look could not be written out, first visit instead", KeyText(*now));
-                    }
-                }
+                known = g_saved.contains(*now);  // 0.5.14: this menu session only (no looks from earlier sessions)
                 g_pending = *now;
                 ticket = ++g_ticket;
             }
             logger::info("RaceSwitch: {} -> {} ({}): {} in 0.3 s", KeyText(a_before), KeyText(*now), a_what,
-                fromSave ? "its look kept from an earlier menu session (in the save) goes back on" :
-                known    ? "its saved look goes back on" :
-                           "first visit - the old look is taken out");
+                known ? "its saved look (this menu session) goes back on" : "first visit - the old look is taken out");
             // 0.4.241 (user: light brows on a UBE race only after an Erin visit in the same session, video 18-55-33):
             // ErinRace keeps its 'is Erin' answer per actor and puts Erin colours on her head parts at every rebuild -
             // after leaving Erin it is asked again, once her look (and the race overlay clear) is on (as Reset, 0.4.188)
@@ -2367,6 +2368,9 @@ namespace RaceSwitch
                 TngPreCover(actor.get());  // 0.5.43: the new body is built with TNG's cover on
             }
             a_original(a_args);
+            if (actor) {
+                FitSkinToRace(actor.get(), a_what);  // 0.5.31: before the 0.3 s step's look load rebuilds its body
+            }
             Probe::HeapCheck("after the game's race / sex change");
             TraceTints(std::format("right after the {} (game handler done)", a_what));
             if (actor && before) {
@@ -2410,84 +2414,6 @@ namespace RaceSwitch
             static inline void (*Original)(void*) = nullptr;
         };
 
-        // 0.4.133: a look kept past this game run gets no Erin runtime head part copies (ErinRace.esm|BFFxxx, new IDs
-        // every run - Ciel's face was wrong after a load): each becomes the part it was made from (RealMenu::ErinRealPartOf);
-        // one that can't be traced back is left out (skee's load then keeps the race's part for that slot).
-        void RealPartsOnly(nlohmann::ordered_json& a_look, const Key& a_key)
-        {
-            auto handler = RE::TESDataHandler::GetSingleton();
-            if (!handler || !a_look.contains("headParts") || !a_look["headParts"].is_array()) {
-                return;
-            }
-            auto out = nlohmann::ordered_json::array();
-            int  changed = 0, dropped = 0;
-            for (auto entry : a_look["headParts"]) {
-                if (!entry.is_object() || !entry.contains("formIdentifier") || !entry["formIdentifier"].is_string()) {
-                    out.push_back(entry);
-                    continue;
-                }
-                const auto ident = entry["formIdentifier"].get<std::string>();
-                const auto bar = ident.rfind('|');
-                auto       part = bar == std::string::npos ? nullptr :
-                                                             handler->LookupForm<RE::BGSHeadPart>(
-                                                                 static_cast<RE::FormID>(std::strtoul(ident.c_str() + bar + 1, nullptr, 16)), ident.substr(0, bar));
-                auto       real = part ? RealMenu::ErinRealPartOf(part) : part;
-                if (part && !real) {
-                    ++dropped;
-                    continue;
-                }
-                if (part && real != part) {
-                    auto file = real->GetFile(0);
-                    entry["formId"] = real->GetFormID();
-                    entry["formIdentifier"] = std::format("{}|{:06X}", file ? file->GetFilename() : std::string_view(), real->GetLocalFormID());
-                    ++changed;
-                }
-                out.push_back(entry);
-            }
-            a_look["headParts"] = out;
-            if (changed || dropped) {
-                logger::info("RaceSwitch: {} kept look - {} Erin runtime head part(s) saved as their original, {} left out", KeyText(a_key), changed,
-                    dropped);
-            }
-        }
-
-        // 0.4.130 (user: keep looks after Done, in the save): on close each race + sex look of this session is kept
-        // (g_kept, the co-save) - except the race + sex the actor has now (that is her real look; a later change saves it
-        // anew). Under g_lock.
-        void KeepSessionLooks()
-        {
-            int kept = 0;
-            for (const auto& key : g_saved) {
-                auto actor = RE::TESForm::LookupByID<RE::Actor>(key.ref);
-                if (const auto now = KeyOf(actor); now && *now == key) {
-                    g_kept.erase(key);
-                    continue;
-                }
-                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (FileName(key) + ".jslot"), std::ios::binary);
-                if (!in) {
-                    continue;
-                }
-                Kept k{ std::string(std::istreambuf_iterator<char>(in), {}), {}, {} };
-                // 0.4.131: kept as compact JSON (skee writes it indented: ~3x bigger)
-                if (auto json = nlohmann::ordered_json::parse(k.look, nullptr, false); !json.is_discarded()) {
-                    RealPartsOnly(json, key);  // 0.4.133
-                    k.look = json.dump();
-                }
-                if (auto it = g_scales.find(key); it != g_scales.end()) {
-                    k.scales = it->second;
-                }
-                if (auto it = g_positions.find(key); it != g_positions.end()) {
-                    k.positions = it->second;  // 0.4.135
-                }
-                g_kept[key] = std::move(k);
-                ++kept;
-            }
-            if (kept) {
-                logger::info("RaceSwitch: menu closed - {} race / sex look(s) kept (in the save from the next save on; {} kept in all)", kept,
-                    g_kept.size());
-            }
-        }
-
         // 0.4.134 (Ciel huge chest after a load, 2026-11-19): her NPC record's race + sex marked as changed, so the save
         // stores what she has now. A switch to her plugin's own race (Ciel: Nord) dropped the record's race change flag
         // and the switch back did not set it again: the save kept no race, every load built her 3D as Nord (Mu Skeleton
@@ -2506,7 +2432,7 @@ namespace RaceSwitch
             }
         }
 
-        // Forgets the menu session; on close its looks are kept (0.4.130) and its files deleted.
+        // Forgets the menu session; on close its files are deleted (0.5.14: its race / sex looks are not kept).
         void ResetSession(bool a_deleteFiles)
         {
             std::set<std::string> files;
@@ -2520,12 +2446,11 @@ namespace RaceSwitch
                     g_leftByUndo = false;
                 }
                 if (a_deleteFiles && g_undoing.exchange(false)) {
-                    // 0.4.167 Leave and undo: the session's race / sex looks are not kept (the kept ones from before stay)
-                    logger::info("RaceSwitch: menu closed by Leave and undo - this session's race / sex looks not kept");
+                    // 0.4.167 Leave and undo
+                    logger::info("RaceSwitch: menu closed by Leave and undo");
                     g_leftByUndo = true;  // 0.4.174: RealMenu's End saves nothing either
                 } else if (a_deleteFiles) {
                     g_leftByUndo = false;
-                    KeepSessionLooks();
                     for (const auto& key : g_saved) {
                         touched.insert(key.ref);
                     }
@@ -2580,11 +2505,11 @@ namespace RaceSwitch
             }
         };
 
-        // 0.4.130 co-save: one record per kept race + sex look.
+        // 0.4.130 co-save: one record per kept race + sex look (0.5.14: no longer written; older saves' records are
+        // read for their actor + race only).
         constexpr std::uint32_t kSaveId = 'SRMN';
         constexpr std::uint32_t kLookRecord = 'RSLK';
-        constexpr std::uint32_t kLookVersion = 3;  // 0.4.135: + CME node positions (2 = 0.4.131 look text compressed,
-                                                   // 1 = plain text; both still read)
+        constexpr std::uint32_t kLookVersion = 3;  // newest version written (0.4.135); 1-3 are read
 
         // 0.4.131: Windows' own compression (Cabinet.dll, Windows 8+; CommonLib builds for Windows 7 headers, so the
         // calls are looked up at run time). Null entries: not available - looks are written plain.
@@ -2706,7 +2631,7 @@ namespace RaceSwitch
             for (const auto folder : kPresetFolders) {
                 std::error_code ec;
                 for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-                    const auto name = entry.path().filename().string();
+                    const auto name = PathText(entry.path().filename());
                     if (!entry.is_regular_file(ec) || !name.starts_with("SRMNPC_") || !name.ends_with(".bak") || name.ends_with(".race.bak")) {
                         continue;
                     }
@@ -2758,7 +2683,7 @@ namespace RaceSwitch
                      std::pair<const char*, const char*>{ "Data/Textures/CharGen/Exported", ".dds" } }) {
                 std::error_code ec;
                 for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-                    const auto name = entry.path().filename().string();
+                    const auto name = PathText(entry.path().filename());
                     if (entry.is_regular_file(ec) && RealMenu::IsOwnLookFile(name) && name.ends_with(ext)) {  // 0.4.261
                         out.push_back(std::string(folder) + "/" + name);
                     }
@@ -2777,7 +2702,7 @@ namespace RaceSwitch
                 std::error_code                    ec;
                 std::vector<std::filesystem::path> later;
                 for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-                    const auto name = entry.path().filename().string();
+                    const auto name = PathText(entry.path().filename());
                     if (entry.is_regular_file(ec) && name.ends_with(".later") && RealMenu::IsOwnLookFile(name.substr(0, name.size() - 6))) {
                         later.push_back(entry.path());
                     }
@@ -2786,7 +2711,7 @@ namespace RaceSwitch
                     if (std::filesystem::remove(path, ec)) {
                         ++gone;
                     } else if (ec) {
-                        logger::warn("RaceSwitch: {} not deleted ({})", path.string(), ec.message());
+                        logger::warn("RaceSwitch: {} not deleted ({})", PathText(path), ec.message());
                     }
                 }
             }
@@ -2845,7 +2770,7 @@ namespace RaceSwitch
                 const auto      backup = RealMenu::SideFile(path, "bak");
                 // 0.4.281: no backup of our own files (own looks, SRMNPC_*): they are no original, and their backup name
                 // was read back without the prefix ("Sven_..." files)
-                const bool ours = std::filesystem::path(path).filename().string().starts_with("SRMNPC_");
+                const bool ours = PathText(std::filesystem::path(path).filename()).starts_with("SRMNPC_");
                 if (have && !ours && !std::filesystem::exists(backup, ec)) {
                     std::filesystem::copy_file(path, backup, ec);  // reset since that save: what is there now is the original
                 }
@@ -2877,10 +2802,10 @@ namespace RaceSwitch
             // a set-aside .dds of the same look is taken back (else the look is never put on)
             for (const auto& [path, data] : a_files) {
                 const std::filesystem::path jslot(path);
-                if (jslot.extension() != ".jslot" || !jslot.filename().string().starts_with("SRMNPC_")) {
+                if (jslot.extension() != ".jslot" || !PathText(jslot.filename()).starts_with("SRMNPC_")) {
                     continue;
                 }
-                const auto dds = "Data/Textures/CharGen/Exported/" + jslot.stem().string() + ".dds";
+                const auto dds = "Data/Textures/CharGen/Exported/" + PathText(jslot.stem()) + ".dds";
                 std::error_code ec;
                 if (a_files.contains(dds) || std::filesystem::exists(dds, ec)) {
                     continue;
@@ -2900,7 +2825,7 @@ namespace RaceSwitch
                         continue;
                     }
                     if (path.ends_with(".dds") && a_files.contains("Data/SKSE/Plugins/CharGen/Exported/" +
-                                                                    std::filesystem::path(path).stem().string() + ".jslot")) {
+                                                                    PathText(std::filesystem::path(path).stem()) + ".jslot")) {
                         continue;  // 0.5.12: its .jslot is in this save (the .dds was missing from it) - kept
                     }
                     std::error_code ec;
@@ -2924,54 +2849,28 @@ namespace RaceSwitch
             RealMenu::RescanOwnLooks(std::format("game load: {} own look file(s) from the save, {} set aside", put, later));
         }
 
-        // Game save: every kept look -> ref, race, sex, look file text, scales.
+        // Game save: the preset files only (0.5.14: race / sex looks are no longer kept in the save).
         void OnGameSave(SKSE::SerializationInterface* a_intfc)
         {
             SavePresetFiles(a_intfc);  // 0.4.171
-            std::lock_guard lock(g_lock);
-            std::size_t     written = 0;
-            for (const auto& [key, kept] : g_kept) {
-                if (!a_intfc->OpenRecord(kLookRecord, kLookVersion)) {
-                    logger::warn("RaceSwitch: co-save record not opened - kept looks not saved");
-                    return;
-                }
-                const std::uint8_t female = key.female ? 1 : 0;
-                const auto         count = static_cast<std::uint32_t>(kept.scales.size());
-                const auto         packed = Pack(kept.look);  // 0.4.131: v2 = packed flag + original length + text
-                const std::uint8_t isPacked = packed.empty() ? 0 : 1;
-                const auto         size = static_cast<std::uint32_t>(kept.look.size());
-                written += packed.empty() ? kept.look.size() : packed.size();
-                bool ok = WriteValue(a_intfc, key.ref) && WriteValue(a_intfc, key.race) && WriteValue(a_intfc, female) &&
-                          WriteValue(a_intfc, isPacked) && WriteValue(a_intfc, size) && WriteText(a_intfc, isPacked ? packed : kept.look) &&
-                          WriteValue(a_intfc, count);
-                for (auto it = kept.scales.begin(); ok && it != kept.scales.end(); ++it) {
-                    ok = WriteText(a_intfc, it->first) && WriteValue(a_intfc, it->second);
-                }
-                ok = ok && WriteValue(a_intfc, static_cast<std::uint32_t>(kept.positions.size()));  // v3
-                for (auto it = kept.positions.begin(); ok && it != kept.positions.end(); ++it) {
-                    ok = WriteText(a_intfc, it->first) && WriteValue(a_intfc, it->second.x) && WriteValue(a_intfc, it->second.y) &&
-                         WriteValue(a_intfc, it->second.z);
-                }
-                if (!ok) {
-                    logger::warn("RaceSwitch: {} - kept look not fully written to the co-save", KeyText(key));
-                }
-            }
-            if (!g_kept.empty()) {
-                logger::info("RaceSwitch: {} kept race / sex look(s) written to the save ({} KB)", g_kept.size(), (written + 1023) / 1024);
-            }
+            HairPos::OnSave(a_intfc);  // 0.5.59: the player's real Hair Positioner values if saved inside a swap
         }
 
-        // Game load: the save's kept looks (form IDs resolved for the load order now; a missing actor / race skipped).
+        // Game load: the save's preset files (+ 0.5.14 an older save's kept looks: their actor + race only).
         void OnGameLoad(SKSE::SerializationInterface* a_intfc)
         {
             std::lock_guard lock(g_lock);
-            g_kept.clear();
+            g_oldKeptRaces.clear();
             std::uint32_t type = 0, version = 0, length = 0;
-            int           skipped = 0;
+            int           oldLooks = 0;
             bool                               hasFileList = false;  // 0.4.171
             bool                               hasOwnList = false;   // 0.4.201
             std::map<std::string, std::string> files;
             while (a_intfc->GetNextRecordInfo(type, version, length)) {
+                if (type == HairPos::kRepairRecord) {  // 0.5.59
+                    HairPos::OnLoadRecord(a_intfc, version);
+                    continue;
+                }
                 if (type == kFileListRecord && version == kFileVersion) {
                     hasFileList = true;
                     continue;
@@ -2984,81 +2883,61 @@ namespace RaceSwitch
                     std::string   path, data;
                     std::uint8_t  isPacked = 0;
                     std::uint32_t size = 0;
-                    bool ok = ReadText(a_intfc, path, length) && a_intfc->ReadRecordData(&isPacked, sizeof(isPacked)) == sizeof(isPacked) &&
-                              a_intfc->ReadRecordData(&size, sizeof(size)) == sizeof(size) && size <= kMaxLookText && ReadText(a_intfc, data, length);
-                    if (ok && isPacked) {
+                    // 0.5.84 (user 2026-12-11: 'a preset file record of this save is broken' with no cause): each read step named
+                    const char* failed = nullptr;
+                    if (!ReadText(a_intfc, path, length)) {
+                        failed = "its file path";
+                    } else if (a_intfc->ReadRecordData(&isPacked, sizeof(isPacked)) != sizeof(isPacked)) {
+                        failed = "its packed flag";
+                    } else if (a_intfc->ReadRecordData(&size, sizeof(size)) != sizeof(size)) {
+                        failed = "its size";
+                    } else if (size > kMaxLookText) {
+                        failed = "its size (too big)";
+                    } else if (!ReadText(a_intfc, data, length)) {
+                        failed = "its data";
+                    } else if (isPacked) {
                         std::string raw;
-                        ok = Unpack(data, size, raw);
-                        data = std::move(raw);
+                        if (!Unpack(data, size, raw)) {
+                            failed = "unpacking its data";  // data keeps the packed bytes (their count in the warning)
+                        } else {
+                            data = std::move(raw);
+                        }
                     }
-                    if (ok && path.starts_with("Data/") && path.find("..") == std::string::npos) {
+                    if (!failed && (!path.starts_with("Data/") || path.find("..") != std::string::npos)) {
+                        failed = "its path (not under Data/)";
+                    }
+                    if (!failed) {
                         files[path] = std::move(data);
                     } else {
-                        logger::warn("RaceSwitch: a preset file record of this save is broken - skipped");
+                        logger::warn("RaceSwitch: a preset file record of this save is broken - skipped ({} failed; file '{}', record {} bytes, "
+                                     "packed {}, size {}, data {} bytes)",
+                            failed, path.empty() ? "?" : path, length, isPacked, size, data.size());
                     }
                     continue;
                 }
                 if (type != kLookRecord || version < 1 || version > kLookVersion) {
                     continue;
                 }
-                Key           key;
-                std::uint8_t  female = 0;
-                std::uint8_t  isPacked = 0;
-                std::uint32_t size = 0;
-                Kept          kept;
-                std::uint32_t count = 0;
-                bool          ok = a_intfc->ReadRecordData(&key.ref, sizeof(key.ref)) == sizeof(key.ref) &&
-                          a_intfc->ReadRecordData(&key.race, sizeof(key.race)) == sizeof(key.race) &&
-                          a_intfc->ReadRecordData(&female, sizeof(female)) == sizeof(female);
-                if (ok && version >= 2) {  // 0.4.131
-                    ok = a_intfc->ReadRecordData(&isPacked, sizeof(isPacked)) == sizeof(isPacked) &&
-                         a_intfc->ReadRecordData(&size, sizeof(size)) == sizeof(size);
+                // 0.5.14: an older save's kept look - only its actor + race are read (the rest of the record is skipped)
+                ++oldLooks;
+                RE::FormID ref = 0, race = 0;
+                if (a_intfc->ReadRecordData(&ref, sizeof(ref)) == sizeof(ref) && a_intfc->ReadRecordData(&race, sizeof(race)) == sizeof(race) &&
+                    a_intfc->ResolveFormID(ref, ref) && a_intfc->ResolveFormID(race, race) && RE::TESForm::LookupByID<RE::TESRace>(race)) {
+                    g_oldKeptRaces.emplace(ref, race);
                 }
-                ok = ok && ReadText(a_intfc, kept.look, length) && a_intfc->ReadRecordData(&count, sizeof(count)) == sizeof(count);
-                if (ok && isPacked && size > kMaxLookText) {
-                    ok = false;  // 0.4.146: broken record (unpacked size not believable)
-                }
-                if (ok && isPacked) {
-                    std::string text;
-                    ok = Unpack(kept.look, size, text);
-                    kept.look = std::move(text);
-                }
-                for (std::uint32_t i = 0; ok && i < count; ++i) {
-                    std::string name;
-                    float       scale = 1.0f;
-                    ok = ReadText(a_intfc, name, length) && a_intfc->ReadRecordData(&scale, sizeof(scale)) == sizeof(scale);
-                    kept.scales.emplace(std::move(name), scale);
-                }
-                std::uint32_t posCount = 0;
-                if (ok && version >= 3) {  // 0.4.135
-                    ok = a_intfc->ReadRecordData(&posCount, sizeof(posCount)) == sizeof(posCount);
-                }
-                for (std::uint32_t i = 0; ok && i < posCount; ++i) {
-                    std::string  name;
-                    RE::NiPoint3 pos;
-                    ok = ReadText(a_intfc, name, length) && a_intfc->ReadRecordData(&pos.x, sizeof(float)) == sizeof(float) &&
-                         a_intfc->ReadRecordData(&pos.y, sizeof(float)) == sizeof(float) &&
-                         a_intfc->ReadRecordData(&pos.z, sizeof(float)) == sizeof(float);
-                    kept.positions.emplace(std::move(name), pos);
-                }
-                key.female = female != 0;
-                if (!ok || !a_intfc->ResolveFormID(key.ref, key.ref) || !a_intfc->ResolveFormID(key.race, key.race) ||
-                    !RE::TESForm::LookupByID<RE::TESRace>(key.race)) {
-                    ++skipped;
-                    continue;
-                }
-                g_kept[key] = std::move(kept);
             }
-            logger::info("RaceSwitch: {} kept race / sex look(s) read from the save{}", g_kept.size(),
-                skipped ? std::format(" ({} skipped: actor / race gone or record broken)", skipped) : "");
+            if (oldLooks) {
+                logger::info("RaceSwitch: {} race / sex look(s) kept by an older version are in this save - not used (gone from the next save)",
+                    oldLooks);
+            }
             LoadPresetFiles(hasFileList, files, hasOwnList);  // 0.4.171: before Lazy Followers applies them
         }
 
-        // New game / before a load: no kept looks.
+        // New game / before a load: no old kept races.
         void OnGameRevert(SKSE::SerializationInterface*)
         {
             std::lock_guard lock(g_lock);
-            g_kept.clear();
+            g_oldKeptRaces.clear();
         }
 
         // MinHook on one handler entry, its first bytes checked first.
@@ -3108,7 +2987,7 @@ namespace RaceSwitch
     {
         auto intfc = SKSE::GetSerializationInterface();
         if (!intfc) {
-            logger::warn("RaceSwitch: no SKSE co-save - race / sex looks are not kept after the menu closes");
+            logger::warn("RaceSwitch: no SKSE co-save - edited preset files are not kept in saves");
             return;
         }
         intfc->SetUniqueID(kSaveId);
@@ -3123,9 +3002,9 @@ namespace RaceSwitch
     {
         std::vector<RE::FormID> out;
         std::lock_guard         lock(g_lock);
-        for (const auto& [key, kept] : g_kept) {
-            if (key.ref == a_ref) {
-                out.push_back(key.race);
+        for (const auto& [ref, race] : g_oldKeptRaces) {
+            if (ref == a_ref) {
+                out.push_back(race);
             }
         }
         return out;
@@ -3215,10 +3094,10 @@ namespace RaceSwitch
         std::size_t gone = 0;
         {
             std::lock_guard lock(g_lock);
-            gone = std::erase_if(g_kept, [a_ref](const auto& a_item) { return a_item.first.ref == a_ref; });
+            gone = std::erase_if(g_oldKeptRaces, [a_ref](const auto& a_item) { return a_item.first == a_ref; });
         }
         if (gone) {
-            logger::info("RaceSwitch: {} - {} kept race / sex look(s) of [{:08X}] dropped", a_why, gone, a_ref);
+            logger::info("RaceSwitch: {} - {} old kept race(s) of [{:08X}] dropped", a_why, gone, a_ref);
         }
     }
 
@@ -4301,10 +4180,176 @@ namespace RaceSwitch
         return put;
     }
 
+    namespace
+    {
+        // 0.5.31: base NPC -> its own skin (WNAM), set aside for this game run while it is on another race.
+        std::mutex                                        g_skinLock;
+        std::unordered_map<RE::FormID, RE::TESObjectARMO*> g_skinKept;
+
+        // a_skin has a body piece (armor addon) for a_race.
+        bool SkinFits(RE::TESObjectARMO* a_skin, RE::TESRace* a_race)
+        {
+            if (!a_skin || !a_race) {
+                return false;
+            }
+            for (auto addon : a_skin->armorAddons) {
+                if (addon && addon->IsValidRace(a_race)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Its plugin race (its own look, else its record race).
+        RE::TESRace* PluginRace(RE::TESNPC* a_npc)
+        {
+            if (const auto own = a_npc ? RealMenu::OwnRaceSex(a_npc) : std::nullopt) {
+                if (auto race = RE::TESForm::LookupByID<RE::TESRace>(own->first)) {
+                    return race;
+                }
+            }
+            return a_npc ? a_npc->race : nullptr;
+        }
+
+        std::string LowName(RE::TESRace* a_race)
+        {
+            std::string name = a_race && a_race->GetFullName() ? a_race->GetFullName() : "";
+            std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return name;
+        }
+
+        // The sibling rule with its own skin given (the caller holds g_skinLock or passes the skin it read).
+        bool SiblingWithSkin(RE::TESRace* a_plugin, RE::TESRace* a_race, RE::TESObjectARMO* a_skin)
+        {
+            if (!a_plugin || !a_race || a_race == a_plugin || !SkinFits(a_skin, a_race)) {
+                return false;
+            }
+            const auto plugin = LowName(a_plugin);
+            const auto race = LowName(a_race);
+            // the same name too: vanilla vampire races share it ("Nord" for NordRace and NordRaceVampire)
+            return !plugin.empty() && (race == plugin || (race.size() > plugin.size() + 1 && race.starts_with(plugin + " ")));
+        }
+    }
+
+    bool IsSiblingRace(RE::TESNPC* a_npc, RE::TESRace* a_race)
+    {
+        if (!a_npc) {
+            return false;
+        }
+        RE::TESObjectARMO* skin = nullptr;
+        {
+            std::lock_guard guard(g_skinLock);
+            const auto      it = g_skinKept.find(a_npc->GetFormID());
+            skin = it != g_skinKept.end() ? it->second : a_npc->skin;
+        }
+        return SiblingWithSkin(PluginRace(a_npc), a_race, skin);
+    }
+
+    // 0.5.31: its own skin off on a race it has no body for. 0.5.50 (user video 2026-12-10 09-54-43: Delphine's
+    // Redguarddiaspora skin WNAM FE1A5E7A stayed on Breton DZ / Dark Elf DZ / Erin): its own skin is kept only on its plugin
+    // race and a sibling race (IsSiblingRace); on any other race the race's own body.
+    bool FitSkinToRace(RE::Actor* a_actor, std::string_view a_why)
+    {
+        auto base = a_actor && !a_actor->IsPlayerRef() ? a_actor->GetActorBase() : nullptr;
+        auto race = a_actor ? a_actor->GetRace() : nullptr;
+        if (!base || !race) {
+            return false;
+        }
+        auto            plugin = PluginRace(base);
+        std::lock_guard guard(g_skinLock);
+        const auto      kept = g_skinKept.find(base->GetFormID());
+        auto            own = kept != g_skinKept.end() ? kept->second : base->skin;
+        if (!own) {
+            return false;
+        }
+        const bool fits = SkinFits(own, race);
+        const bool sibling = SiblingWithSkin(plugin, race, own);
+        const bool want = fits && (race == plugin || sibling || !plugin);
+        if (want && kept != g_skinKept.end() && !base->skin) {
+            base->skin = own;
+            logger::info("RaceSwitch: {} [{:08X}] - its own skin {:08X} put back ({} is {}; {})", a_actor->GetDisplayFullName(),
+                a_actor->GetFormID(), own->GetFormID(), race->GetFormEditorID(), sibling ? "a sibling of its own race" : "its own race", a_why);
+            g_skinKept.erase(kept);
+            return true;
+        }
+        if (!want && base->skin) {
+            logger::info("RaceSwitch: {} [{:08X}] - its own skin {:08X} set aside, {}'s own body is used ({}; {})", a_actor->GetDisplayFullName(),
+                a_actor->GetFormID(), base->skin->GetFormID(), race->GetFormEditorID(),
+                fits ? std::format("not its own race {} or a sibling of it", plugin ? plugin->GetFormEditorID() : "?") : std::string("no body piece for it"),
+                a_why);
+            g_skinKept[base->GetFormID()] = base->skin;
+            base->skin = nullptr;
+            return true;
+        }
+        return false;
+    }
+
+    std::vector<std::pair<std::string, float>> KeyMorphs(RE::Actor* a_actor, const char* a_key)
+    {
+        std::vector<std::pair<std::string, float>> out;
+        if (!g_bodyMorph || !a_actor || !a_key) {
+            return out;
+        }
+        MorphCollector collector;
+        g_bodyMorph->VisitMorphValues(a_actor, collector);
+        for (auto& v : collector.values) {
+            if (_stricmp(v.key.c_str(), a_key) == 0) {
+                out.emplace_back(std::move(v.name), v.value);
+            }
+        }
+        return out;
+    }
+
+    bool SetKeyMorphs(RE::Actor* a_actor, const char* a_key, const std::vector<std::pair<std::string, float>>& a_values)
+    {
+        if (!g_bodyMorph || !a_actor || !a_key) {
+            return false;
+        }
+        for (const auto& [name, value] : KeyMorphs(a_actor, a_key)) {
+            g_bodyMorph->ClearMorph(a_actor, name.c_str(), a_key);
+        }
+        for (const auto& [name, value] : a_values) {
+            g_bodyMorph->SetMorph(a_actor, name.c_str(), a_key, value);
+        }
+        return true;  // no ApplyBodyMorphs: these keys move no mesh (a script's value store)
+    }
+
     void TngRecheck(RE::Actor* a_actor, int a_ms, std::string_view a_why)
     {
         if (a_actor) {
             TngRecheckLater(a_actor->GetHandle(), a_ms, std::string(a_why));
+        }
+    }
+
+    void DeleteLeftoverFiles()
+    {
+        const std::filesystem::path dir("Data/SKSE/Plugins/CharGen/Exported");
+        std::error_code             ec;
+        if (!std::filesystem::is_directory(dir, ec)) {
+            return;
+        }
+        std::vector<std::filesystem::path> leftovers;
+        for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) {
+                continue;
+            }
+            auto name = PathText(it->path().filename());
+            std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (name.ends_with(".jslot") && (name.starts_with("srmnpc_switch_") || name.starts_with("srmnpc_undo_"))) {
+                leftovers.push_back(it->path());
+            }
+        }
+        std::size_t removed = 0;
+        for (const auto& path : leftovers) {
+            std::error_code rec;
+            if (std::filesystem::remove(path, rec)) {
+                ++removed;
+            } else {
+                logger::warn("RaceSwitch: leftover temporary look {} not deleted ({})", PathText(path.filename()), rec.message());
+            }
+        }
+        if (!leftovers.empty()) {
+            logger::info("RaceSwitch: game start - removed {} leftover temporary look file(s) (SRMNPC_Switch_ / SRMNPC_Undo_)", removed);
         }
     }
 

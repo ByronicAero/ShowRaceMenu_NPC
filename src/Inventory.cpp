@@ -341,7 +341,7 @@ namespace Inventory
             }
             char path[MAX_PATH]{};
             GetModuleFileNameA(mod, path, MAX_PATH);
-            return std::filesystem::path(path).filename().string();
+            return PathText(std::filesystem::path(path).filename());
         }
 
         // True when a_addr leads into LazyFollowersNG.dll (0.5.3; 0.5.5 through its trampoline stub).

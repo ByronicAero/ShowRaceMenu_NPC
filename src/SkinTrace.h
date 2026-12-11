@@ -33,7 +33,9 @@ namespace SkinTrace
 
     // Main thread (0.4.86): one `Skin: PLAYER` line - the player's own tint list (layers, visible ones, layer 0 = Skin
     // Tone), body colour and face tint. For the "pale face after loading a save" bug (handoff 0c).
-    void LogPlayer(std::string_view a_moment);
+    // 0.5.61: a_with3D false = no face-tint part (right at a game load the player's old face material can point at a freed
+    // texture - crash 2026-12-10 14:03:48 reading its name).
+    void LogPlayer(std::string_view a_moment, bool a_with3D = true);
 
     // kPostLoadGame (0.4.86): the player's line 2, 10 and 20 s after a load (RaceMenu puts its colour copy back ~5 s in).
     void PlayerAfterLoad();

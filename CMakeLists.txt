@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 0.5.10 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 0.5.95 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,7 +36,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 0.5.10
+    VERSION 0.5.95
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp

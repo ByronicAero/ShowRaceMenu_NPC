@@ -13,6 +13,10 @@ namespace Teleport
     // above); one with no kept spot goes to her own editor location.
     void SendBack(std::vector<RE::FormID> a_refs);
 
+    // 0.5.36 (user: 'combine Place at Me into Teleport to Me'): any thread - for each NPC record in a_bases a new actor is
+    // placed next to the player (like the console's placeatme; a copy each time). The Find list is made again.
+    void PlaceAtPlayer(std::vector<RE::FormID> a_bases);
+
     // Any thread: a spot is kept for a_ref (she was brought here with Teleport to Me this game run).
     bool HasSpot(RE::FormID a_ref);
 

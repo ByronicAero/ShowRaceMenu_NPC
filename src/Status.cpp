@@ -94,11 +94,11 @@ namespace Status
             entry.dwSize = sizeof(entry);
             for (BOOL ok = Module32FirstW(snap, &entry); ok; ok = Module32NextW(snap, &entry)) {
                 const std::filesystem::path path(entry.szExePath);
-                const auto                  folder = Lower(path.parent_path().string());
+                const auto                  folder = Lower(PathText(path.parent_path()));
                 if (!folder.ends_with("skse\\plugins")) {
                     continue;  // only SKSE plugins (MO2: the real mod folder ends the same way)
                 }
-                const auto name = Lower(path.filename().string());
+                const auto name = Lower(PathText(path.filename()));
                 ++checked;
                 if (std::ranges::find(kKnownAddons, name) != kKnownAddons.end()) {
                     continue;
@@ -108,9 +108,16 @@ namespace Status
                 if (bytes.find("RaceSexMenu") == std::string::npos) {
                     continue;
                 }
-                found.push_back(path.filename().string());
+                // 0.5.60 (user: Dynamic Helmet Hair flagged - it only watches the menu close to re-check the player's hair): a
+                // real RaceMenu add-on also talks to RaceMenu itself - its movie (RSM_ callbacks), CharGen presets or skee's
+                // interfaces (NiOverride / BodyMorph / SKEE); a DLL that only names the menu is not one (no false alarm)
+                constexpr std::array<std::string_view, 5> kRaceMenuUse{ "RSM_", "CharGen", "NiOverride", "BodyMorph", "SKEE" };
+                if (std::ranges::none_of(kRaceMenuUse, [&](std::string_view a_mark) { return bytes.find(a_mark) != std::string::npos; })) {
+                    continue;
+                }
+                found.push_back(PathText(path.filename()));
                 logger::warn("Status: {} works with RaceMenu itself and this plugin has no handling for it - with RaceMenu open on an NPC it may change you instead of it (tell the ShowRaceMenu NPC author)",
-                    path.filename().string());
+                    PathText(path.filename()));
             }
             CloseHandle(snap);
             logger::info("Status: RaceMenu add-on check - {} SKSE plugin(s) looked at, {} unknown one(s) using RaceMenu", checked, found.size());
@@ -143,6 +150,8 @@ namespace Status
             { { "Mu Skeleton Editor", "MUSE bone keys taken off / put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
             // 0.5.38 (user 2026-12-05): Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons on the NPC" }, L"FUCK.dll", nullptr },
+            // 0.5.30 (user: point 3): any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one
+            { { "SkyPatcher", "NPC looks it patches (at data load, after a save load, on actor load) count as the NPC's original look" }, L"SkyPatcher.dll", nullptr },
         };
         std::vector<Mod> out;
         auto             data = RE::TESDataHandler::GetSingleton();

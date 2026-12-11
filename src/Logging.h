@@ -18,11 +18,13 @@ namespace Logging
     struct Row
     {
         RE::FormID  ref = 0;        // her reference (0.4.212: also when not loaded, for Teleport); 0 = none known
+        RE::FormID  base = 0;       // 0.5.36: her NPC record (a 'not placed' Find row: Teleport to Me places one)
         bool        loaded = true;  // 0.4.212: 3D loaded - only then target / reset from the row
         std::string actor;
         std::string sex;
         std::string race;
         std::string plugin;    // 0.4.219: the plugin of her NPC record (else of her placed reference) - the Actors filter
+        std::string pluginLast;  // 0.5.33: the LAST plugin changing her NPC record when it is another one (a replacer) - also matches the Mod filter
         std::string relation;  // 0.4.217: her relationship rank with the player ("Friend", "Ally"...)
         std::string baseId;
         std::string refId;
@@ -32,6 +34,7 @@ namespace Logging
         bool        unique = true;     // 0.5.13: her NPC record has the Unique flag (Hide Generic Names keeps her)
         bool        raceMenu = false;  // 0.5.10: her race is playable (listed in RaceMenu) - Race filter "RaceMenu Races"
         std::vector<std::string> missing;  // 0.5.36: Modified - what its saved look names that is not installed (RealMenu::MissingParts)
+        std::string unsupported;  // 0.5.55: the plugin whose head parts RaceMenu can't edit (RealMenu::UnsupportedLook), "" = none
     };
 
     // Starts a scan on the main thread (any thread). a_meters: radius for kArea. Ignored while one runs. The mode and
@@ -61,6 +64,15 @@ namespace Logging
     // every listed actor whose 3D is loaded is read again on the game thread (the rest of the row stays as scanned).
     void RefreshLocations();
 
+    // 0.5.43 (user: a Recent tab next to Find): an NPC opened in RaceMenu or picked in the Find tab - first in the Recent list
+    // (30 kept, in the settings file, so it lasts between game runs). Any thread; a_ref may be 0 (a record with no actor).
+    void NoteRecent(RE::FormID a_ref, RE::FormID a_base);
+
+    // Any thread (0.5.43): the Recent list's rows made again on the main thread. Ignored while one runs.
+    void ScanRecent();
+    bool ScanningRecent();
+    std::vector<Row> RecentRows();
+
     // A scan is running.
     bool Scanning();
     bool ScanningModified();
@@ -73,4 +85,27 @@ namespace Logging
 
     // kDataLoaded (0.4.91): the player entering a cell starts a scan.
     void Install();
+
+    // 0.5.11 (user): Logging > Options "Uninstall Mod" state.
+    enum class Uninstall
+    {
+        kNone,
+        kProcessing,  // resetting every Modified NPC
+        kDone,        // finished (cleared again by the next Done with an edit)
+    };
+
+    // Any thread (0.5.11): the Modified list made again, then Reset NPC on every row, one after the other (2 s apart).
+    // Ignored while one runs.
+    void UninstallAll();
+
+    // Any thread: the state and how many Modified rows could not be reset (not in memory now / RaceMenu was open).
+    Uninstall    UninstallState();
+    std::size_t  UninstallSkipped();
+
+    // Any thread (0.5.11): an NPC was edited and saved with Done - the "Done" of Uninstall Mod goes away.
+    void NoteModified();
+
+    // Any thread (0.5.11, user: save after Done): Uninstall Mod's game save was made / it is made.
+    void NoteUninstallSaved();
+    bool UninstallSaved();
 }

@@ -7,12 +7,20 @@
 // the plugin to the NPC for a session / a re-apply and back to the player with the player's values. This file also
 // sends the script its events: session start / end (from RealMenu), an edited NPC's 3D loaded.
 // 0.4.118: also hooks HP's mesh write so face sliders keep moving its Facial Hair part (UBE lashes), see CommitThunk.
+// 0.5.59 (user: "why can't our mod just hook onto it?"; Docs/hairpos-hook-plan.md): WITHOUT the patched script (Hair
+// Positioner's own 2.5 script installed) this file does the patch's work: the script stays on the player (RealMenu
+// leaves it out of the session target), its value store ("the player's" body morphs, key "HairPositioner") holds the
+// NPC's values for the session (store swap), its own BuildTable / StoreAll / RestoreAll are called from here, and an
+// edited NPC (HPOS_Present on it) gets its values back when its 3D loads. A save inside a swap keeps the player's real
+// values in our co-save record and puts them back after that save is loaded. The patched script still works as before.
 
 #include "HairPos.h"
 
+#include "RaceSwitch.h"
 #include "RealMenu.h"
 
 #include <MinHook.h>
+#include <deque>
 #include <Windows.h>
 
 namespace HairPos
@@ -118,6 +126,218 @@ namespace HairPos
             }
         };
 
+        // ---- 0.5.59: hook-only mode (Hair Positioner's own script) ----------------------------------------------------
+        constexpr const char* kKey = "HairPositioner";  // the script's body morph key
+        constexpr const char* kPresent = "HPOS_Present";  // its "values stored" flag
+        constexpr const char* kScript = "RaceMenuHairPositioner";
+        using Values = std::vector<std::pair<std::string, float>>;
+
+        RE::TESQuest*    g_quest = nullptr;  // the quest its script is attached to
+        bool             g_searched = false;
+        bool             g_patched = false;  // the patched script (has _npcAllowed) - it does the work itself
+        std::atomic<bool> g_busy{ false };   // a re-apply / session end is running
+        std::deque<RE::FormID> g_queue;      // NPCs waiting for a re-apply (g_lock)
+
+        // A swap that is on: the player's real store values (while the store holds an NPC's) / the DLL still on an NPC.
+        struct Swap
+        {
+            bool       storeSwapped = false;
+            bool       dllOnNpc = false;
+            Values     player;  // the player's real values (only while storeSwapped)
+            RE::FormID npc = 0;
+        };
+        Swap   g_swap;    // g_lock
+        Values g_repair;  // from a save made inside a swap: put back after the load (g_lock)
+        bool   g_repairPending = false;
+
+        bool HasPresent(const Values& a_values)
+        {
+            return std::ranges::any_of(a_values, [](const auto& a_v) { return _stricmp(a_v.first.c_str(), kPresent) == 0 && a_v.second > 0.5f; });
+        }
+
+        // Main thread: the quest with Hair Positioner's script, and whether it is the patched one.
+        void FindScript()
+        {
+            if (g_searched) {
+                return;
+            }
+            g_searched = true;
+            auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+            auto policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+            if (!policy) {
+                return;
+            }
+            for (auto quest : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::TESQuest>()) {
+                const auto handle = quest ? policy->GetHandleForObject(RE::TESQuest::FORMTYPE, quest) : policy->EmptyHandle();
+                if (handle == policy->EmptyHandle()) {
+                    continue;
+                }
+                RE::BSSpinLockGuard lock(vm->attachedScriptsLock);
+                const auto          it = vm->attachedScripts.find(handle);
+                if (it == vm->attachedScripts.end()) {
+                    continue;
+                }
+                for (auto& script : it->second) {
+                    auto type = script ? script->type.get() : nullptr;
+                    if (!type || !type->GetName() || _stricmp(type->GetName(), kScript) != 0) {
+                        continue;
+                    }
+                    g_quest = quest;
+                    const auto* vars = type->GetVariableIter();
+                    for (std::uint32_t i = 0; vars && i < type->GetNumVariables(); ++i) {
+                        if (vars[i].name.c_str() && _stricmp(vars[i].name.c_str(), "_npcAllowed") == 0) {
+                            g_patched = true;
+                        }
+                    }
+                }
+            }
+            logger::info("HairPos: Hair Positioner's script {} - {}", g_quest ? std::format("on quest {:08X}", g_quest->GetFormID()) : std::string("not found"),
+                !g_quest ? std::string("its sliders stay player-only") :
+                g_patched ? std::string("the patched one (ShowRaceMenu NPC - Hair Positioner Patch) does the NPC work") :
+                            std::string("its own (2.5) one: this plugin does the NPC work (no patch needed)"));
+        }
+
+        bool HookMode()
+        {
+            FindScript();
+            return g_original && g_quest && !g_patched;
+        }
+
+        void SetDllActor(RE::Actor* a_actor)
+        {
+            std::lock_guard lock(g_lock);
+            RE::NiPointer<RE::Actor> actor(a_actor && !a_actor->IsPlayerRef() ? a_actor : nullptr);
+            if (g_actor != actor) {
+                logger::info("HairPos: Hair Positioner now edits {}", actor ? std::format("{} [{:08X}]", actor->GetDisplayFullName(), actor->GetFormID()) :
+                                                                                 std::string("the player"));
+            }
+            g_actor = actor;
+        }
+
+        // Chain steps: the script's BuildTable, then a_fn (StoreAll: plugin -> store, RestoreAll: store -> plugin).
+        void AddScriptSteps(Papyrus::Chain& a_chain, const char* a_fn)
+        {
+            a_chain.Then([](Papyrus::Done a_done) { return g_quest && Papyrus::CallMethod(g_quest, kScript, "BuildTable", a_done); });
+            a_chain.Then([fn = std::string(a_fn)](Papyrus::Done a_done) { return g_quest && Papyrus::CallMethod(g_quest, kScript, fn, a_done); });
+        }
+
+        // The player's store gets a_values (an NPC's), its real values kept in g_swap. Main / VM thread.
+        void SwapIn(RE::Actor* a_npc, const Values& a_values)
+        {
+            auto  player = RE::PlayerCharacter::GetSingleton();
+            const auto mine = RaceSwitch::KeyMorphs(player, kKey);
+            RaceSwitch::SetKeyMorphs(player, kKey, a_values);
+            std::lock_guard lock(g_lock);
+            g_swap.storeSwapped = true;
+            g_swap.player = mine;
+            g_swap.npc = a_npc ? a_npc->GetFormID() : 0;
+        }
+
+        // The player's store back to its real values; returns what it held (the NPC's). Main / VM thread.
+        Values SwapOut()
+        {
+            auto   player = RE::PlayerCharacter::GetSingleton();
+            Values held = RaceSwitch::KeyMorphs(player, kKey);
+            Values mine;
+            {
+                std::lock_guard lock(g_lock);
+                if (!g_swap.storeSwapped) {
+                    return {};
+                }
+                mine = g_swap.player;
+                g_swap.storeSwapped = false;
+                g_swap.player.clear();
+            }
+            RaceSwitch::SetKeyMorphs(player, kKey, mine);
+            return held;
+        }
+
+        void RunNextApply();
+
+        // Back to the player: the DLL on the player, the player's store -> plugin; then the next queued NPC. Main thread.
+        void BackToPlayer(std::string a_why)
+        {
+            SetDllActor(nullptr);
+            auto chain = Papyrus::Chain::Make();
+            AddScriptSteps(*chain, "RestoreAll");
+            chain->ThenDo([a_why]() {
+                {
+                    std::lock_guard lock(g_lock);
+                    g_swap.dllOnNpc = false;
+                    g_swap.npc = 0;
+                }
+                g_busy = false;
+                logger::info("HairPos: the player's own Hair Positioner values are on the plugin again ({})", a_why);
+                SKSE::GetTaskInterface()->AddTask([]() { RunNextApply(); });
+            });
+            chain->Run();
+        }
+
+        // a_ms later on the main thread.
+        void Later(int a_ms, std::function<void()> a_fn)
+        {
+            std::thread([a_ms, a_fn = std::move(a_fn)]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+                SKSE::GetTaskInterface()->AddTask(a_fn);
+            }).detach();
+        }
+
+        // An edited NPC's 3D loaded (no session): its values onto its mesh for 1.5 s, then back to the player. Main thread.
+        void ApplyNpc(RE::FormID a_id)
+        {
+            auto actor = RE::TESForm::LookupByID<RE::Actor>(a_id);
+            if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded() || RealMenu::Active() || !Papyrus::GameReady()) {
+                g_busy = false;
+                RunNextApply();
+                return;
+            }
+            const auto values = RaceSwitch::KeyMorphs(actor, kKey);
+            if (!HasPresent(values)) {
+                g_busy = false;
+                RunNextApply();
+                return;
+            }
+            logger::info("HairPos: {} [{:08X}] loaded - its Hair Positioner values go onto its mesh (hook mode)", actor->GetDisplayFullName(), a_id);
+            SwapIn(actor, values);
+            SetDllActor(actor);
+            {
+                std::lock_guard lock(g_lock);
+                g_swap.dllOnNpc = true;
+            }
+            auto chain = Papyrus::Chain::Make();
+            AddScriptSteps(*chain, "RestoreAll");
+            chain->ThenDo([]() {
+                Later(1500, []() {  // HairPositioner.dll applies them (its own timer)
+                    SwapOut();
+                    if (RealMenu::Active()) {  // a session took over (it waits for g_busy, so this is a safety net)
+                        g_busy = false;
+                        return;
+                    }
+                    BackToPlayer("after an NPC's re-apply");
+                });
+            });
+            chain->Run();
+        }
+
+        // Main thread: the next queued re-apply, one at a time.
+        void RunNextApply()
+        {
+            if (g_busy.load() || RealMenu::Active()) {
+                return;
+            }
+            RE::FormID next = 0;
+            {
+                std::lock_guard lock(g_lock);
+                if (g_queue.empty()) {
+                    return;
+                }
+                next = g_queue.front();
+                g_queue.pop_front();
+            }
+            g_busy = true;
+            ApplyNpc(next);
+        }
+
         // An edited NPC's 3D loaded (cell change, she walked in, ...).
         class LoadSink : public RE::BSTEventSink<RE::TESObjectLoadedEvent>
         {
@@ -131,7 +351,22 @@ namespace HairPos
                         edited = g_edited.contains(a_event->formID);
                     }
                     if (edited) {
-                        RequestApply(a_event->formID);
+                        RequestApply(a_event->formID);  // the patched script
+                    } else if (a_event->formID != 0x14) {
+                        // 0.5.59 hook mode: any NPC with stored values (checked on the main thread)
+                        SKSE::GetTaskInterface()->AddTask([id = a_event->formID]() {
+                            auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                            if (!actor || !HookMode() || !HasPresent(RaceSwitch::KeyMorphs(actor, kKey))) {
+                                return;
+                            }
+                            {
+                                std::lock_guard lock(g_lock);
+                                if (std::ranges::find(g_queue, id) == g_queue.end()) {
+                                    g_queue.push_back(id);
+                                }
+                            }
+                            RunNextApply();
+                        });
                     }
                 }
                 return RE::BSEventNotifyControl::kContinue;
@@ -316,7 +551,173 @@ namespace HairPos
         static LoadSink loadSink;
         SKSE::GetModCallbackEventSource()->AddEventSink(&modSink);
         RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESObjectLoadedEvent>(&loadSink);
-        logger::info("HairPos: HairPositioner.dll 2.5 player lookup hooked (NPC support needs the patched RaceMenuHairPositioner script)");
+        logger::info("HairPos: HairPositioner.dll 2.5 player lookup hooked (NPC support: this plugin, or the patched script if installed)");
+    }
+
+    bool KeepScriptOnPlayer(RE::BSScript::Object* a_script)
+    {
+        return a_script && a_script->type && a_script->type->GetName() && _stricmp(a_script->type->GetName(), kScript) == 0 && HookMode();
+    }
+
+    void AddSessionStartSteps(Papyrus::Chain& a_chain, RE::Actor* a_npc)
+    {
+        FindScript();
+        if (!g_original || !g_quest) {
+            return;
+        }
+        if (g_patched) {
+            AddFormEventSteps(a_chain, "SRMNPC_HPTarget", a_npc);  // the patched script does it
+            return;
+        }
+        // hook mode: a re-apply / the last session's way back still running -> wait for it (at most 4 s)
+        a_chain.Then([](Papyrus::Done a_done) {
+            std::thread([a_done]() {
+                for (int i = 0; i < 40 && g_busy.load(); ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                SKSE::GetTaskInterface()->AddTask([a_done]() { a_done(RE::BSScript::Variable()); });
+            }).detach();
+            return true;
+        });
+        // the player's values into its store first if it has none (else they'd be lost after the session)
+        auto seed = std::make_shared<bool>(false);
+        a_chain.ThenDo([seed]() {
+            SetDllActor(nullptr);
+            *seed = !HasPresent(RaceSwitch::KeyMorphs(RE::PlayerCharacter::GetSingleton(), kKey));
+        });
+        a_chain.Then([seed](Papyrus::Done a_done) { return *seed && Papyrus::CallMethod(g_quest, kScript, "BuildTable", a_done); });
+        a_chain.Then([seed](Papyrus::Done a_done) { return *seed && Papyrus::CallMethod(g_quest, kScript, "StoreAll", a_done); });
+        a_chain.ThenDo([handle = a_npc->GetHandle()]() {
+            auto npc = handle.get();
+            if (!npc) {
+                return;
+            }
+            auto values = RaceSwitch::KeyMorphs(npc.get(), kKey);
+            const bool own = HasPresent(values);
+            if (!own) {
+                values = { { kPresent, 1.0f } };  // a fresh NPC starts unchanged (RestoreAll reads 0 = unchanged, scale 1)
+            }
+            SwapIn(npc.get(), values);
+            SetDllActor(npc.get());
+            {
+                std::lock_guard lock(g_lock);
+                g_swap.dllOnNpc = true;
+            }
+            logger::info("HairPos: session on {} - its Hair Positioner values in the script's store ({}), the player's kept aside", npc->GetDisplayFullName(),
+                own ? std::format("{} values", values.size()) : std::string("none yet: starts unchanged"));
+        });
+    }
+
+    void SessionEnd(RE::Actor* a_npc)
+    {
+        FindScript();
+        if (!g_original || !g_quest) {
+            return;
+        }
+        if (g_patched) {
+            SendFormEvent("SRMNPC_HPEnd", a_npc);
+            return;
+        }
+        bool swapped = false;
+        {
+            std::lock_guard lock(g_lock);
+            swapped = g_swap.storeSwapped;
+        }
+        if (!swapped) {
+            return;
+        }
+        g_busy = true;
+        const auto held = SwapOut();
+        if (a_npc && HasPresent(held)) {
+            RaceSwitch::SetKeyMorphs(a_npc, kKey, held);  // its values kept on it (re-applied when its 3D loads)
+            logger::info("HairPos: {} - its Hair Positioner values kept on it ({} values)", a_npc->GetDisplayFullName(), held.size());
+        }
+        // its rebuilt head gets its values first (the DLL stays on it), then back to the player
+        Later(1500, []() { BackToPlayer("after the session"); });
+    }
+
+    void OnSave(SKSE::SerializationInterface* a_intfc)
+    {
+        Values real;
+        bool   inSwap = false;
+        {
+            std::lock_guard lock(g_lock);
+            inSwap = g_swap.storeSwapped || g_swap.dllOnNpc;
+            if (g_swap.storeSwapped) {
+                real = g_swap.player;
+            }
+        }
+        if (!inSwap) {
+            return;
+        }
+        if (real.empty()) {
+            real = RaceSwitch::KeyMorphs(RE::PlayerCharacter::GetSingleton(), kKey);
+        }
+        // the record: count, then per value: name length, name, value
+        if (!a_intfc->OpenRecord(kRepairRecord, 1)) {
+            return;
+        }
+        const auto count = static_cast<std::uint32_t>(real.size());
+        a_intfc->WriteRecordData(&count, sizeof(count));
+        for (const auto& [name, value] : real) {
+            const auto len = static_cast<std::uint32_t>(name.size());
+            a_intfc->WriteRecordData(&len, sizeof(len));
+            a_intfc->WriteRecordData(name.data(), len);
+            a_intfc->WriteRecordData(&value, sizeof(value));
+        }
+        logger::warn("HairPos: the game saved while Hair Positioner was on an NPC - the player's {} real values kept in the co-save (put back after this save loads)",
+            count);
+    }
+
+    void OnLoadRecord(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version)
+    {
+        if (a_version != 1) {
+            return;
+        }
+        std::uint32_t count = 0;
+        if (a_intfc->ReadRecordData(&count, sizeof(count)) != sizeof(count) || count > 4096) {
+            return;
+        }
+        Values values;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::uint32_t len = 0;
+            float         value = 0.0f;
+            if (a_intfc->ReadRecordData(&len, sizeof(len)) != sizeof(len) || len > 256) {
+                return;
+            }
+            std::string name(len, '\0');
+            if (a_intfc->ReadRecordData(name.data(), len) != len || a_intfc->ReadRecordData(&value, sizeof(value)) != sizeof(value)) {
+                return;
+            }
+            values.emplace_back(std::move(name), value);
+        }
+        std::lock_guard lock(g_lock);
+        g_repair = std::move(values);
+        g_repairPending = true;
+    }
+
+    void AfterLoad()
+    {
+        Values repair;
+        {
+            std::lock_guard lock(g_lock);
+            if (!std::exchange(g_repairPending, false)) {
+                return;
+            }
+            repair = std::move(g_repair);
+            g_repair.clear();
+        }
+        // 3 s: Papyrus ready, Hair Positioner's own load done - then the player's real values on the store and the plugin
+        Later(3000, [repair]() {
+            FindScript();
+            if (!g_quest || g_patched) {
+                return;
+            }
+            RaceSwitch::SetKeyMorphs(RE::PlayerCharacter::GetSingleton(), kKey, repair);
+            g_busy = true;
+            logger::info("HairPos: this save was made while Hair Positioner was on an NPC - the player's {} real values put back", repair.size());
+            BackToPlayer("repair after a load");
+        });
     }
 
     void Reset()
@@ -325,7 +726,10 @@ namespace HairPos
             std::lock_guard lock(g_lock);
             g_actor.reset();
             g_edited.clear();
+            g_swap = Swap{};  // 0.5.59: a loaded game's store is the save's (OnLoadRecord repairs a swapped one)
+            g_queue.clear();
         }
+        g_busy = false;
         std::lock_guard lock(g_commitLock);  // 0.4.118: a loaded game's meshes are new
         g_commits.clear();
     }

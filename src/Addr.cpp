@@ -131,7 +131,7 @@ namespace Addr
         const auto file = std::filesystem::path("Data/SKSE/Plugins") /
                           std::format("versionlib-{}-{}-{}-{}.bin", ver.major(), ver.minor(), ver.patch(), ver.build());
         if (!ReadAddressLibrary(file)) {
-            logger::error("Addr: {} not readable - Skyrim {} not supported, the plugin's game hooks stay off", file.string(), ver.string("."sv));
+            logger::error("Addr: {} not readable - Skyrim {} not supported, the plugin's game hooks stay off", PathText(file), ver.string("."sv));
             return;
         }
         g_mode = Mode::kMapped;

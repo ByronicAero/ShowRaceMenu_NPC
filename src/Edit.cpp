@@ -338,6 +338,16 @@ namespace Edit
     {
         if (const auto notNear = g_openFar.exchange(0); notNear != 0) {  // 0.4.272 (0.4.263)
             g_openPending = false;
+            // 0.5.53: not brought here at all when RaceMenu would refuse it
+            if (auto away = RE::TESForm::LookupByID<RE::Actor>(notNear);
+                away && (!RealMenu::UnsupportedLook(away).empty() || RealMenu::MadeWhilePlaying(away))) {  // 0.5.73
+                SKSE::GetTaskInterface()->AddTask([notNear]() {
+                    if (auto a = RE::TESForm::LookupByID<RE::Actor>(notNear)) {
+                        RealMenu::Open(a);  // only says why (not supported) and returns
+                    }
+                });
+                return;
+            }
             Teleport::BringThen(
                 notNear,
                 [](RE::Actor* a_actor) {

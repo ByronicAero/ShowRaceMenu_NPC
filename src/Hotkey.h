@@ -22,8 +22,11 @@ namespace Hotkey
         kOpenInventory,  // "Open Inventory" (0.4.279, from Lazy Followers NG): the crosshair NPC's inventory (Inventory::Open)
         kEquipKey,       // "Equip / Unequip Key" (0.5.7): held while clicking in an NPC's trade window (Inventory.cpp); never fires
                          // on its own; Ctrl / Shift / Alt alone allowed; Ctrl by default, (none) = off
-        kStopQueue       // "Stop RaceMenu Queue" (0.5.8, user): drops the actors still waiting in the RaceMenu queue (Edit::StopQueue);
+        kStopQueue,      // "Stop RaceMenu Queue" (0.5.8, user): drops the actors still waiting in the RaceMenu queue (Edit::StopQueue);
                          // in Poll, so it also works while RaceMenu is open
+        kFreeze,         // "Freeze NPC Toggle" (0.5.39, user; 0.5.40 renamed): the NPC under the crosshair (else the nearest one in front) held on its spot
+        kOutfit,         // "RaceMenu Outfit Toggle" (0.5.39, user; 0.5.40 renamed): while RaceMenu is open only - its actor's worn armor off / back on
+        kHelmet          // "RaceMenu Helmet Toggle" (0.5.45, user; 0.5.55 renamed): while RaceMenu is open only - its actor's helmet / hood / circlet off / back on
     };
 
     // 0.4.180 (user): on / off options kept in the same settings file (Logging page checkboxes). Both on by default.

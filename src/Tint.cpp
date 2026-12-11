@@ -64,7 +64,7 @@ namespace Tint
         auto path = a_premade ? std::string() : LoadedTintPath(a_actor);  // 0.4.247: a_premade -> the FaceGen file below
         if (!path.empty()) {
             // Already our own file (an earlier session on this NPC): nothing to copy, it must not be truncated.
-            std::string lowPath = path, lowFile = a_file.filename().string();
+            std::string lowPath = path, lowFile = PathText(a_file.filename());
             std::ranges::transform(lowPath, lowPath.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             std::ranges::transform(lowFile, lowFile.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (lowPath.ends_with(lowFile)) {
@@ -98,15 +98,15 @@ namespace Tint
         std::filesystem::create_directories(a_file.parent_path(), ec);
         std::ofstream out(a_file, std::ios::binary | std::ios::trunc);
         if (!out) {
-            a_error = "could not write " + a_file.string();
+            a_error = "could not write " + PathText(a_file);
             return false;
         }
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
         if (!out) {
-            a_error = "could not write " + a_file.string();
+            a_error = "could not write " + PathText(a_file);
             return false;
         }
-        logger::info("Tint: {} ({} bytes) copied to {}", path, size, a_file.string());
+        logger::info("Tint: {} ({} bytes) copied to {}", path, size, PathText(a_file));
         return true;
     }
 }

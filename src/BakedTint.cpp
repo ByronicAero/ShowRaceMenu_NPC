@@ -16,6 +16,8 @@
 // race / sex change. Its baseline (colours file + its layers by mask path, on its race / sex) waits while another race /
 // sex is on and is used again on return (layers mapped by mask path); Done keeps it in the look file
 // ('srmnpcBakedTint'), a later session starts from it (also when it opens on another race / sex).
+// 0.5.12 (user 2026-12-07, Serana Re-Imagined): also on when 4+ 16 x 16 blocks differ clearly (local makeup) - the mean
+// over the whole face (0.027) hid her eye makeup.
 
 #include "BakedTint.h"
 
@@ -26,11 +28,18 @@
 
 #include <DirectXTex.h>
 
+#include <execution>
+
 namespace BakedTint
 {
     namespace
     {
         constexpr float          kDiffOn = 0.03f;            // mean |record render - file| (0..1) that turns the mode on
+        // 0.5.12 (user 2026-12-07, Serana Re-Imagined: mean 0.027 = 'matches', its pale skin + dark eye makeup lost on the
+        // first colour edit): a look that differs only in small areas (eyes, lips) is found per 16 x 16 block too
+        constexpr std::size_t    kBlock = 16;
+        constexpr float          kBlockOn = 0.12f;           // a block's mean difference that counts as clearly different
+        constexpr std::size_t    kBlocksOn = 4;              // that many such blocks turn the mode on
         constexpr std::uintptr_t kRendererLock = 0xE44550;    // game renderer lock / unlock (RealMenu.cpp 0.4.186)
         constexpr std::uintptr_t kRendererUnlock = 0xE44570;
         constexpr std::uint8_t   kLockBytes[] = { 0x48, 0x81, 0xC1, 0xF0, 0x27, 0x00, 0x00, 0x48, 0xFF, 0x25 };
@@ -59,6 +68,8 @@ namespace BakedTint
         bool                                           g_on = false;
         bool                                           g_logged = false;
         std::uint32_t                                  g_w = 0, g_h = 0;
+        std::uint32_t                                  g_gameW = 0, g_gameH = 0;  // 0.5.38: the game's face tint size (Begin)
+        constexpr std::uint32_t                        kMaxSize = 4096;           // 0.5.38: largest colours size drawn here (user: 4096; 8k = ~2 GB per edit)
         std::vector<float>                             g_base;   // the file, RGB per pixel (0..1)
         std::vector<Layer>                             g_orig;   // the list at the open
         std::unordered_map<std::string, std::vector<float>> g_masks;  // mask path -> red channel (0..1), g_w x g_h
@@ -81,6 +92,7 @@ namespace BakedTint
         std::optional<Baseline> g_baseline;
         nlohmann::ordered_json  g_saved;  // the baseline as written to the look file (kept after End)
         std::string             g_who;    // the actor's name (log)
+        RE::FormID              g_whoId = 0;  // 0.5.39: the actor of the baseline (BodyColor)
 
         // The list's entries (null entries skipped).
         std::vector<Entry*> Entries(void* a_list)
@@ -140,6 +152,26 @@ namespace BakedTint
                 return true;
             }
             return SUCCEEDED(DirectX::Resize(*src, a_w, a_h, DirectX::TEX_FILTER_LINEAR, a_out));
+        }
+
+        // 0.5.38 (user 2026-12-10, Mjoll's 1024 x 1024 colours file came back 512 x 512 after an edit + Done): the size the
+        // colours of a_path are drawn at - its own size (DDS header), at least the game's face tint size, at most kMaxSize.
+        // The game's size if the header can't be read.
+        std::pair<std::uint32_t, std::uint32_t> DrawSize(const std::string& a_path)
+        {
+            std::uint32_t                w = g_gameW, h = g_gameH;
+            RE::BSResourceNiBinaryStream in(a_path);
+            std::uint8_t                 head[20]{};
+            if (in.good() && in.read(head, sizeof(head)) && std::memcmp(head, "DDS ", 4) == 0) {
+                std::uint32_t fh = 0, fw = 0;
+                std::memcpy(&fh, head + 12, 4);
+                std::memcpy(&fw, head + 16, 4);
+                if (fw > 0 && fh > 0) {
+                    w = (std::max)(g_gameW, (std::min)(fw, kMaxSize));
+                    h = (std::max)(g_gameH, (std::min)(fh, kMaxSize));
+                }
+            }
+            return { w, h };
         }
 
         // Pixel (x, y) of a decoded float RGBA image.
@@ -230,6 +262,65 @@ namespace BakedTint
         }
 
         // Uploads an RGB float image (g_w x g_h) into a_target's D3D11 texture (mip 0). False if it can't.
+        // 0.5.57 (user video 2026-12-10 12-07-29: Makeup tab lag on a 4096 x 4096 colours file, ~250 ms per colour step): a_fn(begin,
+        // end) over [0, a_count) in 64 parts on all cores (the parts never overlap).
+        template <class F>
+        void InParts(std::size_t a_count, F&& a_fn)
+        {
+            constexpr std::size_t kParts = 64;
+            std::array<std::size_t, kParts> parts{};
+            for (std::size_t k = 0; k < kParts; ++k) {
+                parts[k] = k;
+            }
+            const std::size_t step = (a_count + kParts - 1) / kParts;
+            std::for_each(std::execution::par, parts.begin(), parts.end(), [&](std::size_t k) {
+                const std::size_t begin = k * step;
+                const std::size_t end = std::min(a_count, begin + step);
+                if (begin < end) {
+                    a_fn(begin, end);
+                }
+            });
+        }
+
+        // 0.5.58: a_target's D3D11 texture when it is an 8-bit RGBA / BGRA (not sRGB) one of the draw size, else null (a_bgr: BGRA).
+        ID3D11Texture2D* ByteTarget(RE::NiSourceTexture* a_target, bool& a_bgr)
+        {
+            auto rd = a_target ? reinterpret_cast<RE::NiTexture::RendererData*>(a_target->rendererTexture) : nullptr;
+            auto tex = rd ? rd->texture : nullptr;
+            if (!tex) {
+                return nullptr;
+            }
+            D3D11_TEXTURE2D_DESC desc{};
+            tex->GetDesc(&desc);
+            if (desc.Usage == D3D11_USAGE_IMMUTABLE || desc.Width != g_w || desc.Height != g_h ||
+                (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM)) {
+                return nullptr;
+            }
+            a_bgr = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+            return tex;
+        }
+
+        // 0.5.58: a_bytes (g_w x g_h x 4) into a_tex (mip 0), the game's renderer locked. False if it can't.
+        bool UploadBytes(ID3D11Texture2D* a_tex, const std::vector<std::uint8_t>& a_bytes)
+        {
+            ID3D11Device*        device = nullptr;
+            ID3D11DeviceContext* context = nullptr;
+            a_tex->GetDevice(&device);
+            if (device) {
+                device->GetImmediateContext(&context);
+            }
+            if (!context) {
+                if (device) {
+                    device->Release();
+                }
+                return false;
+            }
+            Locked([&]() { context->UpdateSubresource(a_tex, 0, nullptr, a_bytes.data(), g_w * 4, 0); });
+            context->Release();
+            device->Release();
+            return true;
+        }
+
         bool Upload(const std::vector<float>& a_rgb, RE::NiSourceTexture* a_target)
         {
             // +0x48 render data: its D3D11 texture first (NiTexture::RendererData; RealMenu kTexRenderData)
@@ -245,6 +336,44 @@ namespace BakedTint
                 logger::warn("BakedTint: tint texture {} x {} usage {} - not writable here (want {} x {}); the game's render is used", desc.Width,
                     desc.Height, static_cast<int>(desc.Usage), g_w, g_h);
                 return false;
+            }
+            // 0.5.57: the usual 8-bit (not sRGB) formats are written straight, in parallel - no float image + Convert
+            // (0.5.58: Render's one-pass draw writes these bytes itself and calls UploadBytes; this stays for other formats' callers)
+            if (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+                const bool                bgr = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+                static std::vector<std::uint8_t> bytes;
+                bytes.resize(static_cast<std::size_t>(g_w) * g_h * 4);
+                InParts(g_h, [&](std::size_t a_from, std::size_t a_to) {
+                    for (std::size_t y = a_from; y < a_to; ++y) {
+                        for (std::size_t x = 0; x < g_w; ++x) {
+                            const auto i = (y * g_w + x) * 3;
+                            auto*      px = bytes.data() + (y * g_w + x) * 4;
+                            const auto r = static_cast<std::uint8_t>(std::clamp(a_rgb[i + 0], 0.0f, 1.0f) * 255.0f + 0.5f);
+                            const auto g = static_cast<std::uint8_t>(std::clamp(a_rgb[i + 1], 0.0f, 1.0f) * 255.0f + 0.5f);
+                            const auto b = static_cast<std::uint8_t>(std::clamp(a_rgb[i + 2], 0.0f, 1.0f) * 255.0f + 0.5f);
+                            px[0] = bgr ? b : r;
+                            px[1] = g;
+                            px[2] = bgr ? r : b;
+                            px[3] = 255;
+                        }
+                    }
+                });
+                ID3D11Device*        device8 = nullptr;
+                ID3D11DeviceContext* context8 = nullptr;
+                tex->GetDevice(&device8);
+                if (device8) {
+                    device8->GetImmediateContext(&context8);
+                }
+                if (!context8) {
+                    if (device8) {
+                        device8->Release();
+                    }
+                    return false;
+                }
+                Locked([&]() { context8->UpdateSubresource(tex, 0, nullptr, bytes.data(), g_w * 4, 0); });
+                context8->Release();
+                device8->Release();
+                return true;
             }
             DirectX::ScratchImage img;
             if (FAILED(img.Initialize2D(DXGI_FORMAT_R32G32B32A32_FLOAT, g_w, g_h, 1, 1))) {
@@ -402,8 +531,11 @@ namespace BakedTint
             return;
         }
         g_who = a_actor->GetDisplayFullName();
+        g_whoId = a_actor->GetFormID();
         g_w = a_w;
         g_h = a_h;
+        g_gameW = a_w;
+        g_gameH = a_h;
         auto       race = a_actor->GetRace();
         auto       base = a_actor->GetActorBase();
         const bool female = base && base->IsFemale();
@@ -412,6 +544,7 @@ namespace BakedTint
         if (auto saved = FromJson(a_saved)) {
             g_baseline = std::move(saved);
             g_saved = a_saved;
+            std::tie(g_w, g_h) = DrawSize(TexturePath(g_baseline->file));  // 0.5.38: drawn at the file's own size
             if (!OnBaseline(race, female)) {
                 logger::info("BakedTint: {} - its baked colours ({}, {} {}) wait: it is on another race / sex now", g_who, g_baseline->file,
                     g_baseline->race, g_baseline->female ? "female" : "male");
@@ -466,10 +599,32 @@ namespace BakedTint
             sum += std::fabs(rec[i] - g_base[i]);
         }
         const double diff = rec.empty() ? 0.0 : sum / static_cast<double>(rec.size());
-        g_on = diff > kDiffOn;
+        // 0.5.12: blocks whose mean difference is clearly visible (local makeup the record layers don't make)
+        std::size_t blocks = 0;
+        float       worst = 0.0f;
+        if (rec.size() == g_base.size()) {
+            for (std::size_t by = 0; by + kBlock <= g_h; by += kBlock) {
+                for (std::size_t bx = 0; bx + kBlock <= g_w; bx += kBlock) {
+                    double bsum = 0.0;
+                    for (std::size_t y = by; y < by + kBlock; ++y) {
+                        for (std::size_t x = bx; x < bx + kBlock; ++x) {
+                            const auto i = (y * g_w + x) * 3;
+                            bsum += std::fabs(rec[i] - g_base[i]) + std::fabs(rec[i + 1] - g_base[i + 1]) + std::fabs(rec[i + 2] - g_base[i + 2]);
+                        }
+                    }
+                    const auto bmean = static_cast<float>(bsum / static_cast<double>(kBlock * kBlock * 3));
+                    worst = (std::max)(worst, bmean);
+                    if (bmean > kBlockOn) {
+                        ++blocks;
+                    }
+                }
+            }
+        }
+        g_on = diff > kDiffOn || blocks >= kBlocksOn;
         const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        logger::info("BakedTint: {} - its colours file {} vs its {} colour layers drawn the game's way: mean difference {:.3f} -> {} ({} masks, {} x {}, {:.0f} ms)",
-            g_who, file, entries.size(), diff,
+        logger::info("BakedTint: {} - its colours file {} vs its {} colour layers drawn the game's way: mean difference {:.3f}, {} block(s) "
+                     "clearly different (worst {:.3f}) -> {} ({} masks, {} x {}, {:.0f} ms)",
+            g_who, file, entries.size(), diff, blocks, worst,
             g_on ? "the file does NOT match its layers: colour edits are drawn on top of the file" : "matches: the game's render is used", g_masks.size(), g_w,
             g_h, ms);
         if (!g_on) {
@@ -478,6 +633,29 @@ namespace BakedTint
         }
         g_baseline = MakeBaseline(file, entries, race, female);  // 0.5.26: kept for a race / sex round trip and Done
         g_saved = ToJson(*g_baseline);
+        // 0.5.38: compared at the game's size; edits are drawn at the file's own size (Mjoll 1024 x 1024)
+        if (const auto size = DrawSize(TexturePath(file)); size.first != g_w || size.second != g_h) {
+            std::tie(g_w, g_h) = size;
+            g_base.clear();
+            g_masks.clear();
+            if (!UseBaseline(entries)) {
+                g_baseline.reset();
+                g_saved = nullptr;
+                End();
+                return;
+            }
+            logger::info("BakedTint: {} - colour edits drawn at its colours file's own size {} x {}", g_who, g_w, g_h);
+        }
+    }
+
+    bool DrawSizeFor(RE::TESRace* a_race, bool a_female, std::uint32_t& a_w, std::uint32_t& a_h)
+    {
+        if (!OnBaseline(a_race, a_female) || g_w == 0 || g_h == 0) {
+            return false;
+        }
+        a_w = g_w;
+        a_h = g_h;
+        return true;
     }
 
     bool Active() { return g_on; }
@@ -509,9 +687,20 @@ namespace BakedTint
             }
             g_on = true;
         }
-        std::vector<float> img = g_base;
-        int                changed = 0;
-        std::string        names;  // 0.5.27: which layers count as changed (first log)
+        // 0.5.58 (user video 2026-12-10 12-22-22: still a small hitch per colour step, 38 ms at 4096): the changed layers are
+        // collected first, then ONE pass on all cores takes each pixel of the file, puts every changed layer on it and writes the
+        // final bytes (was: copy the file, one full pass per layer, then a conversion pass - each 200 MB at 4096)
+        struct Op
+        {
+            const std::vector<float>* mask;
+            bool                      skin;   // Skin Tone: the file re-tinted by new / old colour (its other layers kept)
+            float                     c[3];   // new colour
+            float                     oc[3];  // Skin Tone: old colour
+            float                     a;      // alpha
+        };
+        std::vector<Op> ops;
+        int             changed = 0;
+        std::string     names;  // 0.5.27: which layers count as changed (first log)
         for (std::size_t n = 0; n < entries.size(); ++n) {
             auto e = entries[n];
             if (!e || !Changed(e, g_orig[n])) {
@@ -524,33 +713,70 @@ namespace BakedTint
                     e->alpha, g_orig[n].alpha);
             }
             const auto* m = Mask(e->texture);
-            if (!m) {
+            if (!m || m->size() * 3 != g_base.size()) {
                 continue;
             }
-            const float c[3] = { e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f };
             const auto& o = g_orig[n];
-            if (e->type == kSkinTone && e->texture == o.texture && o.alpha > 0.0f) {
-                // Skin Tone: the file re-tinted by new / old colour where the skin mask is (its other layers kept)
-                const float oc[3] = { o.r, o.g, o.b };
-                for (std::size_t i = 0; i < m->size(); ++i) {
-                    const float w = (*m)[i] * std::max(e->alpha, o.alpha);
-                    for (int k = 0; k < 3; ++k) {
-                        auto&       v = img[i * 3 + k];
-                        const float shifted = oc[k] > 0.02f ? v * (c[k] / oc[k]) : v + (c[k] - oc[k]);
-                        v = v * (1.0f - w) + shifted * w;
-                    }
-                }
-                continue;
+            Op op{ m, e->type == kSkinTone && e->texture == o.texture && o.alpha > 0.0f, { e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f },
+                { o.r, o.g, o.b }, e->alpha };
+            if (op.skin) {
+                op.a = std::max(e->alpha, o.alpha);
             }
-            for (std::size_t i = 0; i < m->size(); ++i) {
-                const float w = (*m)[i] * e->alpha;
-                for (int k = 0; k < 3; ++k) {
-                    auto& v = img[i * 3 + k];
-                    v = v * (1.0f - w) + c[k] * w;
-                }
-            }
+            ops.push_back(op);
         }
-        if (!Upload(img, a_target)) {
+        // one pixel: the file's colour with every changed layer on it
+        auto pixel = [&](std::size_t a_i, float (&a_v)[3]) {
+            a_v[0] = g_base[a_i * 3 + 0];
+            a_v[1] = g_base[a_i * 3 + 1];
+            a_v[2] = g_base[a_i * 3 + 2];
+            for (const auto& op : ops) {
+                const float w = (*op.mask)[a_i] * op.a;
+                if (w <= 0.0f) {
+                    continue;
+                }
+                for (int k = 0; k < 3; ++k) {
+                    auto& v = a_v[k];
+                    const float to = op.skin ? (op.oc[k] > 0.02f ? v * (op.c[k] / op.oc[k]) : v + (op.c[k] - op.oc[k])) : op.c[k];
+                    v = v * (1.0f - w) + to * w;
+                }
+            }
+        };
+        const std::size_t pixels = g_base.size() / 3;
+        bool              bgr = false;
+        bool              uploaded = false;
+        if (auto tex = ByteTarget(a_target, bgr)) {
+            static std::vector<std::uint8_t> bytes;  // kept between renders
+            bytes.resize(pixels * 4);
+            InParts(pixels, [&](std::size_t a_from, std::size_t a_to) {
+                float v[3];
+                for (std::size_t i = a_from; i < a_to; ++i) {
+                    pixel(i, v);
+                    auto*      px = bytes.data() + i * 4;
+                    const auto r = static_cast<std::uint8_t>(std::clamp(v[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    const auto g = static_cast<std::uint8_t>(std::clamp(v[1], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    const auto b = static_cast<std::uint8_t>(std::clamp(v[2], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    px[0] = bgr ? b : r;
+                    px[1] = g;
+                    px[2] = bgr ? r : b;
+                    px[3] = 255;
+                }
+            });
+            uploaded = UploadBytes(tex, bytes);
+        } else {
+            static std::vector<float> img;  // other formats: the float image + Upload's conversion, as before
+            img.resize(g_base.size());
+            InParts(pixels, [&](std::size_t a_from, std::size_t a_to) {
+                float v[3];
+                for (std::size_t i = a_from; i < a_to; ++i) {
+                    pixel(i, v);
+                    img[i * 3 + 0] = v[0];
+                    img[i * 3 + 1] = v[1];
+                    img[i * 3 + 2] = v[2];
+                }
+            });
+            uploaded = Upload(img, a_target);
+        }
+        if (!uploaded) {
             g_baseline.reset();
             End();
             return false;
@@ -558,6 +784,60 @@ namespace BakedTint
         if (!std::exchange(g_logged, true)) {
             logger::info("BakedTint: colour edit drawn on top of its colours file ({} layer(s) changed{}) - logged once", changed,
                 names.empty() ? "" : ":" + names);
+        }
+        return true;
+    }
+
+    bool BodyColor(RE::Actor* a_actor, void* a_list, RE::TESRace* a_race, bool a_female, std::uint8_t (&a_rgb)[3])
+    {
+        if (!a_actor || a_actor->GetFormID() != g_whoId || !g_baseline || !OnBaseline(a_race, a_female)) {
+            return false;
+        }
+        const auto entries = Entries(a_list);
+        if (g_base.empty() && !UseBaseline(entries)) {
+            return false;
+        }
+        // its skin in the file: the neck strip at the bottom middle of the face tint (rows 88-97 %, columns 35-65 %), median
+        std::array<std::vector<float>, 3> ch;
+        for (std::size_t y = g_h * 88 / 100; y < g_h * 97 / 100; ++y) {
+            for (std::size_t x = g_w * 35 / 100; x < g_w * 65 / 100; ++x) {
+                const auto i = (y * g_w + x) * 3;
+                for (int k = 0; k < 3; ++k) {
+                    ch[k].push_back(g_base[i + k]);
+                }
+            }
+        }
+        if (ch[0].empty()) {
+            return false;
+        }
+        float neck[3]{};
+        for (int k = 0; k < 3; ++k) {
+            auto mid = ch[k].begin() + static_cast<std::ptrdiff_t>(ch[k].size() / 2);
+            std::nth_element(ch[k].begin(), mid, ch[k].end());
+            neck[k] = *mid;
+        }
+        // its Skin Tone at the open vs now (the same new / old ratio the face gets)
+        float was[3] = { -1.0f, -1.0f, -1.0f }, now[3] = { -1.0f, -1.0f, -1.0f };
+        for (std::size_t n = 0; n < entries.size() && n < g_orig.size(); ++n) {
+            if (entries[n] && entries[n]->type == kSkinTone && g_orig[n].alpha > 0.0f) {
+                was[0] = g_orig[n].r, was[1] = g_orig[n].g, was[2] = g_orig[n].b;
+                now[0] = entries[n]->red / 255.0f, now[1] = entries[n]->green / 255.0f, now[2] = entries[n]->blue / 255.0f;
+                break;
+            }
+        }
+        // the strip is far from its Skin Tone: not skin (another UV layout, paint) - the Skin Tone stays the body colour
+        float off = 0.0f;
+        for (int k = 0; k < 3 && was[0] >= 0.0f; ++k) {
+            off = (std::max)(off, std::fabs(neck[k] - was[k]));
+        }
+        if (was[0] < 0.0f || off > 0.35f) {
+            logger::info("BakedTint: {} - its colours file's neck {:.2f} {:.2f} {:.2f} is not its skin (Skin Tone {:.2f} {:.2f} {:.2f}) - body colour from the Skin Tone",
+                g_who, neck[0], neck[1], neck[2], was[0], was[1], was[2]);
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float v = was[k] > 0.02f ? neck[k] * (now[k] / was[k]) : neck[k] + (now[k] - was[k]);
+            a_rgb[k] = static_cast<std::uint8_t>(std::clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
         }
         return true;
     }

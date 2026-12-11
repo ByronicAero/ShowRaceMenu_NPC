@@ -15,10 +15,13 @@
 //    gave up; now it waits while RaceMenu / a session is open or the queue still has actors (10 min at most), and makes
 //    ONE save for every NPC edited meanwhile. (c) a save the game refused (8 s, none seen) is asked for once more.
 
+// 0.5.11 (user): SaveForUninstall - Uninstall Mod's save after its "Done" (kept as the user's, not in the last-3 list).
+
 #include "AutoSave.h"
 
 #include "Edit.h"
 #include "Hotkey.h"
+#include "Logging.h"
 #include "Papyrus.h"
 #include "RealMenu.h"
 
@@ -35,6 +38,7 @@ namespace AutoSave
         std::string       g_who;                  // the NPC(s) the save is for (log), main thread
         std::atomic<bool> g_scheduled{ false };   // 0.5.9: a save is on its way (waiting / requested) - one at a time
         bool              g_retried = false;      // 0.5.9: the game refused once, asked again (main thread)
+        std::atomic<bool> g_forUninstall{ false };  // 0.5.11: the save on its way is Uninstall Mod's (kept, not in the list)
         constexpr int     kQueueWaitMax = 600;    // 0.5.9: seconds to wait for RaceMenu / its queue (10 min)
 
         void SaveWhenFree(int a_tries, int a_queueWait);  // below
@@ -85,9 +89,9 @@ namespace AutoSave
                 std::error_code ec;
                 const auto      file = folder / (a_name + ext);
                 if (std::filesystem::remove(file, ec)) {
-                    logger::info("AutoSave: old save {} deleted", file.filename().string());
+                    logger::info("AutoSave: old save {} deleted", PathText(file.filename()));
                 } else if (ec) {
-                    logger::warn("AutoSave: could not delete {} ({})", file.string(), ec.message());
+                    logger::warn("AutoSave: could not delete {} ({})", PathText(file), ec.message());
                 }
             }
         }
@@ -136,6 +140,7 @@ namespace AutoSave
                 logger::warn("AutoSave: the game made no save after Done on {} (asked twice; saving not allowed now?) - save yourself", g_who);
                 g_who.clear();
                 g_retried = false;
+                g_forUninstall = false;  // 0.5.11
                 g_scheduled = false;
             });
         }
@@ -146,12 +151,12 @@ namespace AutoSave
         {
             std::error_code ec;
             for (const auto& entry : std::filesystem::directory_iterator("Data/SKSE/Plugins/CharGen/Exported", ec)) {
-                const auto name = entry.path().filename().string();
+                const auto name = PathText(entry.path().filename());
                 // 0.5.9: own looks only (Switch / Undo / Clean files never have a .dds)
                 if (!name.starts_with("SRMNPC_") || entry.path().extension() != ".jslot" || !RealMenu::IsOwnLookFile(name)) {
                     continue;
                 }
-                std::ifstream dds("Data/Textures/CharGen/Exported/" + entry.path().stem().string() + ".dds", std::ios::binary);
+                std::ifstream dds("Data/Textures/CharGen/Exported/" + PathText(entry.path().stem()) + ".dds", std::ios::binary);
                 if (!dds) {
                     return true;
                 }
@@ -170,7 +175,7 @@ namespace AutoSave
                 After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries, a_queueWait + 1); });
                 return;
             }
-            const bool busy = raceMenu || !ui || ui->GameIsPaused() || (a_tries > 10 && LookFilesPending());  // up to 10 s for the look's .dds
+            const bool busy = raceMenu || !ui || ui->GameIsPaused() || (a_tries > 10 && !g_forUninstall && LookFilesPending());  // up to 10 s for the look's .dds (0.5.11: not for Uninstall Mod)
             if (busy) {
                 if (a_tries > 0) {
                     After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries - 1, a_queueWait); });
@@ -178,6 +183,7 @@ namespace AutoSave
                     logger::warn("AutoSave: the game stayed busy (menu / RaceMenu work) - no save after Done on {}", g_who);
                     g_who.clear();
                     g_retried = false;
+                    g_forUninstall = false;  // 0.5.11
                     g_scheduled = false;
                 }
                 return;
@@ -207,10 +213,24 @@ namespace AutoSave
         }
     }
 
+    void SaveForUninstall()
+    {
+        SKSE::GetTaskInterface()->AddTask([]() {
+            g_forUninstall = true;
+            if (g_who.find("Uninstall Mod") == std::string::npos) {
+                g_who += (g_who.empty() ? "" : ", ") + std::string("Uninstall Mod");
+            }
+            if (!g_scheduled.exchange(true)) {
+                g_retried = false;
+                After(500, []() { SaveWhenFree(600, 0); });  // waits while this mod's window / a menu pauses the game
+            }
+        });
+    }
+
     void OnGameSaved(const std::string& a_name)
     {
         // 0.5.18: Game.RequestSave makes a "Save<n>_..." file - an Autosave / Quicksave is the game's, not ours
-        const auto file = std::filesystem::path(a_name).filename().string();
+        const auto file = PathText(std::filesystem::path(a_name).filename());
         if (_strnicmp(file.c_str(), "Autosave", 8) == 0 || _strnicmp(file.c_str(), "Quicksave", 9) == 0) {
             return;
         }
@@ -228,6 +248,11 @@ namespace AutoSave
         g_who.clear();  // 0.5.9: the next Done starts a new save
         g_retried = false;
         g_scheduled = false;
+        if (g_forUninstall.exchange(false)) {  // 0.5.11: yours to keep - never deleted by this mod
+            Logging::NoteUninstallSaved();
+            RE::DebugNotification("ShowRaceMenu NPC: game saved - you can remove the mod now");
+            return;
+        }
         Remember(name);
         RE::DebugNotification("ShowRaceMenu NPC: game saved (NPC edit kept)");
     }

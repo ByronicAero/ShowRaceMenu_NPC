@@ -17,6 +17,8 @@
 // value, the colour on her hair / brow meshes (HairTint), body colour read from the body mesh (not a paint shape).
 // 0.4.254 (Docs/oskin-structure.md 7.1): `Skin3D:` dump - every skin / eye mesh of her 3D (head vs body: texture set,
 // loaded textures, face tint, body colour) + a compare line; at open, Skin Texture, Erin extra preset, Done, resets.
+// 0.5.20: + each body skin shape's render settings (shine, glow, alpha, flags) and every SHOWN paint shape (Chooey body colour hunt).
+// 0.5.88: diagnostic - RaceMenu.psc's copy of the player's colours read every 0.1 s for 6 s after a load (changes logged).
 // Off: set kOn = false.
 
 #include "SkinTrace.h"
@@ -283,6 +285,69 @@ namespace SkinTrace
                 diff.empty() ? std::string("same as live") : "DIFFERS from live at " + diff);
         }
 
+        // 0.5.88 (user screenshot 2026-12-11 07:19: the player's colours lost within 2 s of a load - RaceMenu's copy good at the
+        // load, race defaults 2 s later, the guard had run): diagnostic. Main thread: a short text of the copy (count, visible,
+        // layer 0, type 0) and of the live list (count, visible, layer 0).
+        std::string CopyAndLiveShort()
+        {
+            std::vector<Tint> copy;
+            std::int32_t      type0 = -1;
+            std::string       out = "copy not found";
+            if (RaceMenuCopy(copy, type0)) {
+                int visible = 0;
+                for (const auto& x : copy) {
+                    visible += (x.argb >> 24) != 0;
+                }
+                out = std::format("copy {} visible {} layer0 {} type0 {}", copy.size(), visible,
+                    copy.empty() ? std::string("-") : std::format("{:08X}", copy.front().argb), type0);
+            }
+            auto player = RE::PlayerCharacter::GetSingleton();
+            if (player) {
+                int           visible = 0;
+                std::uint32_t first = 0;
+                bool          haveFirst = false;
+                auto list = reinterpret_cast<RE::BSTArray<TintMaskRaw*>*>(reinterpret_cast<std::byte*>(player) + kPlayerTintList);  // like LogPlayer
+                for (auto mask : *list) {
+                    if (!mask) {
+                        continue;
+                    }
+                    const auto a = static_cast<std::uint32_t>(std::clamp(mask->alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    visible += a != 0;
+                    if (!haveFirst) {
+                        haveFirst = true;
+                        first = a << 24 | std::uint32_t(mask->red) << 16 | std::uint32_t(mask->green) << 8 | mask->blue;
+                    }
+                }
+                out += std::format(" | live {} visible {} layer0 {}", list->size(), visible,
+                    haveFirst ? std::format("{:08X}", first) : std::string("-"));
+            }
+            return out;
+        }
+
+        // 0.5.88 diagnostic: every 0.1 s for 6 s after a load the copy is read on the main thread; each change is logged with
+        // its time since the load (what else ran then: the log lines around it).
+        void WatchCopyAfterLoad()
+        {
+            auto last = std::make_shared<std::string>();
+            std::thread([last]() {
+                const auto start = std::chrono::steady_clock::now();
+                for (int step = 1; step <= 60; ++step) {
+                    std::this_thread::sleep_until(start + std::chrono::milliseconds(100 * step));
+                    SKSE::GetTaskInterface()->AddTask([last, step]() {
+                        try {
+                            auto now = CopyAndLiveShort();
+                            if (now != *last) {
+                                logger::info("Skin: PLAYER copy watch +{:.1f} s after a load: {}{}", step / 10.0, now,
+                                    last->empty() ? " (first read)" : " (CHANGED)");
+                                *last = std::move(now);
+                            }
+                        } catch (...) {
+                        }
+                    });
+                }
+            }).detach();
+        }
+
         // " | record ..." part: her TESNPC tint layers and body colour (what a head rebuild / 3D load uses).
         std::string RecordPart(RE::Actor* a_actor)
         {
@@ -470,7 +535,7 @@ namespace SkinTrace
                         static_cast<int>(c.blue * 255.0f + 0.5f));
                 }
                 const char* tex = mat && mat->textureSet ? mat->textureSet->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr;
-                std::string file = tex && *tex ? std::filesystem::path(tex).filename().string() : "-";
+                std::string file = tex && *tex ? PathText(std::filesystem::path(tex).filename()) : "-";
                 // 0.4.240 (UBE brows light while the brow mesh is dark-tinted): drawing details for brow meshes - material
                 // alpha, alpha property, skinning, world position + size, vertex data size
                 std::string extra;
@@ -619,6 +684,25 @@ namespace SkinTrace
         logger::info("{}", line);
     }
 
+    namespace
+    {
+        // 0.5.20 diagnostic (user 2026-12-09, Chooey's Eudora: body colour off after any RaceMenu session, Reset NPC fixes
+        // it; textures + tint colour identical in the log): a skin shape's render settings - shine (specular colour / scale /
+        // glossiness), glow (emissive colour x mult), alpha, rim / subsurface, shader flags, the loaded subsurface /
+        // specular maps and alpha blending.
+        std::string RenderPart(RE::BSGeometry* a_geo, RE::BSLightingShaderProperty* a_shader, RE::BSLightingShaderMaterialBase* a_mat)
+        {
+            const auto& sc = a_mat->specularColor;
+            const auto  glow = a_shader->emissiveColor ? Rgb(*a_shader->emissiveColor) : std::string("-");
+            auto        alphaProp = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kProperty].get();
+            return std::format(" | shine {} x{:.2f} gloss {:.1f} | glow {} x{:.2f} | alpha {:.2f}/{:.2f} rim {:.2f} sss {:.2f} | flags {:016X} | "
+                               "loaded sk/s {} | blend {}",
+                Rgb(sc), a_mat->specularColorScale, a_mat->specularPower, glow, a_shader->emissiveMult, a_mat->materialAlpha,
+                a_shader->alpha, a_mat->rimLightPower, a_mat->subSurfaceLightRolloff, a_shader->flags.underlying(),
+                TexName(a_mat->specularBackLightingTexture.get()), alphaProp ? "yes" : "no");
+        }
+    }
+
     void Dump3D(RE::Actor* a_actor, std::string_view a_moment)
     {
         if (!kOn || !a_actor) {
@@ -661,6 +745,16 @@ namespace SkinTrace
             const std::string_view name = a_geo->name.c_str() ? a_geo->name.c_str() : "";
             if (name.find("[Ovl") != std::string_view::npos || name.find("[SOvl") != std::string_view::npos) {
                 ++overlays;  // RaceMenu paint shapes: copies of the skin under them
+                if (!a_geo->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {  // 0.5.20: a shown one, with its settings
+                    auto        set = mat->textureSet.get();
+                    std::string colour = "-";
+                    if (feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+                        colour = Rgb(static_cast<RE::BSLightingShaderMaterialFacegenTint*>(mat)->tintColor);
+                    }
+                    logger::info("Skin3D:   paint '{}' shown | d={} loaded {} | colour {}{}", name,
+                        ShortPath(set ? set->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr), TexName(mat->diffuseTexture.get()),
+                        colour, RenderPart(a_geo, shader, mat));
+                }
                 return RE::BSVisit::BSVisitControl::kContinue;
             }
             const bool  head = IsUnder(a_geo, faceNode);
@@ -685,6 +779,7 @@ namespace SkinTrace
             } else {
                 const auto colour = Rgb(static_cast<RE::BSLightingShaderMaterialFacegenTint*>(mat)->tintColor);
                 line += " | colour " + colour;
+                line += RenderPart(a_geo, shader, mat);  // 0.5.20
                 if (!head && !hidden && bodyFolder == "-") {
                     bodyFolder = FolderOf(diffuse);
                     bodyColour = colour;
@@ -713,7 +808,7 @@ namespace SkinTrace
         }).detach();
     }
 
-    void LogPlayer(std::string_view a_moment)
+    void LogPlayer(std::string_view a_moment, bool a_with3D)
     {
         auto player = RE::PlayerCharacter::GetSingleton();
         if (!kOn || !player) {
@@ -736,7 +831,12 @@ namespace SkinTrace
             const auto& b = base->bodyTintColor;
             line += std::format(" | body QNAM {:02X}{:02X}{:02X}", b.red, b.green, b.blue);
         }
-        line += std::format(" | face tint {}", TexName(FaceTint(FaceOf(player))));
+        auto ui = RE::UI::GetSingleton();
+        if (a_with3D && player->Is3DLoaded() && !(ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))) {  // 0.5.61: not mid-load
+            line += std::format(" | face tint {}", TexName(FaceTint(FaceOf(player))));
+        } else {
+            line += " | face tint not read (3D not rebuilt yet)";
+        }
         logger::info("{}", line);
     }
 
@@ -748,6 +848,7 @@ namespace SkinTrace
         for (int s : { 2, 10, 20 }) {
             PlayerLater(std::format("{} s after a load", s), s);
         }
+        WatchCopyAfterLoad();  // 0.5.88 diagnostic
     }
 
     void Soon(std::function<void()> a_fire, int a_delayMs)
