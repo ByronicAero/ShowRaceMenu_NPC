@@ -13962,6 +13962,67 @@ namespace RealMenu
         }
     }
 
+    namespace
+    {
+        // 0.5.96 (user 2026-12-11: a frozen actor should be let go when you go to a new cell): the area the player is in - its
+        // interior cell, else its worldspace (walking over exterior cell borders is the same area). 0 = none.
+        RE::FormID PlayerArea()
+        {
+            auto player = RE::PlayerCharacter::GetSingleton();
+            auto cell = player ? player->GetParentCell() : nullptr;
+            if (!cell) {
+                return 0;
+            }
+            if (cell->IsInteriorCell()) {
+                return cell->GetFormID();
+            }
+            auto world = player->GetWorldspace();
+            return world ? world->GetFormID() : cell->GetFormID();
+        }
+
+        RE::FormID g_freezeArea = 0;  // 0.5.96: the area the freezes were made in (main thread)
+
+        // 0.5.96: every actor frozen with the hotkey let go (the hold RaceMenu keeps on its actor stays). Main thread.
+        void ReleaseFrozen(std::string_view a_why)
+        {
+            if (g_frozen.empty()) {
+                return;
+            }
+            int released = 0;
+            for (const auto id : g_frozen) {
+                auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (!actor || (g_active && g_holdNpc && g_holdNpc.get().get() == actor)) {
+                    continue;
+                }
+                HoldFn::ClearKeepOffsetFromActor(actor);
+                HoldFn::SetDontMove(actor, false);
+                ++released;
+            }
+            logger::info("RealMenu: {} actor(s) frozen with the hotkey let go ({})", released, a_why);
+            g_frozen.clear();
+        }
+
+        // 0.5.96: the player entered a cell - another area (interior <-> exterior, another interior or worldspace) lets the
+        // frozen actors go.
+        class FreezeCellSink : public RE::BSTEventSink<RE::BGSActorCellEvent>
+        {
+        public:
+            RE::BSEventNotifyControl ProcessEvent(const RE::BGSActorCellEvent* a_event, RE::BSTEventSource<RE::BGSActorCellEvent>*) override
+            {
+                if (a_event && a_event->flags.get() == RE::BGSActorCellEvent::CellFlag::kEnter) {
+                    SKSE::GetTaskInterface()->AddTask([]() {
+                        const auto area = PlayerArea();
+                        if (!g_frozen.empty() && area != 0 && area != g_freezeArea) {
+                            ReleaseFrozen("you went to another area");
+                        }
+                        g_freezeArea = area;
+                    });
+                }
+                return RE::BSEventNotifyControl::kContinue;
+            }
+        };
+    }
+
     // 0.5.39 (user 2026-12-10: 'hard to target the NPC because they keep walking'): Freeze NPC Toggle hotkey - the same
     // hold RaceMenu NPC uses at open (move goal = its own spot + DontMove, idle action stopped, default idle), kept until
     // the key is pressed again on it (a RaceMenu session on it does not let it go). Main thread. True = frozen now.
@@ -13991,6 +14052,12 @@ namespace RealMenu
         HoldFn::KeepOffsetFromActor(a_npc, self, zero, zero, 20.0f, 10.0f);
         HoldFn::SetDontMove(a_npc, true);
         g_frozen.insert(id);
+        g_freezeArea = PlayerArea();  // 0.5.96: let go when you go to another area
+        static FreezeCellSink sink;
+        static bool           listening = false;
+        if (auto player = RE::PlayerCharacter::GetSingleton(); player && !std::exchange(listening, true)) {
+            player->AsBGSActorCellEventSource()->AddEventSink(&sink);
+        }
         logger::info("RealMenu: {} frozen (Freeze NPC Toggle hotkey) - move goal = its own spot + DontMove", a_npc->GetDisplayFullName());
         return true;
     }

@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.10. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.96. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -33,7 +33,7 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 | Lazy Followers NG | 1.5.5 | edits are saved into the follower's preset; Reset Lazy Follower; inventory hooks shared |
 | UBE 2.0 | U.0.7 | UBE face texture set kept right on race changes / resets |
 | Erin Race | 1.4.28 | Erin skin / eyes / parts on a switch to Erin, Erin positioner sliders on the NPC |
-| High Poly Head | 1.4 | head part swaps (old mesh taken off) |
+| High Poly Head | 1.4 | head part swaps (old mesh taken off); its extra sliders (list only in its BSA) read by RaceMenu |
 | RaceMenu Enhancer (needs FLICK) | 3.0.2 | camera and idle buttons on the NPC (the pause button still pauses you) |
 | The New Gentleman | 4.2.7 | genital size / addon per NPC, kept per race + sex; covered under clothes after a race / sex change |
 | Expressive Facegen Morphs | 1.0 | edited NPC heads keep the vanilla head shape (no head through vanilla hair) |
@@ -49,8 +49,10 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotkey):
 
 - **Logging page**
-  - Actors list: scan nearby actors, search, filters (Sex / Race - also RaceMenu Races / Relations / Location / Mod; Ctrl / Shift + click
-    for several values, right-click to exclude, several allowed), **Hide Generic Names** (actors sharing a generic name), **Modified** tab (NPCs you edited and saved with Done).
+  - Actors list: tabs **Scan** (nearby), **Find** (every actor and NPC record), **Recent** (last 30 edited / picked),
+    **Modified** (NPCs you edited and saved with Done); a search box per tab; filters (Sex / Race - also RaceMenu Races / Relations /
+    Location / Mod; Ctrl / Shift + click for several values, right-click to exclude, several allowed) - kept between games;
+    **Hide Generic Names** (actors sharing a generic name).
     Each filter value shows its count (`Ally (4)`); click a column header to sort by it (again = reverse).
     State column: red **Mis.** when an edited look uses parts / textures whose mod is no longer installed.
     Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC (several at once), Teleport to Me / to Actor,
@@ -63,8 +65,10 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
   - **Plugin status**: version, every warning / error since the game started (also missing parts of edited looks),
     which of the mods above are installed.
 - **Hotkeys page** (each with Clear): Open Window (also inside RaceMenu), Show RaceMenu (yourself), Open Inventory (the NPC
-  under the crosshair), Equip / Unequip Key, Show RaceMenu on NPC, Reset NPC, Stop RaceMenu Queue, and under **Hotkeys when
-  RaceMenu is Open** (yours or an NPC's): **Reset Look** (back to the look
+  under the crosshair), Equip / Unequip Key, Show RaceMenu on NPC, Reset NPC, Stop RaceMenu Queue,
+  **Freeze NPC Toggle** (the NPC in front of you stands still - easier to target; let go again when you go to another area:
+  through a door / load screen or into another worldspace),
+  and under **Hotkeys when RaceMenu is Open** (yours or an NPC's): **Outfit Toggle**, **Helmet Toggle**, **Reset Look** (back to the look
   the menu opened with, menu stays open), **Leave** (same, then the menu closes), **Default Race/Sex Reset** (the race +
   sex on now back to that race's defaults), **Undo / Redo** (up to 100 steps per session).
 
@@ -73,10 +77,25 @@ Inside the menu:
 - Face sliders, Eye Shape / Nose Type / Mouth Shape, Weight, colours, makeup, paints and body scales move the NPC live.
 - Race / sex changes keep each race's own look (also after Done, in the save).
 - Presets load onto the NPC.
-- NPC replacers (tested: Northbourne NPCs, Bijin NPCs SE): the replacer's face, skin, colours and textures are kept.
+- NPC replacers (tested: Northbourne NPCs, Bijin NPCs SE, Chooey's Choice Eudora, Nyrified Riverwood Delphine): the
+  replacer's face, skin, colours and textures are kept; head parts whose mesh is only in the replacer's baked head are taken
+  out of it; RaceMenu's extra sliders (High Poly Head, ECE, Expressions) work on its head; a picked eye sits where the
+  replacer's own eyes sat (also after Done and in the world).
 - Done saves the look: a default NPC gets its own look files (`SRMNPC_<name>_<plugin>_<id>.jslot` + `.dds` in
   `CharGen\Exported`); a Lazy Follower's look goes into its Lazy Followers preset. Reset NPC puts the plugin look back.
 - Each save keeps its own copy of the NPC looks - save after Done (or turn on Auto Save after Done).
+- Your saves stay with your character in the Load menu (RaceMenu on an NPC does not make you a new character).
+
+### Files the mod creates (MO2: in Overwrite)
+
+| Path (in Data) | What | Delete? |
+|---|---|---|
+| `meshes\ShowRaceMenuNPC\morphs.ini`, `expressions.ini` | RaceMenu slider lists (copied from BSAs, Expressions, same-mesh heads) | safe - made again at the next start |
+| `meshes\ShowRaceMenuNPC\Extracted\` | head part meshes taken out of replacers' baked heads | safe - made again at the next start |
+| `meshes\actors\character\facegenmorphs\morphs\ShowRaceMenuNPC\` | Expressions morph files for replacer heads | safe - made again at the next start |
+| `SKSE\Plugins\CharGen\Exported\SRMNPC_*.jslot`, `Textures\CharGen\Exported\SRMNPC_*.dds` | your NPC edits | no - Reset NPC removes them per NPC |
+| `Textures\CharGen\Exported\ShowRaceMenuNPC\` | temporary copies of a face colours file (the game keeps an old picture of a rewritten file in memory) - deleted again automatically | safe |
+| `SKSE\Plugins\ShowRaceMenuNPC\ShowRaceMenuNPC.json` | hotkeys, options, Actors filters | no (your settings) |
 
 Log: `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log` (the previous run: `ShowRaceMenuNPC.old.log`).
 
