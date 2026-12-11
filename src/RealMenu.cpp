@@ -14129,7 +14129,9 @@ namespace RealMenu
 
         // 0.5.39 / 0.5.45: the menu's actor (the NPC in a session, else you) takes off its worn playable armor that a_pick
         // accepts, or puts back what this toggle took off. Main thread. True = off now.
-        bool ToggleWorn(TakenOff& a_taken, std::string_view a_what, const std::function<bool(RE::TESObjectARMO*)>& a_pick)
+        // 0.5.98: a_npcOnly = a non-playable piece counts too when it accepts it (Serana's hood is not playable)
+        bool ToggleWorn(TakenOff& a_taken, std::string_view a_what, const std::function<bool(RE::TESObjectARMO*)>& a_pick,
+            const std::function<bool(RE::TESObjectARMO*)>& a_npcOnly = {})
         {
             auto actor = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton());
             auto equip = RE::ActorEquipManager::GetSingleton();
@@ -14144,7 +14146,8 @@ namespace RealMenu
             std::vector<RE::TESObjectARMO*> worn;
             for (auto& [object, data] : actor->GetInventory([](RE::TESBoundObject& a_o) { return a_o.IsArmor(); })) {
                 auto armor = object ? object->As<RE::TESObjectARMO>() : nullptr;
-                if (armor && data.second && data.second->IsWorn() && armor->GetPlayable() && armor->GetName() && *armor->GetName() && a_pick(armor)) {
+                const bool playable = armor && armor->GetPlayable() && armor->GetName() && *armor->GetName();
+                if (armor && data.second && data.second->IsWorn() && (playable || (a_npcOnly && a_npcOnly(armor))) && a_pick(armor)) {
                     worn.push_back(armor);
                 }
             }
@@ -14167,12 +14170,25 @@ namespace RealMenu
 
     // 0.5.45 (user 2026-12-10): Helmet Toggle hotkey while RaceMenu is open - worn pieces on the head slots (head, hair,
     // circlet, ears: helmets, hoods, circlets) off / back on.
+    // 0.5.98 (user 2026-12-11: a hood did not count - Serana's DLC1SeranaHood is NOT playable, the toggle took playable pieces
+    // only): a non-playable head piece counts when it has the game's head keyword ArmorHelmet (0006C0EE) or ClothingHead
+    // (0010CD11) - not wigs / skin pieces on the same slots, which have neither.
     bool ToggleHelmet()
     {
         using S = RE::BGSBipedObjectForm::BipedObjectSlot;
-        return ToggleWorn(g_helmet, "helmet", [](RE::TESObjectARMO* a_armor) {
-            return a_armor->HasPartOf(S::kHead) || a_armor->HasPartOf(S::kHair) || a_armor->HasPartOf(S::kCirclet) || a_armor->HasPartOf(S::kEars);
-        });
+        return ToggleWorn(
+            g_helmet, "helmet",
+            [](RE::TESObjectARMO* a_armor) {
+                return a_armor->HasPartOf(S::kHead) || a_armor->HasPartOf(S::kHair) || a_armor->HasPartOf(S::kCirclet) || a_armor->HasPartOf(S::kEars);
+            },
+            [](RE::TESObjectARMO* a_armor) {
+                for (std::uint32_t i = 0; a_armor->keywords && i < a_armor->numKeywords; ++i) {
+                    if (auto kw = a_armor->keywords[i]; kw && (kw->GetFormID() == 0x0006C0EE || kw->GetFormID() == 0x0010CD11)) {
+                        return true;
+                    }
+                }
+                return false;
+            });
     }
 
     // 0.5.39: what Outfit Toggle / Helmet Toggle took off goes back on (RaceMenu closing). Main thread.
