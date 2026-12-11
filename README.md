@@ -7,7 +7,7 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.96. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
+**Beta.** Version 0.5.98. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
 yet whether it works fully with other load orders or other versions of the mods below - please report what you find
 (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
@@ -30,7 +30,7 @@ Each has its own handling, used only when that mod is installed - Plugin status 
 
 | Mod | Version (tested) | What the plugin does for it |
 |---|---|---|
-| Lazy Followers NG | 1.5.5 | edits are saved into the follower's preset; Reset Lazy Follower; inventory hooks shared |
+| Lazy Followers NG | 1.5.5 | edits are saved into the follower's preset; Reset Lazy Follower; back on its own race it gets its original look; inventory hooks shared |
 | UBE 2.0 | U.0.7 | UBE face texture set kept right on race changes / resets |
 | Erin Race | 1.4.28 | Erin skin / eyes / parts on a switch to Erin, Erin positioner sliders on the NPC |
 | High Poly Head | 1.4 | head part swaps (old mesh taken off); its extra sliders (list only in its BSA) read by RaceMenu |
@@ -68,14 +68,15 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
   under the crosshair), Equip / Unequip Key, Show RaceMenu on NPC, Reset NPC, Stop RaceMenu Queue,
   **Freeze NPC Toggle** (the NPC in front of you stands still - easier to target; let go again when you go to another area:
   through a door / load screen or into another worldspace),
-  and under **Hotkeys when RaceMenu is Open** (yours or an NPC's): **Outfit Toggle**, **Helmet Toggle**, **Reset Look** (back to the look
+  and under **Hotkeys when RaceMenu is Open** (yours or an NPC's): **Outfit Toggle**, **Helmet Toggle** (helmets, hoods - also NPC-only ones like Serana's -, circlets), **Reset Look** (back to the look
   the menu opened with, menu stays open), **Leave** (same, then the menu closes), **Default Race/Sex Reset** (the race +
   sex on now back to that race's defaults), **Undo / Redo** (up to 100 steps per session).
 
 Inside the menu:
 
 - Face sliders, Eye Shape / Nose Type / Mouth Shape, Weight, colours, makeup, paints and body scales move the NPC live.
-- Race / sex changes keep each race's own look (also after Done, in the save).
+- Race / sex changes keep each race's own look while the menu is open (switch away and back = its edits back). Back on
+  its own race + sex, an NPC (also a Lazy Follower) gets its own look again; another race starts from that race's defaults.
 - Presets load onto the NPC.
 - NPC replacers (tested: Northbourne NPCs, Bijin NPCs SE, Chooey's Choice Eudora, Nyrified Riverwood Delphine): the
   replacer's face, skin, colours and textures are kept; head parts whose mesh is only in the replacer's baked head are taken
