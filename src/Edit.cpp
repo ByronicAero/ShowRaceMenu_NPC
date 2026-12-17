@@ -87,7 +87,7 @@ namespace Edit
         {
             if (!a_actor) {
                 logger::info("Target ({}): no actor there", a_from);
-                RE::DebugNotification("ShowRaceMenu NPC: no actor there");
+                RE::DebugNotification("ShowRaceMenu NPC: no NPC there");
                 return false;
             }
             if (a_actor->IsPlayerRef()) {

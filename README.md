@@ -24,6 +24,12 @@ should load it, but they are not tested - a part whose game code differs turns i
 | SKSE Menu Framework | 3.23 (Nexus file version; it reports 3.8 to plugins) |
 | RaceMenu | 0.4.20 (AE) - only this version (its skee64.dll offsets are checked) |
 
+## Known RaceMenu 0.5.0 bugs
+
+RaceMenu 0.5.0 (the only RaceMenu for Skyrim 1.7) is a beta and has a few bugs of its own: paints don't show up, and
+Export Head doesn't save anything. It happens on your own character too, so it isn't ShowRaceMenu NPC. Your NPC's face
+colours are still saved. If you have RaceMenu 0.5.0, you'll see this note in Plugin Status as well.
+
 ## Optional
 
 Each has its own handling, used only when that mod is installed - Plugin status lists which are found.
@@ -60,17 +66,17 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
   - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
     NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save after Done** - off by default; on: a normal game
     save after RaceMenu on an NPC closes with Done and a change (each save keeps its own NPC looks); only this mod's last 3 are kept.
-  - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Equip / Unequip Key) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
+  - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Inventory Equip Toggle) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
     taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
   - **Plugin status**: version, every warning / error since the game started (also missing parts of edited looks),
     which of the mods above are installed.
-- **Hotkeys page** (each with Clear): Open Window (also inside RaceMenu), Show RaceMenu (yourself), Open Inventory (the NPC
-  under the crosshair), Equip / Unequip Key, Show RaceMenu on NPC, Reset NPC, Stop RaceMenu Queue,
+- **Hotkeys page** (each with Clear): Open Window (also inside RaceMenu), ShowRaceMenu Player (yourself), Open NPC Inventory (the NPC
+  under the crosshair), Inventory Equip Toggle, ShowRaceMenu NPC, Reset NPC, Stop RaceMenu Queue,
   **Freeze NPC Toggle** (the NPC in front of you stands still - easier to target; let go again when you go to another area:
   through a door / load screen or into another worldspace),
-  and under **Hotkeys when RaceMenu is Open** (yours or an NPC's): **Outfit Toggle**, **Helmet Toggle** (helmets, hoods - also NPC-only ones like Serana's -, circlets), **Reset Look** (back to the look
-  the menu opened with, menu stays open), **Leave** (same, then the menu closes), **Default Race/Sex Reset** (the race +
-  sex on now back to that race's defaults), **Undo / Redo** (up to 100 steps per session).
+  and under **Hotkeys when RaceMenu is Open** (yours or an NPC's): **Outfit Toggle**, **Helmet Toggle** (helmets, hoods - also NPC-only ones like Serana's -, circlets), **Reset Current Look** (back to the look
+  the menu opened with, menu stays open), **Leave** (same, then the menu closes),
+  **Undo / Redo** (up to 100 steps per session).
 
 Inside the menu:
 

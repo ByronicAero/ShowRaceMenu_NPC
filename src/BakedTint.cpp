@@ -18,6 +18,8 @@
 // ('srmnpcBakedTint'), a later session starts from it (also when it opens on another race / sex).
 // 0.5.12 (user 2026-12-07, Serana Re-Imagined): also on when 4+ 16 x 16 blocks differ clearly (local makeup) - the mean
 // over the whole face (0.027) hid her eye makeup.
+// 0.5.122 (1.7.104, user 2026-12-17): SaveTexture - Done's face tint read-back + DDS write when skee can't (RaceMenu 0.5.0's
+// export saves nothing).
 
 #include "BakedTint.h"
 
@@ -93,6 +95,7 @@ namespace BakedTint
         nlohmann::ordered_json  g_saved;  // the baseline as written to the look file (kept after End)
         std::string             g_who;    // the actor's name (log)
         RE::FormID              g_whoId = 0;  // 0.5.39: the actor of the baseline (BodyColor)
+        float                   g_bodyOpen[3] = { -1.0f, -1.0f, -1.0f };  // 0.5.103: its body colour (record QNAM) at the open, 0..1
 
         // The list's entries (null entries skipped).
         std::vector<Entry*> Entries(void* a_list)
@@ -123,7 +126,8 @@ namespace BakedTint
         // Reads a .dds through the game's file system (loose or BSA), decodes it to a_w x a_h float RGBA.
         bool Decode(const std::string& a_path, std::uint32_t a_w, std::uint32_t a_h, DirectX::ScratchImage& a_out)
         {
-            RE::BSResourceNiBinaryStream in(a_path);
+            GameFile inFile(a_path);
+            auto& in = *inFile;
             if (!in.good() || !in.stream || in.stream->totalSize == 0) {
                 return false;
             }
@@ -160,7 +164,8 @@ namespace BakedTint
         std::pair<std::uint32_t, std::uint32_t> DrawSize(const std::string& a_path)
         {
             std::uint32_t                w = g_gameW, h = g_gameH;
-            RE::BSResourceNiBinaryStream in(a_path);
+            GameFile inFile(a_path);
+            auto& in = *inFile;
             std::uint8_t                 head[20]{};
             if (in.good() && in.read(head, sizeof(head)) && std::memcmp(head, "DDS ", 4) == 0) {
                 std::uint32_t fh = 0, fw = 0;
@@ -248,8 +253,14 @@ namespace BakedTint
             auto       renderer = RE::BSGraphics::Renderer::GetSingleton();
             const auto lockAt = Addr::Game(kRendererLock);
             const auto unlockAt = Addr::Game(kRendererUnlock);
-            const bool canLock = renderer && Addr::Supported() && std::memcmp(reinterpret_cast<const void*>(lockAt), kLockBytes, sizeof(kLockBytes)) == 0 &&
-                                 std::memcmp(reinterpret_cast<const void*>(unlockAt), kLockBytes, sizeof(kLockBytes)) == 0;
+            // 0.5.109: on 1.5.97 the twin's bytes (add rcx, 0x2790 there)
+            std::uint8_t lockBytes[sizeof(kLockBytes)]{};
+            const auto   hex = Addr::Expect(kRendererLock, "4881C1F027000048FF25");
+            for (std::size_t i = 0; i < sizeof(lockBytes) && 2 * i + 1 < hex.size(); ++i) {
+                lockBytes[i] = static_cast<std::uint8_t>(std::stoi(std::string(hex.substr(2 * i, 2)), nullptr, 16));
+            }
+            const bool canLock = renderer && Addr::Supported() && std::memcmp(reinterpret_cast<const void*>(lockAt), lockBytes, sizeof(lockBytes)) == 0 &&
+                                 std::memcmp(reinterpret_cast<const void*>(unlockAt), lockBytes, sizeof(lockBytes)) == 0;
             if (!canLock) {
                 a_fn();
                 return;
@@ -532,6 +543,13 @@ namespace BakedTint
         }
         g_who = a_actor->GetDisplayFullName();
         g_whoId = a_actor->GetFormID();
+        if (auto npc = a_actor->GetActorBase()) {  // 0.5.103: before the session's ApplyBodyTint changes it
+            g_bodyOpen[0] = npc->bodyTintColor.red / 255.0f;
+            g_bodyOpen[1] = npc->bodyTintColor.green / 255.0f;
+            g_bodyOpen[2] = npc->bodyTintColor.blue / 255.0f;
+        } else {
+            g_bodyOpen[0] = -1.0f;
+        }
         g_w = a_w;
         g_h = a_h;
         g_gameW = a_w;
@@ -830,7 +848,25 @@ namespace BakedTint
         for (int k = 0; k < 3 && was[0] >= 0.0f; ++k) {
             off = (std::max)(off, std::fabs(neck[k] - was[k]));
         }
-        if (was[0] < 0.0f || off > 0.35f) {
+        // 0.5.103 (user video 2026-12-16 01-04-42, Kitana / JGG_Kitana.esp: body light before RaceMenu, dark after just opening
+        // it): its plugin's body colour (QNAM A8866D) IS its baked neck (0.66 0.53 0.43) while its Skin Tone layer is a dark
+        // 473327 the author never used - the strip is its skin after all: the body keeps the record's colour (times the
+        // Skin Tone change, as the face)
+        float offBody = 1.0f;
+        if (g_bodyOpen[0] >= 0.0f) {
+            offBody = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                offBody = (std::max)(offBody, std::fabs(neck[k] - g_bodyOpen[k]));
+            }
+        }
+        if (was[0] >= 0.0f && off > 0.35f && offBody <= 0.10f) {
+            static RE::FormID logged = 0;
+            if (std::exchange(logged, g_whoId) != g_whoId) {
+                logger::info("BakedTint: {} - its colours file's neck {:.2f} {:.2f} {:.2f} is far from its Skin Tone ({:.2f} {:.2f} {:.2f}) but is "
+                             "its record's body colour ({:.2f} {:.2f} {:.2f}) - the body keeps it",
+                    g_who, neck[0], neck[1], neck[2], was[0], was[1], was[2], g_bodyOpen[0], g_bodyOpen[1], g_bodyOpen[2]);
+            }
+        } else if (was[0] < 0.0f || off > 0.35f) {
             logger::info("BakedTint: {} - its colours file's neck {:.2f} {:.2f} {:.2f} is not its skin (Skin Tone {:.2f} {:.2f} {:.2f}) - body colour from the Skin Tone",
                 g_who, neck[0], neck[1], neck[2], was[0], was[1], was[2]);
             return false;
@@ -851,5 +887,55 @@ namespace BakedTint
         g_base.clear();
         g_orig.clear();
         g_masks.clear();
+    }
+
+    // 0.5.122: read back like skee 0.4.20's export (DirectXTex CaptureTexture on the game's device, renderer locked), written
+    // through a file stream (MO2's virtual Data folder sees it like the other files this plugin writes).
+    bool SaveTexture(RE::NiSourceTexture* a_texture, const std::filesystem::path& a_path, std::string& a_error)
+    {
+        auto rd = a_texture ? reinterpret_cast<RE::NiTexture::RendererData*>(a_texture->rendererTexture) : nullptr;
+        auto tex = rd ? rd->texture : nullptr;
+        if (!tex) {
+            a_error = "its face tint has no D3D11 texture";
+            return false;
+        }
+        ID3D11Device*        device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        tex->GetDevice(&device);
+        if (device) {
+            device->GetImmediateContext(&context);
+        }
+        if (!context) {
+            if (device) {
+                device->Release();
+            }
+            a_error = "no D3D11 device context";
+            return false;
+        }
+        DirectX::ScratchImage image;
+        HRESULT               hr = E_FAIL;
+        Locked([&]() { hr = DirectX::CaptureTexture(device, context, tex, image); });
+        context->Release();
+        device->Release();
+        if (FAILED(hr)) {
+            a_error = std::format("reading it back failed ({:08X})", static_cast<std::uint32_t>(hr));
+            return false;
+        }
+        DirectX::Blob blob;
+        hr = DirectX::SaveToDDSMemory(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, blob);
+        if (FAILED(hr) || !blob.GetBufferPointer()) {
+            a_error = std::format("DDS not made ({:08X})", static_cast<std::uint32_t>(hr));
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(a_path.parent_path(), ec);
+        std::ofstream out(a_path, std::ios::binary | std::ios::trunc);
+        out.write(static_cast<const char*>(blob.GetBufferPointer()), static_cast<std::streamsize>(blob.GetBufferSize()));
+        out.close();
+        if (!out) {
+            a_error = "file not written";
+            return false;
+        }
+        return true;
     }
 }

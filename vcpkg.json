@@ -8,7 +8,8 @@
     "minhook",
     "nlohmann-json",
     "rapidcsv",
-    "spdlog"
+    "spdlog",
+    "zlib"
   ],
   "builtin-baseline": "fc3f61366102c1f0d4547c06d03c523bb18c13a7"
 }

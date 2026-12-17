@@ -713,6 +713,16 @@ namespace Probe
                 if (values && count >= 1 && RealMenu::SkipNameEntry(a_method, values + 1, count - 1)) {
                     return;
                 }
+                // 0.5.104: skee's Sculpt tab history entry (CRGNUITask*: InvokeFunction(view, 'AddAction', {id, type, part...}))
+                // -> one RaceMenu Undo step (the panel gets it as usual)
+                if (values && count >= 2 && a_method && std::strcmp(a_method, "AddAction") == 0 && values[1].IsObject() && g_raceSexOpen.load()) {
+                    RE::GFxValue id;
+                    if (values[1].GetMember("id", &id) && id.IsNumber()) {
+                        Original(a_movie, a_method, a_args);
+                        RaceSwitch::NoteSculptAction(static_cast<int>(id.GetNumber()));
+                        return;
+                    }
+                }
                 Original(a_movie, a_method, a_args);
             }
             static inline decltype(&Thunk) Original = nullptr;

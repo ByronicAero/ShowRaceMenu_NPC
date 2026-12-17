@@ -25,6 +25,7 @@ namespace Logging
         std::string race;
         std::string plugin;    // 0.4.219: the plugin of her NPC record (else of her placed reference) - the Actors filter
         std::string pluginLast;  // 0.5.33: the LAST plugin changing her NPC record when it is another one (a replacer) - also matches the Mod filter
+        std::string lookAddon;   // 0.5.102: the last plugin that really changed her look (PluginLooks) - column NPC Addon
         std::string relation;  // 0.4.217: her relationship rank with the player ("Friend", "Ally"...)
         std::string baseId;
         std::string refId;

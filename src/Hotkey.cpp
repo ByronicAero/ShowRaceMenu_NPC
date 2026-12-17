@@ -3,6 +3,10 @@
 // Skin / Preset") and "Reset NPC" (0.4.71; an NPC with no Lazy Followers preset) for that NPC. 0.4.166: "Reset race
 // look" - only while RaceMenu is open (on an NPC; 0.4.167 the player's own too): the look for the race on now back to
 // the menu's start. 0.4.167: "Leave and undo" - race / sex / look back to the menu's start, then the menu closes.
+// 0.5.121 (user 2026-12-17): renamed "Show RaceMenu" -> "ShowRaceMenu Player", "Open Inventory" -> "Open NPC Inventory",
+// "Equip / Unequip Key" -> "Inventory Equip Toggle", "Show RaceMenu on NPC" -> "ShowRaceMenu NPC" (settings ids kept).
+// 0.5.120 (user 2026-12-17): "RaceMenu Default Race/Sex Reset" hotkey removed (Reset Look covers it); "RaceMenu Reset Look"
+// renamed "RaceMenu Reset Current Look" (settings id resetRaceLook kept, so a bound key stays).
 // 0.4.191: "RaceMenu Undo" / "RaceMenu Redo" - one look step back / forward (RaceSwitch::Undo / Redo), menu open only.
 // 0.4.217 (user, like Lazy Followers NG): "Open Window" - the mod's pages in their own window (Menu::ToggleWindow, a UI
 // task); it closes the window whenever pressed, opens it only when a hotkey may fire (Allowed).
@@ -36,18 +40,17 @@ namespace Hotkey
             const char* name;
         };
         constexpr Entry kEntries[] = {
-            { Key::kPlayerMenu, "showRaceMenu", "Show RaceMenu" },
-            { Key::kNpcMenu, "showRaceMenuNpc", "Show RaceMenu on NPC" },
+            { Key::kPlayerMenu, "showRaceMenu", "ShowRaceMenu Player" },  // 0.5.121 names renamed (user; ids kept)
+            { Key::kNpcMenu, "showRaceMenuNpc", "ShowRaceMenu NPC" },
             { Key::kRestore, "restoreOriginal", "Reset NPC" },  // 0.4.177: one reset for both (was "Reset Lazy Follower")
             { Key::kResetNpc, "resetNpc", "Reset NPC (old key)" },
-            { Key::kRaceReset, "resetRaceLook", "RaceMenu Reset Look" },
+            { Key::kRaceReset, "resetRaceLook", "RaceMenu Reset Current Look" },  // 0.5.120 renamed (user; key id kept)
             { Key::kLeaveUndo, "leaveUndo", "RaceMenu Leave" },
-            { Key::kDefaultReset, "defaultRaceReset", "RaceMenu Default Race/Sex Reset" },
             { Key::kUndo, "raceMenuUndo", "RaceMenu Undo" },  // 0.4.191
             { Key::kRedo, "raceMenuRedo", "RaceMenu Redo" },
             { Key::kOpenWindow, "openWindow", "Open Window" },  // 0.4.217
-            { Key::kOpenInventory, "openInventory", "Open Inventory" },  // 0.4.279
-            { Key::kEquipKey, "equipKey", "Equip / Unequip Key" },        // 0.5.7
+            { Key::kOpenInventory, "openInventory", "Open NPC Inventory" },  // 0.4.279
+            { Key::kEquipKey, "equipKey", "Inventory Equip Toggle" },        // 0.5.7
             { Key::kStopQueue, "stopRaceMenuQueue", "Stop RaceMenu Queue" },  // 0.5.8
             { Key::kFreeze, "freezeNpc", "Freeze NPC Toggle" },            // 0.5.39
             { Key::kOutfit, "raceMenuOutfit", "RaceMenu Outfit Toggle" },     // 0.5.39
@@ -272,7 +275,7 @@ namespace Hotkey
                 break;
             case Key::kNpcMenu:
                 if (auto npc = HotkeyNpc()) {
-                    logger::info("Hotkey: Show RaceMenu on NPC");
+                    logger::info("Hotkey: ShowRaceMenu NPC");
                     RealMenu::Open(npc);
                 }
                 break;
@@ -285,7 +288,6 @@ namespace Hotkey
                 break;
             case Key::kRaceReset:  // inside the menu only (Poll)
             case Key::kLeaveUndo:
-            case Key::kDefaultReset:
             case Key::kUndo:
             case Key::kRedo:
             case Key::kOpenWindow:  // 0.4.217: in Poll (it also closes the window)
@@ -305,7 +307,7 @@ namespace Hotkey
                 break;
             case Key::kOpenInventory:  // 0.4.279: the NPC under the crosshair (Poll closes an inventory it opened)
                 if (auto npc = HotkeyNpc()) {
-                    logger::info("Hotkey: Open Inventory");
+                    logger::info("Hotkey: Open NPC Inventory");
                     Inventory::Open(npc);
                 }
                 break;
@@ -387,17 +389,12 @@ namespace Hotkey
                     auto ui = RE::UI::GetSingleton();
                     if (std::ranges::find(fired, Key::kRaceReset) != fired.end() && ui &&
                         ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Reset Look");
+                        logger::info("Hotkey: RaceMenu Reset Current Look");
                         SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::ResetToStartLook(); });  // 0.4.278
                     }
                     if (std::ranges::find(fired, Key::kLeaveUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
                         logger::info("Hotkey: RaceMenu Leave");
                         SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::LeaveAndUndo(); });
-                    }
-                    if (std::ranges::find(fired, Key::kDefaultReset) != fired.end() && ui &&
-                        ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {  // 0.4.180
-                        logger::info("Hotkey: RaceMenu Default Race/Sex Reset");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::DefaultRaceLook(); });
                     }
                     if (std::ranges::find(fired, Key::kUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {  // 0.4.191
                         logger::info("Hotkey: RaceMenu Undo");
@@ -439,7 +436,7 @@ namespace Hotkey
                     }
                     // 0.4.279: Open Inventory again while the inventory it opened is up (the game is paused then) closes it
                     if (std::ranges::find(fired, Key::kOpenInventory) != fired.end() && Inventory::CloseOpened()) {
-                        logger::info("Hotkey: Open Inventory - closed the inventory it opened");
+                        logger::info("Hotkey: Open NPC Inventory - closed the inventory it opened");
                         return;
                     }
                     if (!Allowed()) {
@@ -471,10 +468,10 @@ namespace Hotkey
                 }
             }
         }).detach();
-        logger::info("Hotkey: Equip / Unequip Key: {}", Name(Get(Key::kEquipKey)));  // 0.5.7
-        logger::info("Hotkey reader started (Open Window: {}, Open Inventory: {}, Show RaceMenu: {}, Show RaceMenu on NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Look: {}, RaceMenu Leave: {}, RaceMenu Default Race/Sex Reset: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
+        logger::info("Hotkey: Inventory Equip Toggle: {}", Name(Get(Key::kEquipKey)));  // 0.5.7
+        logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Current Look: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
-            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kDefaultReset)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
+            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
             GetOption(Option::kConfirmSculpt) ? "on" : "off", GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 

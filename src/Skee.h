@@ -1,0 +1,72 @@
+#pragma once
+
+// Skee - 0.5.109 (SE port, user 2026-12-16): the skee64.dll (RaceMenu) addresses the plugin uses, one set per RaceMenu
+// build: 0.4.20 (AE), 0.4.16 (SE 1.5.97) and UBE 2.0's own SE build (0.5.110). The set is picked once by the bytes of skee's SaveJsonPreset; with neither
+// found the 0.4.20 set is returned (every user still checks its bytes, so its feature switches itself off).
+// RVAs: re-notes "skee player reads", Tools\se1597\skee0416.txt, Docs\se-1597-structure.md 2b / 2c.
+// 0.5.114 (1.7.104 port step 1, user 2026-12-16): RaceMenu 0.5.0 beta (version independent, ships skee64.pdb): a 5th set,
+// Docs\ae-1704-structure.md "RaceMenu 0.5.0 skee map".
+
+namespace Skee
+{
+    // One code patch: a race read (disp32 at dispOffset gets the actor's race offset) or a fixed replacement.
+    struct Patch
+    {
+        std::uint32_t rva;
+        const char*   bytes;       // original
+        std::uint8_t  dispOffset;  // race read: where its disp32 is (0 = fixed replacement below)
+        const char*   with;        // fixed replacement, same size
+    };
+
+    // Every address of one skee64 build (RVAs in skee64.dll; 0 = not in this build).
+    struct Set
+    {
+        const char*            name;
+        std::span<const Patch> patches;
+        std::uintptr_t         exportTintRun;  // SKSETaskExportTintMask::Run(task)
+        const char*            exportTintBytes;
+        std::uintptr_t         installFaceOverlay;  // InstallFaceOverlayHook(refr, bool uninstall)
+        const char*            installFaceOverlayBytes;
+        std::uintptr_t         saveJson;  // SaveJsonPreset: 0.4.20 (this, path, Actor*) -> true on error; 0.4.16 (this, path), *thePlayer
+        const char*            saveJsonBytes;
+        bool                   saveHasActor;
+        std::uintptr_t         saveThis;       // its this: 0.4.20 PresetInterface, 0.4.16 FaceMorphInterface
+        std::uintptr_t         presetRef;      // code that names the mapped preset map (checked before reading it)
+        const char*            presetRefBytes;
+        std::uintptr_t         presetListHead;  // the mapped preset map's list head (node +0x10 TESNPC*, +0x18 PresetData*)
+        std::uintptr_t         presetLock;      // its SimpleLock (0: none, 0.4.16)
+        std::uintptr_t         lockFn;          // SimpleLock::Lock
+        const char*            lockFnBytes;
+        std::uintptr_t         addOverlays;  // Papyrus NiOverride.AddOverlays(StaticFunctionTag*, refr)
+        const char*            addOverlaysBytes;
+        std::uintptr_t         hasOverlays;  // OverlayInterface::HasOverlays(this, refr)
+        const char*            hasOverlaysBytes;
+        std::uintptr_t         overlayInterface;
+        std::uintptr_t         readMorphs;  // FaceMorphInterface::ReadMorphs(this, 3 std::string by value)
+        const char*            readMorphsBytes;
+        std::uintptr_t         thePlayer;  // g_thePlayer (pointer to the player slot)
+        // 0.5.111: skee builds whose Overlay / Override interfaces are version 1 (0.4.16, UBE): the paint clear on a race
+        // change calls their own functions (0: use the version 2 interfaces, 0.4.20).
+        std::uintptr_t         revertOverlays;      // OverlayInterface::RevertOverlays(this = overlayInterface, refr, resetDiffuse), immediate
+        std::uintptr_t         revertHeadOverlays;  // OverlayInterface::RevertHeadOverlays(this, refr, resetDiffuse), immediate
+        const char*            revertBytes;         // first bytes of both (same shape)
+        const char*            revertHeadBytes;
+        std::uintptr_t         removeNodeOverrides;  // OverrideInterface::RemoveAllReferenceNodeOverrides(this = overrideObject, key)
+        const char*            removeNodeOverridesBytes;
+        std::uintptr_t         overrideObject;
+        bool                   overridesByHandle;  // key = object handle (0.4.16) / form ID (UBE)
+        // 0.5.114: RaceMenu 0.5.0 guards the mapped preset map with a std::mutex (presetLock = the mutex, lockFn = skee's
+        // _Mtx_lock, this = its _Mtx_unlock); 0 = SimpleLock (0.4.20) or no lock.
+        std::uintptr_t         unlockFn = 0;
+        const char*            unlockFnBytes = nullptr;
+    };
+
+    // The set of the loaded skee64.dll (picked once).
+    const Set& Get();
+
+    // skee64.dll's base (0: not loaded).
+    std::uintptr_t Base();
+
+    // The bytes at skee64 + a_rva are a_hex (false if skee is not loaded or a_rva is 0).
+    bool CodeIs(std::uintptr_t a_rva, const char* a_hex);
+}

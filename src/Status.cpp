@@ -142,16 +142,16 @@ namespace Status
             const char*    plugin;
         };
         static const Check kChecks[] = {
-            { { "RaceMenu (skee64)", "the menu itself: presets, overlays, body sliders, transforms (0.4.20 only)" }, L"skee64.dll", nullptr },
-            { { "UBE 2.0", "UBE face texture set on race changes / resets (no white face)" }, nullptr, "UBE_AllRace.esp" },
-            { { "ErinRace", "Erin skin / eyes on a switch to Erin, Erin runtime head parts" }, L"MuErinRace.dll", nullptr },
-            { { "High Poly Head", "head part swaps (old mesh off), preset head parts" }, nullptr, "High Poly Head.esm" },
-            { { "Lazy Followers NG", "her preset is saved / reset (Reset Lazy Follower)" }, L"LazyFollowersNG.dll", nullptr },
-            { { "Mu Skeleton Editor", "MUSE bone keys taken off / put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
+            { { "RaceMenu (skee64)", "the menu itself: presets, overlays, body sliders and transforms" }, L"skee64.dll", nullptr },
+            { { "UBE 2.0", "keeps the UBE face texture right on race changes and resets (no white face)" }, nullptr, "UBE_AllRace.esp" },
+            { { "ErinRace", "Erin skin and eyes when switching to Erin, plus Erin head parts" }, L"MuErinRace.dll", nullptr },
+            { { "High Poly Head", "head part swaps and preset head parts work with High Poly Head" }, nullptr, "High Poly Head.esm" },
+            { { "Lazy Followers NG", "its Lazy Followers preset is saved and reset (Reset NPC)" }, L"LazyFollowersNG.dll", nullptr },
+            { { "Mu Skeleton Editor", "MuSE bone settings are taken off and put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
             // 0.5.38 (user 2026-12-05): Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
-            { { "RaceMenu Enhancer + FLICK", "camera and idle buttons on the NPC" }, L"FUCK.dll", nullptr },
+            { { "RaceMenu Enhancer + FLICK", "camera and idle buttons work on the NPC" }, L"FUCK.dll", nullptr },
             // 0.5.30 (user: point 3): any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one
-            { { "SkyPatcher", "NPC looks it patches (at data load, after a save load, on actor load) count as the NPC's original look" }, L"SkyPatcher.dll", nullptr },
+            { { "SkyPatcher", "looks SkyPatcher gives NPCs count as their original look" }, L"SkyPatcher.dll", nullptr },
         };
         std::vector<Mod> out;
         auto             data = RE::TESDataHandler::GetSingleton();

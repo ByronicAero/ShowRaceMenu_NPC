@@ -78,7 +78,8 @@ namespace Tint
             a_error = "the NPC's plugin is unknown";
             return false;
         }
-        RE::BSResourceNiBinaryStream in(path);
+        GameFile inFile(path);
+        auto& in = *inFile;
         if (!in.good() || !in.stream) {
             a_error = "no tint file at " + path;
             return false;

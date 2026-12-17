@@ -217,6 +217,8 @@ namespace RealMenu
     // 0.4.262 (user: everything starts with SRMNPC_, no ".srmnpc" endings): a side file of a_file - backup / previous /
     // set-aside / race note - "SRMNPC_<file name>.<kind>" next to it (no second SRMNPC_ when the file already has one).
     std::filesystem::path SideFile(const std::filesystem::path& a_file, std::string_view a_kind);
+    // 0.5.100: the same for a file path held as text (PathOf - never throws on a name the code page can't hold).
+    inline std::filesystem::path SideFile(const std::string& a_file, std::string_view a_kind) { return SideFile(PathOf(a_file), a_kind); }
 
     // 0.4.262, data loaded: older "<file>.srmnpc.<kind>" side files and "ShowRaceMenu_..." own looks in the preset folders
     // renamed to the SRMNPC_ format (SideFile names).
@@ -225,6 +227,8 @@ namespace RealMenu
     // 0.5.39 (user): Freeze NPC Toggle hotkey - holds a_npc on its spot (RaceMenu's hold) until pressed again on it.
     // Main thread. True = frozen now.
     bool ToggleFreeze(RE::Actor* a_npc);
+    // 0.5.107 (user: Actors column Frozen): a_ref is frozen with Freeze NPC Toggle now. Any thread.
+    bool IsFrozen(RE::FormID a_ref);
 
     // 0.5.39 (user): Outfit Toggle hotkey while RaceMenu is open - its actor's worn playable armor off / back on.
     // Main thread. True = off now.

@@ -66,6 +66,7 @@
 #include "Papyrus.h"
 #include "Probe.h"
 #include "RealMenu.h"
+#include "Skee.h"
 #include "SkinTrace.h"
 
 #include <MinHook.h>
@@ -249,6 +250,7 @@ namespace RaceSwitch
 
         IOverride* g_override = nullptr;  // 0.4.232: null = skee not found / other version - paints not cleared on a race change
         IOverlay*  g_overlay = nullptr;
+        bool       g_paintsV1 = false;  // 0.5.111: Overlay / Override version 1 (RaceMenu 0.4.16, UBE SE): Skee.cpp's functions
         void       ClearPaintsForSwitch(const Key& a_key);  // 0.4.232, below
 
         // Mu Skeleton Editor's skee transform key. SOFTBODY's MuSE config puts the Softbody breast bones (Soft_*) on
@@ -389,6 +391,8 @@ namespace RaceSwitch
             double      after = 0.0;
             UndoLook    lookBefore;  // look change
             UndoLook    lookAfter;
+            bool        sculpt = false;  // 0.5.104: a Sculpt tab action - skee's own undo stack index (undo = GoToAction(id - 1))
+            int         sculptId = 0;
         };
         std::vector<UndoEntry>   g_undo;           // entries [0, g_undoAt) are done, the rest can be redone
         int                      g_undoAt = 0;
@@ -592,7 +596,7 @@ namespace RaceSwitch
         std::string FileTints(const std::string& a_name)
         {
             try {
-                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot"));
+                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot"));
                 auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
                 if (!root.is_object() || !root.contains("tintInfo") || !root["tintInfo"].is_array()) {
                     return "no tintInfo";
@@ -676,7 +680,7 @@ namespace RaceSwitch
                 return;
             }
             try {
-                const auto    path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot");
+                const auto    path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot");
                 std::ifstream in(path);
                 auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
                 in.close();
@@ -753,7 +757,7 @@ namespace RaceSwitch
         void WriteHair(const std::string& a_name, const HairLook& a_hair)
         {
             try {
-                const auto    path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot");
+                const auto    path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot");
                 std::ifstream in(path);
                 auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
                 in.close();
@@ -773,7 +777,7 @@ namespace RaceSwitch
         std::optional<HairLook> HairOfFile(const std::string& a_name)
         {
             try {
-                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot"));
+                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot"));
                 const auto    root = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
                 if (root.is_object() && root.contains(kHairField) && root[kHairField].is_number_unsigned()) {
                     const bool none = root.contains(kHairNoneField) && root[kHairNoneField].is_boolean() && root[kHairNoneField].get<bool>();
@@ -796,7 +800,7 @@ namespace RaceSwitch
         std::optional<TngLook> TngOfFile(const std::string& a_name)
         {
             try {
-                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot"));
+                std::ifstream in(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot"));
                 const auto    root = in ? nlohmann::json::parse(in, nullptr, false) : nlohmann::json();
                 if (!root.is_object() || !root.contains(kTngField) || !root[kTngField].is_object()) {
                     return std::nullopt;
@@ -1195,6 +1199,13 @@ namespace RaceSwitch
                 g_override = over;
                 g_overlay = lay;
                 logger::info("RaceSwitch: skee Override / Overlay interfaces version 2 - an NPC's paints stay with their race");
+            } else if (const auto& sk = Skee::Get(); overVersion == 1 && layVersion == 1 && sk.revertOverlays &&
+                                                       Skee::CodeIs(sk.revertOverlays, sk.revertBytes) &&
+                                                       Skee::CodeIs(sk.revertHeadOverlays, sk.revertHeadBytes) &&
+                                                       Skee::CodeIs(sk.removeNodeOverrides, sk.removeNodeOverridesBytes)) {
+                g_paintsV1 = true;  // 0.5.111 (SE port): RaceMenu 0.4.16 / UBE's skee - the same three calls by their own addresses
+                logger::info("RaceSwitch: skee Override / Overlay interfaces version 1 (RaceMenu {}) - an NPC's paints stay with their race",
+                    sk.name);
             } else {
                 logger::warn("RaceSwitch: skee Override / Overlay interfaces version {} / {} (expected 2) - an NPC's paints are not taken off on a race change",
                     overVersion, layVersion);
@@ -1321,7 +1332,7 @@ namespace RaceSwitch
                 return false;
             }
             // 0.5.32: a bad mouth sculpt (0.5.24-0.5.31) kept in an earlier look file taken out first
-            RealMenu::DropShiftedSculpt(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot"), a_name);
+            RealMenu::DropShiftedSculpt(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot"), a_name);
             const auto   path = std::format("SKSE\\Plugins\\CharGen\\Exported\\{}.jslot", a_name);
             RE::GFxValue data;
             movie->CreateObject(&data);
@@ -1352,7 +1363,7 @@ namespace RaceSwitch
         // A switch look file's path.
         std::filesystem::path JslotPath(const std::string& a_name)
         {
-            return std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (a_name + ".jslot");
+            return std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot");
         }
 
         // A switch look file read as JSON (null: missing / not readable).
@@ -1742,7 +1753,7 @@ namespace RaceSwitch
                 std::lock_guard lock(g_lock);
                 g_files.insert(name);
             }
-            const auto            path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (name + ".jslot");
+            const auto            path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(name + ".jslot");
             std::set<std::string> scaleNodes;  // 0.4.122: nodes whose RaceMenu scale is taken out
             std::set<std::string> moveNodes;   // 0.4.268: nodes whose RaceMenu position / rotation is taken out
             bool                         ownLook = false;  // 0.5.15: back on its plugin race + sex - its plugin look
@@ -1770,7 +1781,7 @@ namespace RaceSwitch
                     out << original.dump(3);
                     out.close();
                     std::error_code ec;
-                    const auto      dds = std::filesystem::path("Data/Textures/CharGen/Exported") / (name + ".dds");
+                    const auto      dds = std::filesystem::path("Data/Textures/CharGen/Exported") / PathOf(name + ".dds");
                     if (std::filesystem::exists(originalDds, ec)) {
                         std::filesystem::copy_file(originalDds, dds, std::filesystem::copy_options::overwrite_existing, ec);
                     }
@@ -2361,12 +2372,34 @@ namespace RaceSwitch
         void ClearPaintsForSwitch(const Key& a_key)
         {
             auto actor = Target();
-            if (!g_override || !g_overlay || !actor || actor->IsPlayerRef()) {
+            if ((!g_paintsV1 && (!g_override || !g_overlay)) || !actor || actor->IsPlayerRef()) {
                 return;
             }
-            g_override->RemoveAllNodeOverridesByReference(actor.get());
-            g_overlay->RevertOverlays(actor.get(), true, false);
-            g_overlay->RevertHeadOverlays(actor.get(), true, false);
+            if (g_paintsV1) {
+                // 0.5.111: version 1 skee (0.4.16 / UBE SE): node overrides keyed by object handle (0.4.16) or form ID (UBE);
+                // its overlay reverts run at once (no queued task in these builds) - this is the UI task, as on AE
+                const auto& sk = Skee::Get();
+                const auto  skee = Skee::Base();
+                if (sk.overridesByHandle) {
+                    auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+                    auto policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+                    if (!policy) {
+                        return;
+                    }
+                    const auto handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::FormType::Reference), actor.get());
+                    reinterpret_cast<void (*)(void*, RE::VMHandle)>(skee + sk.removeNodeOverrides)(reinterpret_cast<void*>(skee + sk.overrideObject), handle);
+                } else {
+                    reinterpret_cast<void (*)(void*, RE::FormID)>(skee + sk.removeNodeOverrides)(reinterpret_cast<void*>(skee + sk.overrideObject),
+                        actor->GetFormID());
+                }
+                using Revert = void (*)(void*, RE::TESObjectREFR*, bool);
+                reinterpret_cast<Revert>(skee + sk.revertOverlays)(reinterpret_cast<void*>(skee + sk.overlayInterface), actor.get(), true);
+                reinterpret_cast<Revert>(skee + sk.revertHeadOverlays)(reinterpret_cast<void*>(skee + sk.overlayInterface), actor.get(), true);
+            } else {
+                g_override->RemoveAllNodeOverridesByReference(actor.get());
+                g_overlay->RevertOverlays(actor.get(), true, false);
+                g_overlay->RevertHeadOverlays(actor.get(), true, false);
+            }
             logger::info("RaceSwitch: {} - the old race's paints taken off it (this race's own look brings its paints back)", KeyText(a_key));
         }
 
@@ -2506,8 +2539,8 @@ namespace RaceSwitch
             MarkRaceForSave(touched);
             for (const auto& name : files) {
                 std::error_code ec;
-                std::filesystem::remove(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / (name + ".jslot"), ec);
-                std::filesystem::remove(std::filesystem::path("Data/Textures/CharGen/Exported") / (name + ".dds"), ec);  // 0.5.97
+                std::filesystem::remove(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(name + ".jslot"), ec);
+                std::filesystem::remove(std::filesystem::path("Data/Textures/CharGen/Exported") / PathOf(name + ".dds"), ec);  // 0.5.97
             }
             if (!files.empty()) {
                 logger::info("RaceSwitch: menu closed - {} race / sex look file(s) deleted", files.size());
@@ -2665,8 +2698,8 @@ namespace RaceSwitch
                     // our own files ("SRMNPC_<x>" -> "SRMNPC_<x>.bak", no second prefix) is no original - skipped
                     const auto      file = name.substr(7, name.size() - 7 - 4);  // "SRMNPC_<file>.bak" -> <file>
                     std::error_code fe;
-                    if (!std::filesystem::exists(std::filesystem::path(folder) / file, fe) &&
-                        std::filesystem::exists(std::filesystem::path(folder) / name.substr(0, name.size() - 4), fe)) {
+                    if (!std::filesystem::exists(std::filesystem::path(folder) / PathOf(file), fe) &&
+                        std::filesystem::exists(std::filesystem::path(folder) / PathOf(name.substr(0, name.size() - 4)), fe)) {
                         continue;
                     }
                     out.push_back(std::string(folder) + "/" + file);
@@ -2796,11 +2829,11 @@ namespace RaceSwitch
                 const auto      backup = RealMenu::SideFile(path, "bak");
                 // 0.4.281: no backup of our own files (own looks, SRMNPC_*): they are no original, and their backup name
                 // was read back without the prefix ("Sven_..." files)
-                const bool ours = PathText(std::filesystem::path(path).filename()).starts_with("SRMNPC_");
+                const bool ours = PathText(PathOf(path).filename()).starts_with("SRMNPC_");
                 if (have && !ours && !std::filesystem::exists(backup, ec)) {
-                    std::filesystem::copy_file(path, backup, ec);  // reset since that save: what is there now is the original
+                    std::filesystem::copy_file(PathOf(path), backup, ec);  // reset since that save: what is there now is the original
                 }
-                std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+                std::filesystem::create_directories(PathOf(path).parent_path(), ec);
                 if (WriteFileBytes(path, data)) {
                     ++put;
                     logger::info("RaceSwitch: {} - put back as it was in this save", path);
@@ -2813,7 +2846,7 @@ namespace RaceSwitch
                 // edited after this save was made: the original back, the backup gone (like Reset Lazy Follower)
                 std::error_code ec;
                 const auto      backup = RealMenu::SideFile(path, "bak");
-                std::filesystem::copy_file(backup, path, std::filesystem::copy_options::overwrite_existing, ec);
+                std::filesystem::copy_file(backup, PathOf(path), std::filesystem::copy_options::overwrite_existing, ec);
                 if (!ec) {
                     std::filesystem::remove(backup, ec);
                     ++originals;
@@ -2827,18 +2860,18 @@ namespace RaceSwitch
             // .jslot but not its face tint .dds (an Auto Save made right after Done, before MO2 showed skee's .dds) -
             // a set-aside .dds of the same look is taken back (else the look is never put on)
             for (const auto& [path, data] : a_files) {
-                const std::filesystem::path jslot(path);
+                const std::filesystem::path jslot = PathOf(path);
                 if (jslot.extension() != ".jslot" || !PathText(jslot.filename()).starts_with("SRMNPC_")) {
                     continue;
                 }
                 const auto dds = "Data/Textures/CharGen/Exported/" + PathText(jslot.stem()) + ".dds";
                 std::error_code ec;
-                if (a_files.contains(dds) || std::filesystem::exists(dds, ec)) {
+                if (a_files.contains(dds) || std::filesystem::exists(PathOf(dds), ec)) {
                     continue;
                 }
                 const auto aside = RealMenu::SideFile(dds, "later");
                 if (std::filesystem::exists(aside, ec)) {
-                    std::filesystem::rename(aside, dds, ec);
+                    std::filesystem::rename(aside, PathOf(dds), ec);
                     logger::info("RaceSwitch: {} - not in this save, its set-aside file taken back ({})", dds, ec ? ec.message() : "ok");
                 }
             }
@@ -2851,15 +2884,15 @@ namespace RaceSwitch
                         continue;
                     }
                     if (path.ends_with(".dds") && a_files.contains("Data/SKSE/Plugins/CharGen/Exported/" +
-                                                                    PathText(std::filesystem::path(path).stem()) + ".jslot")) {
+                                                                    PathText(PathOf(path).stem()) + ".jslot")) {
                         continue;  // 0.5.12: its .jslot is in this save (the .dds was missing from it) - kept
                     }
                     std::error_code ec;
-                    std::filesystem::rename(path, RealMenu::SideFile(path, "later"), ec);
+                    std::filesystem::rename(PathOf(path), RealMenu::SideFile(path, "later"), ec);
                     if (ec) {
                         std::filesystem::remove(RealMenu::SideFile(path, "later"), ec);
                         ec.clear();
-                        std::filesystem::rename(path, RealMenu::SideFile(path, "later"), ec);
+                        std::filesystem::rename(PathOf(path), RealMenu::SideFile(path, "later"), ec);
                     }
                     if (!ec) {
                         ++later;
@@ -2970,7 +3003,7 @@ namespace RaceSwitch
         bool HookAt(std::uintptr_t a_rva, const char* a_bytes, void* a_thunk, void** a_original, const char* a_name)
         {
             const auto addr = Addr::Game(a_rva);  // 0.4.169: any supported 1.6 build
-            const auto bytes = Hex(a_bytes);
+            const auto bytes = Hex(Addr::Expect(a_rva, a_bytes));  // 0.5.109: 1.5.97 bytes on SE
             if (std::memcmp(reinterpret_cast<const void*>(addr), bytes.data(), bytes.size()) != 0) {
                 logger::warn("RaceSwitch: {} handler not as expected (another mod hooks it?) - not hooked", a_name);
                 return false;
@@ -2995,7 +3028,7 @@ namespace RaceSwitch
             std::error_code ec;
             std::filesystem::remove(RealMenu::SideFile(path, "later"), ec);
             ec.clear();
-            std::filesystem::rename(path, RealMenu::SideFile(path, "later"), ec);
+            std::filesystem::rename(PathOf(path), RealMenu::SideFile(path, "later"), ec);
             if (!ec) {
                 ++later;
             } else {
@@ -3288,7 +3321,7 @@ namespace RaceSwitch
             if (const auto own = RealMenu::OwnRaceSex(actor->GetActorBase()); own && own->first == key->race && own->second == key->female) {
                 logger::info("RaceSwitch: RaceMenu Default Race/Sex Reset - {} is its own race + sex: its plugin look is its default, nothing changed",
                     KeyText(*key));
-                RE::DebugNotification("ShowRaceMenu NPC: its own race + sex - nothing to reset (RaceMenu Reset Look undoes edits)");
+                RE::DebugNotification("ShowRaceMenu NPC: its own race + sex - nothing to reset (RaceMenu Reset Current Look undoes edits)");
                 return;
             }
         }
@@ -3566,6 +3599,9 @@ namespace RaceSwitch
             if (a_entry.slider) {
                 return std::format("slider {} #{} {:.2f} -> {:.2f}", a_entry.callback, a_entry.sliderId, a_entry.before, a_entry.after);
             }
+            if (a_entry.sculpt) {
+                return std::format("sculpt action #{}", a_entry.sculptId);
+            }
             return std::format("look change ({})", KeyText(a_entry.lookAfter.file.empty() ? a_entry.lookBefore.key : a_entry.lookAfter.key));
         }
 
@@ -3722,6 +3758,30 @@ namespace RaceSwitch
         // UI thread: a slider set to a_value the way the panel's own slider does it (racesex_menu.swf setSlider's
         // changedCallback): GameDelegate.call(callbackName, [value, sliderID]), skse.SendModEvent("RSM_SliderChange",
         // callbackName, value) for RaceMenu's script sliders, the entry's position, then the list redrawn.
+        // 0.5.104: UI thread - skee's sculpt history goes to action a_index (-1 = before the first), the way the Sculpt tab's
+        // History list does it (CharGen.GoToAction, then the list's historyIndex + requestUpdate). False: no Sculpt tab.
+        bool ApplySculpt(int a_index)
+        {
+            auto ui = RE::UI::GetSingleton();
+            auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+            auto movie = menu ? menu->uiMovie : nullptr;
+            RE::GFxValue charGen, panels, editor, list;
+            if (!movie || !movie->GetVariable(&charGen, "_global.skse.plugins.CharGen") || !charGen.IsObject() ||
+                !movie->GetVariable(&panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") || !panels.IsObject() ||
+                !panels.GetMember("vertexEditor", &editor) || !editor.IsObject()) {
+                return false;
+            }
+            RE::GFxValue arg(static_cast<double>(a_index)), result;
+            g_undoApplying = true;
+            charGen.Invoke("GoToAction", &result, &arg, 1);
+            if (editor.GetMember("historyList", &list) && list.IsObject()) {
+                list.SetMember("historyIndex", result.IsNumber() ? result : arg);
+                list.Invoke("requestUpdate");
+            }
+            g_undoApplying = false;
+            return true;
+        }
+
         bool ApplySlider(const UndoEntry& a_entry, double a_value)
         {
             RE::GFxValue entry, list;
@@ -3908,6 +3968,12 @@ namespace RaceSwitch
                 return;
             }
             logger::info("RaceSwitch: RaceMenu {} - step {} of {}: {}", what, index + 1, count, EntryText(entry));
+            if (entry.sculpt) {
+                if (!ApplySculpt(a_step < 0 ? entry.sculptId - 1 : entry.sculptId)) {
+                    logger::warn("RaceSwitch: RaceMenu {} - the Sculpt tab's history not found - skipped", what);
+                }
+                return;
+            }
             if (entry.slider) {
                 if (!ApplySlider(entry, a_step < 0 ? entry.before : entry.after)) {
                     logger::warn("RaceSwitch: RaceMenu {} - slider {} #{} not in the menu's list now - skipped", what, entry.callback, entry.sliderId);
@@ -3939,6 +4005,19 @@ namespace RaceSwitch
         if (method.starts_with("Change") && method != "ChangeName") {
             NoteLookChange(method, 600);
         }
+    }
+
+    void NoteSculptAction(int a_id)
+    {
+        if (g_undoApplying.load() || g_undoBusy.load() || !RaceMenuOpen()) {
+            return;
+        }
+        ++g_editTick;  // a gesture still open closes first (its step comes before this one)
+        CloseGesture();
+        UndoEntry entry;
+        entry.sculpt = true;
+        entry.sculptId = a_id;
+        PushUndo(std::move(entry));
     }
 
     void NoteUndoEdit(std::string_view a_what)

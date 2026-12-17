@@ -19,25 +19,27 @@
 // loaded textures, face tint, body colour) + a compare line; at open, Skin Texture, Erin extra preset, Done, resets.
 // 0.5.20: + each body skin shape's render settings (shine, glow, alpha, flags) and every SHOWN paint shape (Chooey body colour hunt).
 // 0.5.88: diagnostic - RaceMenu.psc's copy of the player's colours read every 0.1 s for 6 s after a load (changes logged).
+// 0.5.109 (SE port): skee addresses from Skee.cpp (RaceMenu 0.4.20 / 0.4.16), player tint list offset per game build.
 // Off: set kOn = false.
 
 #include "SkinTrace.h"
 
 #include "RealMenu.h"
 
+#include "Addr.h"
+#include "Skee.h"
+
 namespace SkinTrace
 {
     namespace
     {
         constexpr bool kOn = true;
-        // skee64 0.4.20: OverlayInterface::HasOverlays(this, refr) - true for skee's player or an AddOverlays'd actor
-        // (the gate for re-adding face paint after a head rebuild). Its first instruction reads g_thePlayer +257FC8.
-        constexpr std::uintptr_t kSkeeHasOverlays = 0xD6930;
-        constexpr const char*    kSkeeHasOverlaysBytes = "4889742410574883ec20488b0587161800488bfa488bf148";
-        constexpr std::uintptr_t kSkeeOverlayInterface = 0x238950;
-        constexpr std::uintptr_t kSkeeThePlayer = 0x257FC8;
-        constexpr int            kMaxFaceOverlays = 8;
-        constexpr std::size_t    kPlayerTintList = 0xB18;  // PlayerCharacter tint masks (AE; same as RealMenu kTintList)  // skee64.ini [Overlays/Face] iNumOverlays (6 here); missing nodes skipped
+        // skee64: OverlayInterface::HasOverlays(this, refr) - true for skee's player or an AddOverlays'd actor (the gate
+        // for re-adding face paint after a head rebuild); g_thePlayer. 0.5.109: addresses per RaceMenu build in Skee.cpp.
+        constexpr int kMaxFaceOverlays = 8;  // skee64.ini [Overlays/Face] iNumOverlays (6 here); missing nodes skipped
+
+        // PlayerCharacter tint masks: +0xB18 on 1.6, +0xB10 on 1.5.97 (0.5.109), +0xB20 on 1.7.104 (0.5.115; as RealMenu TintListOffset)
+        std::size_t PlayerTintListOffset() { return Addr::IsSE() ? 0xB10 : Addr::Is17() ? 0xB20 : 0xB18; }
 
         std::mutex                            g_soonLock;
         std::function<void()>                 g_soonFire;
@@ -47,27 +49,15 @@ namespace SkinTrace
         std::mutex                   g_rememberLock;
         std::unordered_set<RE::FormID> g_remembered;
 
-        // Bytes from a hex string.
-        std::vector<std::uint8_t> Hex(const char* a_hex)
-        {
-            std::vector<std::uint8_t> out;
-            for (std::size_t i = 0; a_hex[i] && a_hex[i + 1]; i += 2) {
-                out.push_back(static_cast<std::uint8_t>(std::stoul(std::string(a_hex + i, 2), nullptr, 16)));
-            }
-            return out;
-        }
-
-        // skee64.dll base if it is the checked 0.4.20 build, else 0.
-        std::uintptr_t Skee()
+        // skee64.dll base if its HasOverlays is the checked one (RaceMenu 0.4.20 / 0.4.16), else 0.
+        std::uintptr_t SkeeBase()
         {
             static const std::uintptr_t base = []() -> std::uintptr_t {
-                const auto skee = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"skee64.dll"));
-                const auto want = Hex(kSkeeHasOverlaysBytes);
-                if (!skee || std::memcmp(reinterpret_cast<const void*>(skee + kSkeeHasOverlays), want.data(), want.size()) != 0) {
-                    logger::warn("Skin: skee64 HasOverlays not found (not RaceMenu 0.4.20?) - skee part of the log left out");
+                if (!Skee::CodeIs(Skee::Get().hasOverlays, Skee::Get().hasOverlaysBytes)) {
+                    logger::warn("Skin: skee64 HasOverlays not found (not RaceMenu 0.4.20 / 0.4.16?) - skee part of the log left out");
                     return 0;
                 }
-                return skee;
+                return Skee::Base();
             }();
             return base;
         }
@@ -306,7 +296,7 @@ namespace SkinTrace
                 int           visible = 0;
                 std::uint32_t first = 0;
                 bool          haveFirst = false;
-                auto list = reinterpret_cast<RE::BSTArray<TintMaskRaw*>*>(reinterpret_cast<std::byte*>(player) + kPlayerTintList);  // like LogPlayer
+                auto list = reinterpret_cast<RE::BSTArray<TintMaskRaw*>*>(reinterpret_cast<std::byte*>(player) + PlayerTintListOffset());  // like LogPlayer
                 for (auto mask : *list) {
                     if (!mask) {
                         continue;
@@ -448,14 +438,14 @@ namespace SkinTrace
         // " | skee ..." part: skee's player variable / face-paint gate for her.
         std::string SkeePart(RE::Actor* a_actor)
         {
-            const auto skee = Skee();
+            const auto skee = SkeeBase();
             if (!skee) {
                 return " | skee: ?";
             }
-            auto       var = *reinterpret_cast<RE::Actor***>(skee + kSkeeThePlayer);
+            auto       var = *reinterpret_cast<RE::Actor***>(skee + Skee::Get().thePlayer);
             const bool isPlayer = var && *var == a_actor;
             using HasOverlays = bool (*)(void*, RE::TESObjectREFR*);
-            const bool gate = reinterpret_cast<HasOverlays>(skee + kSkeeHasOverlays)(reinterpret_cast<void*>(skee + kSkeeOverlayInterface), a_actor);
+            const bool gate = reinterpret_cast<HasOverlays>(skee + Skee::Get().hasOverlays)(reinterpret_cast<void*>(skee + Skee::Get().overlayInterface), a_actor);
             return std::format(" | skee player = her: {}, face paint re-added on head rebuild: {}", isPlayer ? "yes" : "no", gate ? "yes" : "NO");
         }
 
@@ -535,7 +525,7 @@ namespace SkinTrace
                         static_cast<int>(c.blue * 255.0f + 0.5f));
                 }
                 const char* tex = mat && mat->textureSet ? mat->textureSet->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse) : nullptr;
-                std::string file = tex && *tex ? PathText(std::filesystem::path(tex).filename()) : "-";
+                std::string file = tex && *tex ? PathText(PathOf(tex).filename()) : "-";
                 // 0.4.240 (UBE brows light while the brow mesh is dark-tinted): drawing details for brow meshes - material
                 // alpha, alpha property, skinning, world position + size, vertex data size
                 std::string extra;
@@ -815,7 +805,7 @@ namespace SkinTrace
             return;
         }
         std::vector<Tint> tints;
-        auto list = reinterpret_cast<RE::BSTArray<TintMaskRaw*>*>(reinterpret_cast<std::byte*>(player) + kPlayerTintList);
+        auto list = reinterpret_cast<RE::BSTArray<TintMaskRaw*>*>(reinterpret_cast<std::byte*>(player) + PlayerTintListOffset());
         for (auto mask : *list) {
             if (!mask) {
                 continue;

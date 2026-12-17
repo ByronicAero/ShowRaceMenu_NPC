@@ -31,7 +31,8 @@ namespace BakedTint
     // 0.5.39 (user 2026-12-10: face slightly off from the body, also on vanilla Mjoll): the body colour that matches its colours
     // file - the file's neck skin (bottom middle of the face tint, median) times the Skin Tone change since the open (the
     // face's new / old ratio). False (the Skin Tone stays the body colour): another actor, no baseline on a_race / a_female,
-    // or the strip is clearly not skin.
+    // or the strip is clearly not skin. 0.5.103: a strip far from the Skin Tone still counts when it is the actor's record body
+    // colour at the open (the author's QNAM, e.g. Kitana).
     bool BodyColor(RE::Actor* a_actor, void* a_list, RE::TESRace* a_race, bool a_female, std::uint8_t (&a_rgb)[3]);
 
     // 0.5.26: the baseline for its look file ('srmnpcBakedTint'), null if none. Kept after End (Done writes it later).
@@ -39,4 +40,9 @@ namespace BakedTint
 
     // Session end.
     void End();
+
+    // 0.5.122 (1.7.104 + RaceMenu 0.5.0, user 2026-12-17: face pale after Done): a_texture's GPU image written as a DDS file at
+    // a_path (the game's renderer locked). RaceMenu 0.5.0's own tint export saves nothing (it casts Get3D2 to BSFaceGenNiNode).
+    // False + a_error when it can't.
+    bool SaveTexture(RE::NiSourceTexture* a_texture, const std::filesystem::path& a_path, std::string& a_error);
 }

@@ -13,14 +13,13 @@ namespace Hotkey
         kNpcMenu,
         kRestore,   // "Reset Lazy Follower"
         kResetNpc,  // "Reset NPC" (0.4.71)
-        kRaceReset,  // "Reset race look" (0.4.166): while RaceMenu is open only
+        kRaceReset,  // "Reset race look" (0.4.166; 0.5.120 "RaceMenu Reset Current Look"): while RaceMenu is open only; 0.5.120: Default Race/Sex Reset key removed
         kLeaveUndo,  // "Leave and undo" (0.4.167): while RaceMenu is open only
-        kDefaultReset,  // "RaceMenu Default Race/Sex Reset" (0.4.180): while RaceMenu is open only
         kUndo,          // "RaceMenu Undo" (0.4.191): while RaceMenu is open only
         kRedo,          // "RaceMenu Redo" (0.4.191): while RaceMenu is open only
         kOpenWindow,    // "Open Window" (0.4.217): opens / closes the mod's own window (Menu::ToggleWindow)
-        kOpenInventory,  // "Open Inventory" (0.4.279, from Lazy Followers NG): the crosshair NPC's inventory (Inventory::Open)
-        kEquipKey,       // "Equip / Unequip Key" (0.5.7): held while clicking in an NPC's trade window (Inventory.cpp); never fires
+        kOpenInventory,  // "Open NPC Inventory" (0.4.279; 0.5.121 renamed, from Lazy Followers NG): the crosshair NPC's inventory (Inventory::Open)
+        kEquipKey,       // "Inventory Equip Toggle" (0.5.7; 0.5.121 renamed): held while clicking in an NPC's trade window (Inventory.cpp); never fires
                          // on its own; Ctrl / Shift / Alt alone allowed; Ctrl by default, (none) = off
         kStopQueue,      // "Stop RaceMenu Queue" (0.5.8, user): drops the actors still waiting in the RaceMenu queue (Edit::StopQueue);
                          // in Poll, so it also works while RaceMenu is open

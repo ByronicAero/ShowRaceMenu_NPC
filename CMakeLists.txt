@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 0.5.98 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 0.5.130 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -25,6 +25,7 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(CommonLibSSE)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchCommonLib.cmake")  # 0.5.116: Skyrim 1.7 (AE runtime, Address Library format 5); 0.5.117: SkyrimVM::impl +0x10
 
 find_package(spdlog CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -36,7 +37,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 0.5.98
+    VERSION 0.5.130
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -55,16 +56,30 @@ add_commonlibsse_plugin(
         src/RaceSwitch.cpp
         src/Status.cpp
         src/Addr.cpp
+        src/Skee.cpp
         src/Teleport.cpp
         src/Inventory.cpp
         src/BakedTint.cpp
         src/AutoSave.cpp
+        src/PluginLooks.cpp
 )
+
+# 0.5.115 (Skyrim 1.7.104): SKSE 2.3.1 loads a plugin on 1.7 only with versionIndependenceEx bit 1 (AddressLibraryV5);
+# CommonLib 3.7 writes only bit 0 (Independent = no struct use). Its generated declaration gets 1 | 2 (like skee64 0.5.0 /
+# SKSE Menu Framework 3.23); older SKSE builds read bit 0 only.
+set(SRMNPC_PLUGIN_FILE "${CMAKE_CURRENT_BINARY_DIR}/__${PROJECT_NAME}Plugin.cpp")
+file(READ "${SRMNPC_PLUGIN_FILE}" SRMNPC_PLUGIN_TEXT)
+string(REPLACE "SKSE::StructCompatibility::Independent" "static_cast<SKSE::StructCompatibility>(1 | 2)" SRMNPC_PLUGIN_TEXT "${SRMNPC_PLUGIN_TEXT}")
+if (NOT SRMNPC_PLUGIN_TEXT MATCHES "1 \\| 2")
+    message(FATAL_ERROR "CommonLib's plugin declaration changed - AddressLibraryV5 flag not set")
+endif ()
+file(WRITE "${SRMNPC_PLUGIN_FILE}" "${SRMNPC_PLUGIN_TEXT}")
 
 target_precompile_headers(${PROJECT_NAME} PRIVATE include/PCH.h)
 target_include_directories(${PROJECT_NAME} PRIVATE include src)
 find_package(directxtex CONFIG REQUIRED)  # 0.5.19 (0.5.22 back): BakedTint decodes .dds (replacer colours files)
-target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook Microsoft::DirectXTex)
+find_package(ZLIB REQUIRED)  # 0.5.102: PluginLooks reads compressed NPC_ records
+target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook Microsoft::DirectXTex ZLIB::ZLIB)
 target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(${PROJECT_NAME} PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4 /wd4100)
 

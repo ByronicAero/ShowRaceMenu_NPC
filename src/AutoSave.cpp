@@ -230,7 +230,7 @@ namespace AutoSave
     void OnGameSaved(const std::string& a_name)
     {
         // 0.5.18: Game.RequestSave makes a "Save<n>_..." file - an Autosave / Quicksave is the game's, not ours
-        const auto file = PathText(std::filesystem::path(a_name).filename());
+        const auto file = PathText(PathOf(a_name).filename());
         if (_strnicmp(file.c_str(), "Autosave", 8) == 0 || _strnicmp(file.c_str(), "Quicksave", 9) == 0) {
             return;
         }

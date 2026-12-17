@@ -14,8 +14,10 @@
 
 #include "Logging.h"
 
+#include "Addr.h"
 #include "AutoSave.h"
 #include "Hotkey.h"
+#include "PluginLooks.h"
 #include "RealMenu.h"
 
 namespace Logging
@@ -207,6 +209,7 @@ namespace Logging
             r.relation = RelationName(base, a_actor);
             r.plugin = PluginOf(base, a_actor);
             r.pluginLast = LastPluginOf(base);  // 0.5.33
+            r.lookAddon = PluginLooks::LookAddonOf(base);  // 0.5.102
             r.baseId = base ? std::format("{:08X}", base->GetFormID()) : "?";
             r.refId = std::format("{:08X}", a_actor->GetFormID());
             r.location = LocationName(a_actor);
@@ -234,6 +237,7 @@ namespace Logging
             r.relation = RelationName(a_npc, a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr);
             r.plugin = PluginOf(a_npc, a_ref ? RE::TESForm::LookupByID(a_ref) : nullptr);
             r.pluginLast = LastPluginOf(a_npc);  // 0.5.33
+            r.lookAddon = PluginLooks::LookAddonOf(a_npc);  // 0.5.102
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
             r.refId = a_ref ? std::format("{:08X}", a_ref) : "-";
             r.location = "not loaded";
@@ -681,14 +685,26 @@ namespace Logging
             auto        ran = std::make_shared<std::atomic<std::size_t>>(0);
             auto        reset = std::make_shared<std::atomic<std::size_t>>(0);
             std::size_t queued = 0;
+            // 0.5.107 (user: slow with many NPCs - 2 s per NPC): only a LOADED NPC's reset rebuilds its 3D, so only loaded
+            // ones keep 2 s between them; a not-loaded one is data only (shown on its next load) - 0.1 s apart
+            auto lastLoaded = std::chrono::steady_clock::time_point{};
             for (const auto& r : rows) {
                 if (r.ref == 0) {  // not placed anywhere: nothing to reset
                     ++g_uninstallSkipped;
                     logger::info("Logging: Uninstall Mod - {} skipped (no placed actor)", r.actor);
                     continue;
                 }
+                auto       ref = RE::TESForm::LookupByID<RE::Actor>(r.ref);
+                const bool loaded = ref && ref->Is3DLoaded();
                 if (queued > 0) {
-                    std::this_thread::sleep_for(std::chrono::seconds(2));  // like Reset NPC (N): each rebuild on its own
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                if (loaded) {
+                    const auto next = lastLoaded + std::chrono::seconds(2);  // like Reset NPC (N): each rebuild on its own
+                    if (const auto now = std::chrono::steady_clock::now(); now < next) {
+                        std::this_thread::sleep_until(next);
+                    }
+                    lastLoaded = std::chrono::steady_clock::now();
                 }
                 ++queued;
                 SKSE::GetTaskInterface()->AddTask([id = r.ref, lf = r.lf, ran, reset]() {
@@ -733,7 +749,7 @@ namespace Logging
     {
         static CellSink sink;
         if (auto player = RE::PlayerCharacter::GetSingleton()) {
-            player->AsBGSActorCellEventSource()->AddEventSink(&sink);
+            Addr::PlayerCellEvents(player)->AddEventSink(&sink);  // 0.5.116: +0x2E0 on 1.7.104
         }
     }
 }

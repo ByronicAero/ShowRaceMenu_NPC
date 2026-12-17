@@ -39,7 +39,7 @@ namespace RaceSwitch
     // got to it (hotkey).
     void ResetRaceLook();
     // 0.4.180: UI thread, RaceMenu open - the race + sex the actor is on now back to the race's defaults (hotkey).
-    void DefaultRaceLook();
+    void DefaultRaceLook();  // 0.5.120: no caller (its hotkey was removed, user 2026-12-17)
 
     // 0.4.167 (user: a hotkey to leave the menu and undo everything), UI thread, while RaceMenu is open (player or NPC):
     // sex and race back to the ones the menu opened on, their start look, then the menu closes like Done (no name box)
@@ -58,6 +58,9 @@ namespace RaceSwitch
     // 0.4.194: every panel -> game call while RaceMenu is open, before the game handles it (Probe's FxDelegate hook,
     // UI thread): a slider move (its value before / after) or another change (her look before / after).
     void NoteMenuCall(const char* a_method, const RE::GFxValue* a_args, std::uint32_t a_argCount);
+    // 0.5.104 (user 2026-12-16: Undo / Redo should take the Sculpt tab too): skee added sculpt action a_id (a brush stroke,
+    // Reset Sculpt / Mask, import) to its own undo stack - one undo step (Probe's movie Invoke hook: call('AddAction'), UI thread).
+    void NoteSculptAction(int a_id);
 
     // 0.4.198, UI thread, right before a Presets-tab load (a_path; this plugin's own SRMNPC_ files are skipped): bones
     // that lose all their skee keys in the load are set back 1 s later (scale 1, old offsets off) - skee leaves them drawn.
