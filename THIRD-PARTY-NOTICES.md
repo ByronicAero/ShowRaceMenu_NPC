@@ -10,6 +10,7 @@ the software; the full license texts are in each project's repository.
 | nlohmann/json | MIT | https://github.com/nlohmann/json |
 | spdlog (with {fmt}) | MIT | https://github.com/gabime/spdlog |
 | DirectXTex | MIT | https://github.com/microsoft/DirectXTex |
+| zlib | zlib License | https://zlib.net |
 | SKSE Menu Framework header (`include/SKSEMenuFramework.h`) | see the SKSE Menu Framework mod (Thiago099) | ships with SKSE Menu Framework for plugin authors |
 
 MinHook - BSD 2-Clause License:
@@ -37,3 +38,7 @@ The MIT-licensed libraries: "Permission is hereby granted, free of charge, to an
 software ... The above copyright notice and this permission notice shall be included in all copies or substantial
 portions of the Software." - copyright: CommonLibSSE-NG contributors; Niels Lohmann (nlohmann/json); Gabi Melman
 (spdlog); Victor Zverovich and {fmt} contributors; Microsoft Corporation (DirectXTex).
+
+zlib - zlib License: Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler. "This software is provided 'as-is',
+without any express or implied warranty." It may be used, changed and shared freely; its full license text is at
+https://zlib.net/zlib_license.html.
