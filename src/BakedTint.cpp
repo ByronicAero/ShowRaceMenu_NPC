@@ -12,14 +12,6 @@
 // shader's lerp on top), uploaded into the session's own tint texture (D3D11 UpdateSubresource under the game's
 // renderer lock) instead of the game's render. Done's export (skee reads the face texture back) saves that image.
 // Limits: a layer the file shows but the record does not know can't be taken off.
-// 0.5.26 (user video 2026-12-05 12-11-00: back on its own race / sex the paint came back): the mode no longer ends on a
-// race / sex change. Its baseline (colours file + its layers by mask path, on its race / sex) waits while another race /
-// sex is on and is used again on return (layers mapped by mask path); Done keeps it in the look file
-// ('srmnpcBakedTint'), a later session starts from it (also when it opens on another race / sex).
-// 0.5.12 (user 2026-12-07, Serana Re-Imagined): also on when 4+ 16 x 16 blocks differ clearly (local makeup) - the mean
-// over the whole face (0.027) hid her eye makeup.
-// 0.5.122 (1.7.104, user 2026-12-17): SaveTexture - Done's face tint read-back + DDS write when skee can't (RaceMenu 0.5.0's
-// export saves nothing).
 
 #include "BakedTint.h"
 
@@ -70,20 +62,20 @@ namespace BakedTint
         bool                                           g_on = false;
         bool                                           g_logged = false;
         std::uint32_t                                  g_w = 0, g_h = 0;
-        std::uint32_t                                  g_gameW = 0, g_gameH = 0;  // 0.5.38: the game's face tint size (Begin)
-        constexpr std::uint32_t                        kMaxSize = 4096;           // 0.5.38: largest colours size drawn here (user: 4096; 8k = ~2 GB per edit)
+        std::uint32_t                                  g_gameW = 0, g_gameH = 0;  // the game's face tint size (Begin)
+        constexpr std::uint32_t                        kMaxSize = 4096;           // largest colours size drawn here (user: 4096; 8k = ~2 GB per edit)
         std::vector<float>                             g_base;   // the file, RGB per pixel (0..1)
         std::vector<Layer>                             g_orig;   // the list at the open
         std::unordered_map<std::string, std::vector<float>> g_masks;  // mask path -> red channel (0..1), g_w x g_h
 
-        // 0.5.26: a layer of the baseline, by mask path (lower case).
+        // a layer of the baseline, by mask path (lower case).
         struct SavedLayer
         {
             std::string path;
             float       r = 0.0f, g = 0.0f, b = 0.0f, alpha = 0.0f;
         };
 
-        // 0.5.26: the baked colours of its own race / sex: the colours file + its layers there.
+        // The baked colours of its own race / sex: the colours file + its layers there.
         struct Baseline
         {
             std::string             file;
@@ -94,8 +86,8 @@ namespace BakedTint
         std::optional<Baseline> g_baseline;
         nlohmann::ordered_json  g_saved;  // the baseline as written to the look file (kept after End)
         std::string             g_who;    // the actor's name (log)
-        RE::FormID              g_whoId = 0;  // 0.5.39: the actor of the baseline (BodyColor)
-        float                   g_bodyOpen[3] = { -1.0f, -1.0f, -1.0f };  // 0.5.103: its body colour (record QNAM) at the open, 0..1
+        RE::FormID              g_whoId = 0;  // the actor of the baseline (BodyColor)
+        float                   g_bodyOpen[3] = { -1.0f, -1.0f, -1.0f };  // its body colour (record QNAM) at the open, 0..1
 
         // The list's entries (null entries skipped).
         std::vector<Entry*> Entries(void* a_list)
@@ -158,7 +150,7 @@ namespace BakedTint
             return SUCCEEDED(DirectX::Resize(*src, a_w, a_h, DirectX::TEX_FILTER_LINEAR, a_out));
         }
 
-        // 0.5.38 (user 2026-12-10, Mjoll's 1024 x 1024 colours file came back 512 x 512 after an edit + Done): the size the
+        // The size the
         // colours of a_path are drawn at - its own size (DDS header), at least the game's face tint size, at most kMaxSize.
         // The game's size if the header can't be read.
         std::pair<std::uint32_t, std::uint32_t> DrawSize(const std::string& a_path)
@@ -253,7 +245,7 @@ namespace BakedTint
             auto       renderer = RE::BSGraphics::Renderer::GetSingleton();
             const auto lockAt = Addr::Game(kRendererLock);
             const auto unlockAt = Addr::Game(kRendererUnlock);
-            // 0.5.109: on 1.5.97 the twin's bytes (add rcx, 0x2790 there)
+            // On 1.5.97 the twin's bytes (add rcx, 0x2790 there)
             std::uint8_t lockBytes[sizeof(kLockBytes)]{};
             const auto   hex = Addr::Expect(kRendererLock, "4881C1F027000048FF25");
             for (std::size_t i = 0; i < sizeof(lockBytes) && 2 * i + 1 < hex.size(); ++i) {
@@ -273,7 +265,7 @@ namespace BakedTint
         }
 
         // Uploads an RGB float image (g_w x g_h) into a_target's D3D11 texture (mip 0). False if it can't.
-        // 0.5.57 (user video 2026-12-10 12-07-29: Makeup tab lag on a 4096 x 4096 colours file, ~250 ms per colour step): a_fn(begin,
+        // a_fn(begin,
         // end) over [0, a_count) in 64 parts on all cores (the parts never overlap).
         template <class F>
         void InParts(std::size_t a_count, F&& a_fn)
@@ -293,7 +285,7 @@ namespace BakedTint
             });
         }
 
-        // 0.5.58: a_target's D3D11 texture when it is an 8-bit RGBA / BGRA (not sRGB) one of the draw size, else null (a_bgr: BGRA).
+        // a_target's D3D11 texture when it is an 8-bit RGBA / BGRA (not sRGB) one of the draw size, else null (a_bgr: BGRA).
         ID3D11Texture2D* ByteTarget(RE::NiSourceTexture* a_target, bool& a_bgr)
         {
             auto rd = a_target ? reinterpret_cast<RE::NiTexture::RendererData*>(a_target->rendererTexture) : nullptr;
@@ -311,7 +303,7 @@ namespace BakedTint
             return tex;
         }
 
-        // 0.5.58: a_bytes (g_w x g_h x 4) into a_tex (mip 0), the game's renderer locked. False if it can't.
+        // a_bytes (g_w x g_h x 4) into a_tex (mip 0), the game's renderer locked. False if it can't.
         bool UploadBytes(ID3D11Texture2D* a_tex, const std::vector<std::uint8_t>& a_bytes)
         {
             ID3D11Device*        device = nullptr;
@@ -348,7 +340,7 @@ namespace BakedTint
                     desc.Height, static_cast<int>(desc.Usage), g_w, g_h);
                 return false;
             }
-            // 0.5.57: the usual 8-bit (not sRGB) formats are written straight, in parallel - no float image + Convert
+            // The usual 8-bit (not sRGB) formats are written straight, in parallel - no float image + Convert
             // (0.5.58: Render's one-pass draw writes these bytes itself and calls UploadBytes; this stays for other formats' callers)
             if (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
                 const bool                bgr = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -424,7 +416,7 @@ namespace BakedTint
             device->Release();
             return true;
         }
-        // 0.5.26: a mask path in lower case ("" if none).
+        // a mask path in lower case ("" if none).
         std::string LowPath(RE::TESTexture* a_texture)
         {
             const char* name = a_texture ? a_texture->textureName.c_str() : nullptr;
@@ -433,7 +425,7 @@ namespace BakedTint
             return low;
         }
 
-        // 0.5.26: g_baseline as JSON for the look file.
+        // g_baseline as JSON for the look file.
         nlohmann::ordered_json ToJson(const Baseline& a_b)
         {
             auto layers = nlohmann::ordered_json::array();
@@ -443,7 +435,7 @@ namespace BakedTint
             return { { "file", a_b.file }, { "race", a_b.race }, { "female", a_b.female }, { "layers", std::move(layers) } };
         }
 
-        // 0.5.26: a look file's 'srmnpcBakedTint' read back (nullopt if unusable).
+        // a look file's 'srmnpcBakedTint' read back (nullopt if unusable).
         std::optional<Baseline> FromJson(const nlohmann::ordered_json& a_j)
         {
             if (!a_j.is_object() || !a_j.contains("layers") || !a_j["layers"].is_array()) {
@@ -464,7 +456,7 @@ namespace BakedTint
             return b;
         }
 
-        // 0.5.26: the baseline from the list now (its race / sex).
+        // The baseline from the list now (its race / sex).
         Baseline MakeBaseline(const std::string& a_file, const std::vector<Entry*>& a_entries, RE::TESRace* a_race, bool a_female)
         {
             Baseline b;
@@ -479,14 +471,14 @@ namespace BakedTint
             return b;
         }
 
-        // 0.5.26: on the baseline's race / sex.
+        // On the baseline's race / sex.
         bool OnBaseline(RE::TESRace* a_race, bool a_female)
         {
             return g_baseline && a_race && a_race->GetFormEditorID() && g_baseline->race == a_race->GetFormEditorID() &&
                    g_baseline->female == a_female;
         }
 
-        // 0.5.26: the baseline's file into g_base (once) and its layers onto the list's entries (by mask path, in order;
+        // The baseline's file into g_base (once) and its layers onto the list's entries (by mask path, in order;
         // a layer it does not have = not shown there). False if the file can't be read.
         bool UseBaseline(const std::vector<Entry*>& a_entries)
         {
@@ -543,7 +535,7 @@ namespace BakedTint
         }
         g_who = a_actor->GetDisplayFullName();
         g_whoId = a_actor->GetFormID();
-        if (auto npc = a_actor->GetActorBase()) {  // 0.5.103: before the session's ApplyBodyTint changes it
+        if (auto npc = a_actor->GetActorBase()) {  // before the session's ApplyBodyTint changes it
             g_bodyOpen[0] = npc->bodyTintColor.red / 255.0f;
             g_bodyOpen[1] = npc->bodyTintColor.green / 255.0f;
             g_bodyOpen[2] = npc->bodyTintColor.blue / 255.0f;
@@ -558,11 +550,11 @@ namespace BakedTint
         auto       base = a_actor->GetActorBase();
         const bool female = base && base->IsFemale();
         const auto entries = Entries(a_list);
-        // 0.5.26: an earlier session's baseline (its look file) - used as it is, the file of the face now not compared
+        // An earlier session's baseline (its look file) - used as it is, the file of the face now not compared
         if (auto saved = FromJson(a_saved)) {
             g_baseline = std::move(saved);
             g_saved = a_saved;
-            std::tie(g_w, g_h) = DrawSize(TexturePath(g_baseline->file));  // 0.5.38: drawn at the file's own size
+            std::tie(g_w, g_h) = DrawSize(TexturePath(g_baseline->file));  // drawn at the file's own size
             if (!OnBaseline(race, female)) {
                 logger::info("BakedTint: {} - its baked colours ({}, {} {}) wait: it is on another race / sex now", g_who, g_baseline->file,
                     g_baseline->race, g_baseline->female ? "female" : "male");
@@ -617,7 +609,7 @@ namespace BakedTint
             sum += std::fabs(rec[i] - g_base[i]);
         }
         const double diff = rec.empty() ? 0.0 : sum / static_cast<double>(rec.size());
-        // 0.5.12: blocks whose mean difference is clearly visible (local makeup the record layers don't make)
+        // Blocks whose mean difference is clearly visible (local makeup the record layers don't make)
         std::size_t blocks = 0;
         float       worst = 0.0f;
         if (rec.size() == g_base.size()) {
@@ -649,9 +641,9 @@ namespace BakedTint
             End();
             return;
         }
-        g_baseline = MakeBaseline(file, entries, race, female);  // 0.5.26: kept for a race / sex round trip and Done
+        g_baseline = MakeBaseline(file, entries, race, female);  // kept for a race / sex round trip and Done
         g_saved = ToJson(*g_baseline);
-        // 0.5.38: compared at the game's size; edits are drawn at the file's own size (Mjoll 1024 x 1024)
+        // Compared at the game's size; edits are drawn at the file's own size (Mjoll 1024 x 1024)
         if (const auto size = DrawSize(TexturePath(file)); size.first != g_w || size.second != g_h) {
             std::tie(g_w, g_h) = size;
             g_base.clear();
@@ -684,7 +676,7 @@ namespace BakedTint
             return false;
         }
         const auto entries = Entries(a_list);
-        // 0.5.26: another race / sex - the mode waits (the game's render); back on its own - on again, layers mapped anew
+        // Another race / sex - the mode waits (the game's render); back on its own - on again, layers mapped anew
         if (!OnBaseline(a_race, a_female)) {
             if (g_on) {
                 g_on = false;
@@ -705,7 +697,7 @@ namespace BakedTint
             }
             g_on = true;
         }
-        // 0.5.58 (user video 2026-12-10 12-22-22: still a small hitch per colour step, 38 ms at 4096): the changed layers are
+        // The changed layers are
         // collected first, then ONE pass on all cores takes each pixel of the file, puts every changed layer on it and writes the
         // final bytes (was: copy the file, one full pass per layer, then a conversion pass - each 200 MB at 4096)
         struct Op
@@ -718,7 +710,7 @@ namespace BakedTint
         };
         std::vector<Op> ops;
         int             changed = 0;
-        std::string     names;  // 0.5.27: which layers count as changed (first log)
+        std::string     names;  // which layers count as changed (first log)
         for (std::size_t n = 0; n < entries.size(); ++n) {
             auto e = entries[n];
             if (!e || !Changed(e, g_orig[n])) {
@@ -889,7 +881,7 @@ namespace BakedTint
         g_masks.clear();
     }
 
-    // 0.5.122: read back like skee 0.4.20's export (DirectXTex CaptureTexture on the game's device, renderer locked), written
+    // Read back like skee 0.4.20's export (DirectXTex CaptureTexture on the game's device, renderer locked), written
     // through a file stream (MO2's virtual Data folder sees it like the other files this plugin writes).
     bool SaveTexture(RE::NiSourceTexture* a_texture, const std::filesystem::path& a_path, std::string& a_error)
     {

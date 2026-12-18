@@ -21,8 +21,6 @@
 //  - 0.5.111 (SE port, user 2026-12-16): Skyrim SE 1.5.97 too. Its twins (matched in the two game dumps): list update
 //    856A50, transfer 85EBC0, item test 88B3F0, filter 861560 (calls 8606C6 / 860806, same context layout), and the
 //    InventoryMenu item test at 2 calls (88FEDA / 890018) - AE has 3 + 2 copies of those list builders, SE one of each.
-// 0.5.124 (user 2026-12-17): every game build the plugin supports - 1.6.1170 / 1.7.104 / SE 1.5.97 hand-checked; on another
-// 1.6 build each call site must call the expected game function (SiteOk), else that part stays off (warning).
 
 #include "Inventory.h"
 
@@ -52,14 +50,7 @@ namespace Inventory
             return ui && who && ui->IsMenuOpen(MenuFor(who)) ? who : 0;
         }
 
-        // a_fn on the main thread after a_ms.
-        void After(int a_ms, std::function<void()> a_fn)
-        {
-            std::thread([a_ms, fn = std::move(a_fn)]() mutable {
-                std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
-                SKSE::GetTaskInterface()->AddTask(std::move(fn));
-            }).detach();
-        }
+        using util::After;  // shared: include/Util.h
 
         // The NPC's inventory did not open (2 s after the request): "every item" ends, so a trade opened another way later
         // shows the game's normal list.
@@ -151,21 +142,21 @@ namespace Inventory
 
         using FilterFn = bool (*)(ContainerFilter*, RE::InventoryEntryData*);
         using ItemTestFn = bool (*)(RE::InventoryEntryData*);
-        // 0.5.111: a game address by AE ID (1.6.x, Address Library) or its 1.5.97 RVA (SE).
-        // 0.5.124: 0 when this build has no such ID (another 1.6 build) - the feature using it stays off.
+        // a game address by AE ID (1.6.x, Address Library) or its 1.5.97 RVA (SE).
+        // 0 when this build has no such ID (another 1.6 build) - the feature using it stays off.
         std::uintptr_t GameAt(std::uint64_t a_idAE, std::uintptr_t a_rvaSE)
         {
             return Addr::IsSE() ? Addr::Here(a_rvaSE) : Addr::ById(a_idAE);
         }
 
-        // 0.5.124: a call site = the function's address + an offset checked on 1.6.1170 / 1.7.104; 0 when the ID is missing.
+        // a call site = the function's address + an offset checked on 1.6.1170 / 1.7.104; 0 when the ID is missing.
         std::uintptr_t SiteAt(std::uint64_t a_idAE, std::uintptr_t a_offset)
         {
             const auto fn = Addr::ById(a_idAE);
             return fn ? fn + a_offset : 0;
         }
 
-        // 0.5.124: game builds whose call sites were checked by hand (1.6.1170, 1.7.104, SE 1.5.97). On another 1.6 build
+        // Game builds whose call sites were checked by hand (1.6.1170, 1.7.104, SE 1.5.97). On another 1.6 build
         // a site must call exactly the expected game function (or another mod's hook on it) - else that part stays off.
         bool g_checked = true;
 
@@ -257,7 +248,7 @@ namespace Inventory
                 }
                 static const auto update = reinterpret_cast<ListUpdateFn>(GameAt(51031, 0x856A50));
                 if (!update) {
-                    return;  // 0.5.124: another 1.6 build without this ID
+                    return;  // another 1.6 build without this ID
                 }
                 update(list, actor);
                 update(list, RE::PlayerCharacter::GetSingleton());
@@ -305,7 +296,7 @@ namespace Inventory
             if (!Hotkey::GetOption(option)) {
                 return g_filter[I](a_ctx, a_entry);
             }
-            // 0.5.16 (user): a child's side always shows the game's normal list (Full Inventory NPC skipped for children)
+            // a child's side always shows the game's normal list (Full Inventory NPC skipped for children)
             if (a_ctx->containerSide) {
                 if (auto actor = a_ctx->target->As<RE::Actor>(); actor && RealMenu::IsChildActor(actor)) {
                     return g_filter[I](a_ctx, a_entry);
@@ -338,7 +329,7 @@ namespace Inventory
             return a_at + 5 + static_cast<std::intptr_t>(rel);
         }
 
-        // 0.5.5: where a_addr really goes - through hook jumps (E9 rel32, FF 25 = SKSE trampoline / detour stubs).
+        // Where a_addr really goes - through hook jumps (E9 rel32, FF 25 = SKSE trampoline / detour stubs).
         std::uintptr_t JumpEnd(std::uintptr_t a_addr)
         {
             for (int i = 0; i < 6 && a_addr; ++i) {
@@ -373,7 +364,7 @@ namespace Inventory
         // True when a_addr leads into LazyFollowersNG.dll (0.5.3; 0.5.5 through its trampoline stub).
         bool InLazyFollowers(std::uintptr_t a_addr) { return _stricmp(ModuleOf(a_addr).c_str(), "LazyFollowersNG.dll") == 0; }
 
-        // 0.5.124: a_at is a plain call usable here. On a hand-checked build: any plain call (as before). On another 1.6
+        // a_at is a plain call usable here. On a hand-checked build: any plain call (as before). On another 1.6
         // build: it calls a_expected, or leads out of SkyrimSE.exe (another mod's hook on it) - a wrong offset in that
         // build's code calls some other game function and is refused.
         bool SiteOk(std::uintptr_t a_at, std::uintptr_t a_expected)
@@ -438,7 +429,7 @@ namespace Inventory
         return true;
     }
 
-    // 0.5.4: Ctrl + click equip (the ContainerMenu transfer, MinHook; its first bytes checked - another mod's hook = off).
+    // Ctrl + click equip (the ContainerMenu transfer, MinHook; its first bytes checked - another mod's hook = off).
     void InstallEquipClick()
     {
         const auto          at = GameAt(51141, 0x85EBC0);
@@ -448,7 +439,7 @@ namespace Inventory
         }
         const std::uint8_t want[] = { 0x48, 0x8B, 0xC4, 0x44, 0x88, 0x48, 0x20 };  // mov rax, rsp; mov [rax+20h], r9b
         const auto*        b = reinterpret_cast<const std::uint8_t*>(at);
-        const bool         hooked = b[0] == 0xE9 || (b[0] == 0xFF && b[1] == 0x25);  // 0.5.5: another mod's hook (Follower Equip Control)
+        const bool         hooked = b[0] == 0xE9 || (b[0] == 0xFF && b[1] == 0x25);  // another mod's hook (Follower Equip Control)
         if (!hooked && std::memcmp(b, want, sizeof(want)) != 0) {
             logger::warn("Inventory: the ContainerMenu transfer at {:X} is not as expected - Ctrl + click equip off", at - REL::Module::get().base());
             return;
@@ -470,9 +461,9 @@ namespace Inventory
             ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_menuSink);
         }
         const auto runtime = REL::Module::get().version();
-        const bool se = Addr::IsSE();  // 0.5.111: 1.5.97 twins
-        // 0.5.115: 1.7.104 too - the AE IDs, every call site at the same offset (checked: Tools\ae1704, ae-1704-structure.md)
-        // 0.5.124 (user 2026-12-17: 'NPC Inventory on other versions'): every game build the plugin runs on (Addr) - on an
+        const bool se = Addr::IsSE();  // 1.5.97 twins
+        // 1.7.104 too - the AE IDs, every call site at the same offset (checked: Tools\ae1704, ae-1704-structure.md)
+        // Every game build the plugin runs on (Addr) - on an
         // unchecked 1.6 build each call site must call the expected game function (SiteOk), else that part stays off.
         if (!Addr::Supported()) {
             logger::info("Inventory: game {} not supported - Full Inventory off (the game's normal lists)", runtime.string("."sv));
@@ -508,7 +499,7 @@ namespace Inventory
         }
 
         std::vector<std::uintptr_t> invSites;
-        if (se) {  // 0.5.111: SE has one copy of each list builder (AE 51866 / 51867 / 51873 -> 88FE30, 51868 / 51874 -> 88FF70)
+        if (se) {  // SE has one copy of each list builder (AE 51866 / 51867 / 51873 -> 88FE30, 51868 / 51874 -> 88FF70)
             invSites = { Addr::Here(0x88FEDA), Addr::Here(0x890018) };
         } else {
             invSites = { SiteAt(51866, 0xD6), SiteAt(51867, 0xB3), SiteAt(51868, 0x125), SiteAt(51873, 0xA3), SiteAt(51874, 0xA5) };

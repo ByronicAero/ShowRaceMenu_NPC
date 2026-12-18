@@ -7,22 +7,29 @@ RaceMenu add-on works on the NPC the way it works on your own character, live wh
 the NPC's look onto the player. The menu's reads of "the player" are pointed at the NPC while it is open and put back
 when it closes.
 
-**Beta.** Version 0.5.98. Built and tested on Skyrim **AE 1.6.1170** with one load order only (mine). It is not known
-yet whether it works fully with other load orders or other versions of the mods below - please report what you find
-(see Reporting a problem). It uses CommonLibSSE-NG with Address
+**Version 1.0.** One DLL for Skyrim **SE 1.5.97**, **AE 1.6.1170** and **1.7.104**. Tested with my own load orders on
+those three; please report what you find with yours (see Reporting a problem). It uses CommonLibSSE-NG with Address
 Library; every game address is mapped through the Address Library file of the build it runs on, so other 1.6 builds
-should load it, but they are not tested - a part whose game code differs turns itself off and shows up under
+should load it too, but they are not tested - a part whose game code differs turns itself off and shows up under
 **Plugin status** (see below). Save before using it.
 
 ## Requirements
 
+| Skyrim | SKSE64 | RaceMenu |
+|---|---|---|
+| SE 1.5.97 | 2.0.20 | 0.4.16 (SE), or UBE 2.0's own RaceMenu build |
+| AE 1.6.1170 | 2.2.6 | 0.4.20 (AE) |
+| 1.7.104 | 2.3.1 | 0.5.0 (beta - the only RaceMenu for 1.7) |
+
+Also needed on every version:
+
 | Mod | Version (tested) |
 |---|---|
-| Skyrim Anniversary Edition | 1.6.1170 |
-| SKSE64 | 2.2.6 |
-| Address Library for SKSE Plugins | 13.0 (All in one, AE) |
+| Address Library for SKSE Plugins | the file for your game version (tested: All in one) |
 | SKSE Menu Framework | 3.23 (Nexus file version; it reports 3.8 to plugins) |
-| RaceMenu | 0.4.20 (AE) - only this version (its skee64.dll offsets are checked) |
+
+Only the RaceMenu builds above are supported: their skee64.dll code is checked byte by byte, and with any other build
+the parts that need it turn themselves off (Plugin status says which).
 
 ## Known RaceMenu 0.5.0 bugs
 
@@ -63,13 +70,18 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
     State column: red **Mis.** when an edited look uses parts / textures whose mod is no longer installed.
     Right-click: Open RaceMenu (several = a queue, with Stop RaceMenu Queue), Reset NPC (several at once), Teleport to Me / to Actor,
     **Find Missing Part** (what of the saved look is not installed).
-  - Options: Yes / No boxes before loading / saving a preset and importing / exporting a head (Sculpt); **Keep Modified
-    NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save after Done** - off by default; on: a normal game
-    save after RaceMenu on an NPC closes with Done and a change (each save keeps its own NPC looks); only this mod's last 3 are kept.
+    **NPC Addon** column: the plugin that really changed the NPC's look; **Frozen** column + filter.
+  - Options (all off on a fresh install - tick the ones you want): Yes / No boxes before loading / saving a preset and
+    importing / exporting a head (Sculpt); **Keep Modified NPC into a New Save**; **Full Inventory Player / NPC**; **Auto Save
+    after Done** - a normal game save after RaceMenu on an NPC closes with Done and a change (each save keeps its own NPC
+    looks); only this mod's last 3 are kept; **Safety Mode Toggle** - on: edited NPCs show their normal look (saved looks not
+    put on, edits kept) - for checking whether a saved look causes crashes after loading; **Logging** - detailed lines in ShowRaceMenuNPC.log for bug reports.
   - In an NPC's trade window: **Ctrl + click** (key: Hotkeys page > Inventory Equip Toggle) a weapon / armor / ammo / torch - on the NPC's side it is equipped /
     taken off on the NPC, on your side it is given and equipped. The NPC may switch back to its own outfit later.
   - **Plugin status**: version, every warning / error since the game started (also missing parts of edited looks),
-    which of the mods above are installed.
+    which of the mods above are installed; why RaceMenu is silent if it doesn't answer (read from skse64.log).
+  - **Crash safety**: a saved look that was going on when the game crashed twice in a row is held back automatically
+    (that NPC shows its normal look; **Allow Again** puts it back).
 - **Hotkeys page** (each with Clear): Open Window (also inside RaceMenu), ShowRaceMenu Player (yourself), Open NPC Inventory (the NPC
   under the crosshair), Inventory Equip Toggle, ShowRaceMenu NPC, Reset NPC, Stop RaceMenu Queue,
   **Freeze NPC Toggle** (the NPC in front of you stands still - easier to target; let go again when you go to another area:
@@ -80,9 +92,12 @@ SKSE Menu Framework section **ShowRaceMenu NPC** (or its own window with a hotke
 
 Inside the menu:
 
-- Face sliders, Eye Shape / Nose Type / Mouth Shape, Weight, colours, makeup, paints and body scales move the NPC live.
-- Race / sex changes keep each race's own look while the menu is open (switch away and back = its edits back). Back on
-  its own race + sex, an NPC (also a Lazy Follower) gets its own look again; another race starts from that race's defaults.
+- Face sliders, Eye Shape / Nose Type / Mouth Shape, Weight, colours, makeup, paints and body scales move the NPC live
+  (also with SMP hairs and static replacer heads, e.g. Anima Nera's Serana).
+- Sculpt tab: on the NPC's face (also faster to open and smooth with very detailed hair).
+- Race / sex changes keep each race's own look while the menu is open (switch away and back = its edits and colours
+  back). Back on its own race + sex, an NPC (also a Lazy Follower) gets its own look again; another race starts with the
+  parts and face the game gives that race.
 - Presets load onto the NPC.
 - NPC replacers (tested: Northbourne NPCs, Bijin NPCs SE, Chooey's Choice Eudora, Nyrified Riverwood Delphine): the
   replacer's face, skin, colours and textures are kept; head parts whose mesh is only in the replacer's baked head are taken
@@ -90,7 +105,8 @@ Inside the menu:
   replacer's own eyes sat (also after Done and in the world).
 - Done saves the look: a default NPC gets its own look files (`SRMNPC_<name>_<plugin>_<id>.jslot` + `.dds` in
   `CharGen\Exported`); a Lazy Follower's look goes into its Lazy Followers preset. Reset NPC puts the plugin look back.
-- Each save keeps its own copy of the NPC looks - save after Done (or turn on Auto Save after Done).
+- Each save keeps its own copy of the NPC looks - save after Done (or turn on Auto Save after Done). A hair colour picked
+  in RaceMenu is kept after loading, also on NPCs whose hair colour is part of their original head.
 - Your saves stay with your character in the Load menu (RaceMenu on an NPC does not make you a new character).
 
 ### Files the mod creates (MO2: in Overwrite)
@@ -108,8 +124,9 @@ Log: `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log` (the p
 
 ## Reporting a problem
 
-1. Write down what you did, step by step, and what you saw.
-2. Send `ShowRaceMenuNPC.log` (after a crash + restart: `ShowRaceMenuNPC.old.log`) and your load order (RaceMenu,
+1. Tick **Logging** on the Logging page, then do it again (the log gets the detailed lines).
+2. Write down what you did, step by step, and what you saw.
+3. Send `ShowRaceMenuNPC.log` (after a crash + restart: `ShowRaceMenuNPC.old.log`) and your load order (RaceMenu,
    body / head mods, follower framework). The Logging page's **Plugin status** list helps too.
 
 ## Building
@@ -136,14 +153,18 @@ CommonLibSSE-NG, MinHook, spdlog, nlohmann-json and DirectXTex are downloaded on
 `build/release/package/SKSE/Plugins/ShowRaceMenuNPC.dll`. The folder path must not contain `&`.
 
 Game addresses are written as 1.6.1170 RVAs; `src/AddrTable.inl` maps them to Address Library IDs (Address Library ID of
-the function / data each address belongs to + the offset inside it). A new game address needs a row there.
+the function / data each address belongs to + the offset inside it). A new game address needs a row there, and in
+`src/AddrTableSE.inl` (1.5.97) and `src/AddrTable17.inl` (1.7.104). `cmake/PatchCommonLib.cmake` lets CommonLib 3.7 read
+the 1.7 Address Library (format 5). `build.bat` (not in the repo) also runs `tests/Tests.cpp` before packing.
 
 ## Layout
 
 | Folder | What |
 |---|---|
-| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `BakedTint.cpp` (replacer NPCs' baked colours), `AutoSave.cpp` (Auto Save after Done), `Addr.cpp` + `AddrTable.inl` (game addresses), `Papyrus.cpp`, `Profile.cpp` (off) |
-| `include` | precompiled header, SKSE Menu Framework header |
+| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the redirected RaceMenu session: player reads, skee, tints, Done / resets), `RaceSwitch.cpp` (race / sex looks, co-save, Reset Look / Leave / Undo), `Edit.cpp` (target, queue), `Menu.cpp` / `Logging.cpp` (pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp` (Open Inventory, full inventory lists), `BakedTint.cpp` (replacer NPCs' baked colours), `AutoSave.cpp` (Auto Save after Done), `Addr.cpp` + `AddrTable*.inl` / `SiteTable*.inl` (game addresses per Skyrim build), `Skee.cpp` (RaceMenu builds' skee64 addresses, Sculpt tab fixes), `LookGuard.cpp` (crash hold-back, Safety Mode), `PluginLooks.cpp` (NPC Addon column), `Papyrus.cpp`, `Profile.cpp` (off) |
+| `include` | precompiled header, shared helpers (`Util.h`, `TextUtil.h`), `SkseLog.h`, SKSE Menu Framework header |
+| `tests` | `Tests.cpp` - checks of the plain text / file name helpers (no game needed) |
+| `cmake` | `PatchCommonLib.cmake` (Skyrim 1.7 support in CommonLib 3.7) |
 
 ## License
 

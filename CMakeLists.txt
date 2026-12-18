@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 0.5.130 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 1.0.0 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,11 @@ set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_AE ON CACHE BOOL "" FORCE)
 set(ENABLE_SKYRIM_VR OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+
+# Source file names recorded in the DLL (asserts, CommonLib's error messages) start at this folder, not at the
+# builder's own path (it held the Windows user name). Both slash forms, for our code and CommonLib's.
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}" SRMNPC_SRC_NATIVE)
+add_compile_options("/experimental:deterministic" "/pathmap:${SRMNPC_SRC_NATIVE}=ShowRaceMenuNPC" "/pathmap:${CMAKE_CURRENT_SOURCE_DIR}=ShowRaceMenuNPC")
 
 include(FetchContent)
 FetchContent_Declare(
@@ -37,7 +42,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 0.5.130
+    VERSION 1.0.0
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -62,6 +67,7 @@ add_commonlibsse_plugin(
         src/BakedTint.cpp
         src/AutoSave.cpp
         src/PluginLooks.cpp
+        src/LookGuard.cpp
 )
 
 # 0.5.115 (Skyrim 1.7.104): SKSE 2.3.1 loads a plugin on 1.7 only with versionIndependenceEx bit 1 (AddressLibraryV5);
@@ -82,6 +88,12 @@ find_package(ZLIB REQUIRED)  # 0.5.102: PluginLooks reads compressed NPC_ record
 target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook Microsoft::DirectXTex ZLIB::ZLIB)
 target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(${PROJECT_NAME} PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4 /wd4100)
+
+# 0.5.132: test program for the plain helpers (include/TextUtil.h), no game code; build.bat runs it after the build
+add_executable(ShowRaceMenuNPCTests tests/Tests.cpp)
+target_include_directories(ShowRaceMenuNPCTests PRIVATE include)
+target_compile_definitions(ShowRaceMenuNPCTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(ShowRaceMenuNPCTests PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4)
 
 # Assemble a ready-to-install mod folder in build/<preset>/package
 set(PACKAGE_DIR "${CMAKE_BINARY_DIR}/package")

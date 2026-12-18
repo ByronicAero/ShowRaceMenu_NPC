@@ -19,12 +19,7 @@ namespace PluginLooks
         std::atomic<bool>                           g_ready{ false };
         std::unordered_map<RE::FormID, std::string> g_addon;  // NPC record -> plugin; written only before g_ready
 
-        // Lower-case copy (plugin names are compared without case).
-        std::string Lower(std::string a_text)
-        {
-            std::ranges::transform(a_text, a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            return a_text;
-        }
+        using util::Lower;  // shared: include/Util.h
 
         // Little-endian 32 / 16 bit value at a_at.
         std::uint32_t U32(const std::uint8_t* a_at)

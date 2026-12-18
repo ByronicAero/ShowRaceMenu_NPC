@@ -28,15 +28,18 @@ namespace Hotkey
         kHelmet          // "RaceMenu Helmet Toggle" (0.5.45, user; 0.5.55 renamed): while RaceMenu is open only - its actor's helmet / hood / circlet off / back on
     };
 
-    // 0.4.180 (user): on / off options kept in the same settings file (Logging page checkboxes). Both on by default.
+    // On / off options kept in the same settings file (Logging page checkboxes). All off on a fresh install (user
+    // 2026-12-17); a settings file keeps each one as the user set it.
     enum class Option
     {
         kConfirmPresets,  // Yes / No box before a Presets-tab Load / Save Preset
         kConfirmSculpt,   // Yes / No box before a Sculpt-tab Import / Export Head
-        kKeepLooksNewGame,  // 0.4.227: edited NPCs' look files used in a new game (off: set aside at kNewGame)
-        kFullInvPlayer,     // 0.4.279 (from Lazy Followers NG): your inventory lists every item
-        kFullInvNpc,        // 0.4.279: the NPC's side of Open Inventory lists every item
-        kAutoSave           // 0.5.40: a game save after Done on an NPC with an edit (AutoSave.cpp); OFF by default
+        kKeepLooksNewGame,  // edited NPCs' look files used in a new game (off: set aside at kNewGame)
+        kFullInvPlayer,     // your inventory lists every item
+        kFullInvNpc,        // the NPC's side of Open Inventory lists every item
+        kAutoSave,          // a game save after Done on an NPC with an edit (AutoSave.cpp); OFF by default
+        kSafetyMode,        // on: saved NPC looks are NOT put on by themselves at 3D load / game load (LookGuard.cpp)
+        kDetailedLog        // the long diagnostic log lines (Skin / Skin3D / HEAD / HeadCheck / menu dumps)
     };
 
     // A key: Windows virtual key + Ctrl / Shift / Alt (kModCtrl...). vk 0 = none.
@@ -56,11 +59,11 @@ namespace Hotkey
     void        BeginCapture(Key a_key);        // a key button: the next key pressed is bound to a_key
     void        CancelCapture();
     bool        Capturing(Key a_key);           // waiting for a key for a_key
-    bool        CapturingAny();                 // 0.4.217: waiting for a key for any hotkey
+    bool        CapturingAny();                 // waiting for a key for any hotkey
     std::string Name(const Binding& a_binding); // "Ctrl + F7", "(none)"
     bool        GetOption(Option a_option);       // any thread
     void        SetOption(Option a_option, bool a_on);  // saves the settings file
-    // 0.4.273: a UI setting kept as text (settings file "ui" section; "" = not set). Any thread; Set saves the file.
+    // a UI setting kept as text (settings file "ui" section; "" = not set). Any thread; Set saves the file.
     std::string GetText(const std::string& a_id);
     void        SetText(const std::string& a_id, const std::string& a_text);
 }

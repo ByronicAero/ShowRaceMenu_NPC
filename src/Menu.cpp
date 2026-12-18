@@ -3,27 +3,6 @@
 // (scan by cell / area, search; a row click picks the target). Hotkeys (was "Edit NPC"): the hotkeys. Same look as the
 // user's other SMF mods: blue section headings, help text in solid tooltips. Drawing runs on SMF's render thread;
 // actions are queued to the main thread (Edit, Logging).
-// 0.4.91: Actors has tabs Scan / Modified (every Modified NPC, loaded or not); the last column stretches.
-// 0.4.173: Logging page "Plugin status" - every warning / error logged since the game started (Status), e.g. a hook
-// another mod took (that feature is off).
-// 0.4.212 (user): Target name green, "Crosshair Target" / "Console Selection"; RaceMenu: "Open RaceMenu" (the
-// player's) + "Open RaceMenu on NPC"; Actors: Scan row like Actor Control (radius bar, Scan nearby NPCs, Reset),
-// tab Find (every actor the game holds), column "State", rows multi-select (Ctrl / Shift + click) and right-click
-// Teleport to Me / Teleport to Actor in every tab; Hotkeys: the "Test build" section is gone.
-// 0.5.49 (user): Actors right-click "Open Inventory" (Inventory::Open once the window closes).
-// 0.4.226 (user): Actors right-click "Open RaceMenu" (the row becomes the target, opens when the window closes).
-// 0.4.227 (user): "Open RaceMenu (N)" queues several, "Stop RaceMenu Queue"; "Confirm boxes" -> "Options" + "Keep Modified
-// NPC into a New Save".
-// 0.4.213: the teleports moved to Teleport.cpp (Lazy Followers NG's summon).
-// 0.4.217 (user): column "Relations" (rank with the player) next to Race; the pages in their own window (Open Window
-// hotkey, like Lazy Followers NG: AddWindow, Esc / X close it, a pending RaceMenu open closes it and runs).
-// 0.4.273 (user): right-click menus not see-through; Actors filters Sex / Race / Relations / Location / Mod (replace
-// the plugin drop-down); column Mod; columns shown / hidden and moved (header right-click menu, header drag), saved.
-// 0.5.102 (user): column NPC Addon next to Mod - the plugin that really changed the NPC's look (PluginLooks).
-// 0.5.36 (user): red "Mis." next to Modified when its saved look names parts / textures not installed; right-click
-// "Find Missing Part" opens the Missing Parts window (the list is also logged as warnings - Plugin Status).
-
-// 0.5.11 (user): Options "Uninstall Mod" - Reset NPC on every Modified NPC; orange "Processing...", green "Done".
 
 #include "Menu.h"
 
@@ -31,6 +10,7 @@
 #include "Hotkey.h"
 #include "Inventory.h"
 #include "Logging.h"
+#include "LookGuard.h"
 #include "RealMenu.h"
 #include "Status.h"
 #include "Teleport.h"
@@ -47,13 +27,13 @@ namespace Menu
         constexpr ImVec4 kSectionBlue{ 0.40f, 0.70f, 1.00f, 1.0f };
         constexpr ImVec4 kValueBlue{ 0.55f, 0.85f, 1.00f, 1.0f };
         constexpr ImVec4 kGreen{ 0.45f, 0.85f, 0.45f, 1.0f };
-        constexpr ImVec4 kMissingRed{ 1.0f, 0.35f, 0.35f, 1.0f };  // 0.5.36: missing parts
-        constexpr ImVec4 kOrange{ 1.0f, 0.65f, 0.20f, 1.0f };      // 0.5.11: Uninstall Mod "Processing..."
+        constexpr ImVec4 kMissingRed{ 1.0f, 0.35f, 0.35f, 1.0f };  // missing parts
+        constexpr ImVec4 kOrange{ 1.0f, 0.65f, 0.20f, 1.0f };      // Uninstall Mod "Processing..."
 
-        // 0.5.36 (user): the "Missing Parts" window - opened from a row's right-click, drawn by DrawActors.
+        // The "Missing Parts" window - opened from a row's right-click, drawn by DrawActors.
         bool             g_openMissing = false;
         Logging::Row     g_missingRow;
-        constexpr float  kDefaultMeters = 20.0f;  // 0.4.212: Scan radius default (Reset)
+        constexpr float  kDefaultMeters = 20.0f;  // Scan radius default (Reset)
         constexpr float  kResetWidth = 60.0f;
 
         // Every tooltip: a solid background instead of the theme's see-through popup colour.
@@ -65,7 +45,7 @@ namespace Menu
             }
             bg.w = 1.0f;
             PushStyleColor(ImGuiCol_PopupBg, bg);
-            // 0.5.56 (user: "tooltips shouldn't be one long line"): wrapped at about 40 characters' width
+            // Wrapped at about 40 characters' width
             if (BeginTooltip()) {
                 PushTextWrapPos(GetFontSize() * 36.0f);
                 TextUnformatted(a_text);
@@ -75,7 +55,7 @@ namespace Menu
             PopStyleColor();
         }
 
-        // 0.5.15 (user: "references to her / him should follow the actor's sex"): the words for one actor from its Sex
+        // The words for one actor from its Sex
         // column (Female / Male; anything else: it) - several actors: they.
         struct Pron
         {
@@ -99,7 +79,7 @@ namespace Menu
             return { "it", "it", "its", "It", "Its" };
         }
 
-        // 0.4.273 (user): right-click menus with a solid background (the theme's popup colour is see-through).
+        // right-click menus with a solid background (the theme's popup colour is see-through).
         bool BeginSolidPopup(const char* a_id, bool a_contextItem)
         {
             ImVec4 bg{ 0.10f, 0.10f, 0.10f, 1.0f };
@@ -149,7 +129,7 @@ namespace Menu
             NextToWidth(CalcTextSize(a_label, nullptr, true).x + (style ? style->FramePadding.x * 2.0f : 8.0f));
         }
 
-        // 0.4.180: an on / off option as a checkbox with a tooltip (saved at once).
+        // An on / off option as a checkbox with a tooltip (saved at once).
         void OptionBox(const char* a_label, const char* a_tip, Hotkey::Option a_option)
         {
             bool on = Hotkey::GetOption(a_option);
@@ -206,9 +186,9 @@ namespace Menu
         float                 g_scanMeters = kDefaultMeters;  // Scan radius (0.4.212: By Cell is gone, user)
         bool                  g_scannedOnce = false;
         bool                  g_modifiedOnce = false;
-        bool                  g_allOnce = false;  // 0.4.212: Find
-        std::array<std::array<char, 64>, 4> g_logSearch{};  // 0.5.86 (user): one search text per tab (Scan, Find, Modified, Recent)
-        std::set<std::string> g_selected;  // 0.4.212: selected rows (RowKey), shared by the tabs
+        bool                  g_allOnce = false;  // Find
+        std::array<std::array<char, 64>, 4> g_logSearch{};  // one search text per tab (Scan, Find, Modified, Recent)
+        std::set<std::string> g_selected;  // selected rows (RowKey), shared by the tabs
         std::string           g_anchor;    // the last clicked row (Shift + click range)
 
         // A row's key for the selection: the same actor has the same key in every tab.
@@ -224,14 +204,11 @@ namespace Menu
         // scanned again by themselves 3 s later.
         void CloseMenus();  // 0.5.53, below
 
-        // 0.4.212 (user): Teleport to Me (every selected row of this list) / Teleport to Actor (the right-clicked one).
-        void DrawRowMenu(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows)
+        // The selected rows: their placed actors (a_refs) and 'not placed' bases (a_places; Teleport to Me places one).
+        std::size_t SelectedRows(const std::vector<Logging::Row>& a_rows, std::vector<RE::FormID>& a_refs, std::vector<RE::FormID>& a_places)
         {
-            if (!BeginSolidPopup("##rowmenu", true)) {  // 0.4.273 (user): not see-through
-                return;
-            }
-            std::vector<RE::FormID> refs;
-            std::vector<RE::FormID> places;  // 0.5.36: 'not placed' rows - Teleport to Me places one
+            auto&       refs = a_refs;
+            auto&       places = a_places;
             std::size_t             count = 0;
             for (const auto& r : a_rows) {
                 if (g_selected.contains(RowKey(r))) {
@@ -243,32 +220,33 @@ namespace Menu
                     }
                 }
             }
-            if (count > 1) {
-                TextColored(kValueBlue, "%zu NPCs selected", count);
-            } else {
-                TextColored(kValueBlue, "%s", a_row.actor.c_str());
-            }
-            Separator();
-            // 0.4.226 (user): Open RaceMenu on the right-clicked actor - she becomes the target, RaceMenu opens on her
+            return count;
+        }
+
+        // Open RaceMenu item (one NPC, several in a queue, or one brought here first).
+        void OpenRaceMenuItem(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows, std::size_t a_count)
+        {
+            const auto count = a_count;
+            // Open RaceMenu on the right-clicked actor - she becomes the target, RaceMenu opens on her
             // when this window closes (like the Target section's "Open RaceMenu on NPC")
-            // 0.4.227 (user): several selected -> "Open RaceMenu (N)": the loaded ones open one after the other (Edit queue)
+            // Several selected -> "Open RaceMenu (N)": the loaded ones open one after the other (Edit queue)
             std::vector<RE::FormID> openIds;
             if (count > 1) {
                 for (const auto& r : a_rows) {
-                    if (g_selected.contains(RowKey(r)) && r.ref != 0 && r.ref != 0x14 && r.loaded && r.unsupported.empty()) {  // 0.5.55
+                    if (g_selected.contains(RowKey(r)) && r.ref != 0 && r.ref != 0x14 && r.loaded && r.unsupported.empty()) {
                         openIds.push_back(r.ref);
                     }
                 }
             } else if (a_row.ref != 0 && a_row.ref != 0x14 && a_row.loaded && a_row.unsupported.empty()) {
                 openIds.push_back(a_row.ref);
             }
-            // 0.4.272 (user: 'add back that function we had before' = 0.4.263's): one actor that is not loaded but placed
+            // One actor that is not loaded but placed
             // in the world is brought to you, edited, and sent back when RaceMenu closes (RaceMenu needs her 3D)
             const bool notNear = count <= 1 && openIds.empty() && a_row.ref != 0 && a_row.ref != 0x14 && !a_row.loaded && a_row.unsupported.empty();
-            auto       uiOpen = RE::UI::GetSingleton();  // 0.5.7: not from inside RaceMenu (the window opens there now)
+            auto       uiOpen = RE::UI::GetSingleton();  // not from inside RaceMenu (the window opens there now)
             const bool canOpen = (!openIds.empty() || notNear) && !RealMenu::Active() && !Edit::OpenPending() &&
                                  !(uiOpen && uiOpen->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
-            const auto pr = PronFor(a_row.sex, count > 1);  // 0.5.15: he / she / they
+            const auto pr = PronFor(a_row.sex, count > 1);  // he / she / they
             const auto openLabel = count > 1 ? std::format("Open RaceMenu ({})", openIds.size()) :
                                    notNear   ? std::format("Open RaceMenu (brings {} here)", pr.obj) :
                                                std::string("Open RaceMenu");
@@ -278,15 +256,15 @@ namespace Menu
                 } else {
                     SKSE::GetTaskInterface()->AddTask([openIds]() { Edit::RequestOpenQueue(openIds); });
                 }
-                // 0.5.53 (user): the menu closes by itself, RaceMenu opens (after the request above is queued)
+                // The menu closes by itself, RaceMenu opens (after the request above is queued)
                 SKSE::GetTaskInterface()->AddTask([]() { CloseMenus(); });
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const auto tip =
-                    count <= 1 && a_row.unsupported == RealMenu::kMadeWhilePlaying  // 0.5.73
+                    count <= 1 && a_row.unsupported == RealMenu::kMadeWhilePlaying
                         ? std::format("Not supported yet: this NPC was spawned during play,\n"
                                       "so {} look can't be saved.", pr.poss)
-                    : count <= 1 && !a_row.unsupported.empty()  // 0.5.55 (user): greyed out, says why
+                    : count <= 1 && !a_row.unsupported.empty()  // greyed out, says why
                         ? std::format("Not supported: {} face uses per-NPC head parts from {}.\n"
                                       "RaceMenu can't edit those - sliders, mouth and hair would break.", pr.poss, a_row.unsupported)
                     : notNear && !RealMenu::Active() && !Edit::OpenPending()
@@ -304,7 +282,14 @@ namespace Menu
                                                        "Save your game first.", pr.obj);
                 SolidTooltip(tip.c_str());
             }
-            // 0.5.49 (user): Open Inventory on the right-clicked actor (its inventory as a trade window, like the Open
+        }
+
+        // Open Inventory item.
+        void OpenInventoryItem(const Logging::Row& a_row, std::size_t a_count)
+        {
+            const auto count = a_count;
+            const auto pr = PronFor(a_row.sex, count > 1);  // he / she / they
+            // Open Inventory on the right-clicked actor (its inventory as a trade window, like the Open
             // Inventory hotkey) - opens once this window is closed, so the window is not on top of it
             {
                 auto       uiInv = RE::UI::GetSingleton();
@@ -321,7 +306,7 @@ namespace Menu
                             }
                         });
                     }).detach();
-                    SKSE::GetTaskInterface()->AddTask([]() { CloseMenus(); });  // 0.5.53 (user): the menu closes by itself
+                    SKSE::GetTaskInterface()->AddTask([]() { CloseMenus(); });  // the menu closes by itself
                 }
                 if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                     const auto tip = count > 1 ? std::string("Works on one NPC at a time. Right-click a single row.")
@@ -331,15 +316,23 @@ namespace Menu
                     SolidTooltip(tip.c_str());
                 }
             }
-            Separator();
-            // 0.5.7: the window opens in RaceMenu now - no teleports while it is open (the edited actor / camera would move)
+        }
+
+        // Teleport to Me / Send Back / Teleport to NPC items.
+        void TeleportItems(const Logging::Row& a_row, std::size_t a_count, const std::vector<RE::FormID>& a_refs, const std::vector<RE::FormID>& a_places)
+        {
+            const auto  count = a_count;
+            const auto& refs = a_refs;
+            const auto& places = a_places;
+            const auto  pr = PronFor(a_row.sex, count > 1);  // he / she / they
+            // The window opens in RaceMenu now - no teleports while it is open (the edited actor / camera would move)
             auto       ui = RE::UI::GetSingleton();
             const bool inMenu = RealMenu::Active() || (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
             const auto moving = refs.size() + places.size();
             const auto here = moving > 1 ? std::format("Teleport to Me ({})", moving) : std::string("Teleport to Me");
             if (MenuItem(here.c_str(), nullptr, false, moving > 0 && !inMenu)) {
                 Teleport::ToPlayer(refs);
-                Teleport::PlaceAtPlayer(places);  // 0.5.36
+                Teleport::PlaceAtPlayer(places);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const auto tip = inMenu         ? std::string("Not while RaceMenu is open.")
@@ -350,7 +343,7 @@ namespace Menu
                                                                 "and leveled NPCs may look different each time.");
                 SolidTooltip(tip.c_str());
             }
-            // 0.4.214 (user): Send Back - where they stood before Teleport to Me (else their own editor location)
+            // Send Back - where they stood before Teleport to Me (else their own editor location)
             const auto back = refs.size() > 1 ? std::format("Send Back ({})", refs.size()) : std::string("Send Back");
             if (MenuItem(back.c_str(), nullptr, false, !refs.empty() && !inMenu)) {
                 Teleport::SendBack(refs);
@@ -372,7 +365,13 @@ namespace Menu
                                                 : std::string("Takes you to the NPC you right-clicked.");
                 SolidTooltip(tip.c_str());
             }
-            // 0.5.106 (user 2026-12-16): the Freeze NPC Toggle hotkey's hold from the table - every selected NPC that is loaded
+        }
+
+        // Freeze NPC Toggle item.
+        void FreezeItem(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows, std::size_t a_count)
+        {
+            const auto count = a_count;
+            // The Freeze NPC Toggle hotkey's hold from the table - every selected NPC that is loaded
             // (frozen ones are let go, the others frozen; main thread)
             {
                 std::vector<RE::FormID> loaded;
@@ -404,50 +403,54 @@ namespace Menu
                                                   "let it go. Frozen NPCs are let go when you change areas.");
                 }
             }
-            Separator();
-            // 0.5.10 (user: "can't reset multiple modified actors"): several selected -> "Reset NPC (N)" for every selected
-            // one that can be reset, one after the other (2 s apart; RestoreErinSkin rebuilds each)
-            if (count > 1) {
-                std::vector<std::pair<RE::FormID, bool>> resets;
-                for (const auto& r : a_rows) {
-                    if (g_selected.contains(RowKey(r)) && r.ref != 0) {  // 0.5.21: every NPC, not only Modified ones
-                        resets.emplace_back(r.ref, r.lf);
-                    }
+        }
+
+        // Several selected -> "Reset NPC (N)" for every selected
+        // one that can be reset, one after the other (2 s apart; RestoreErinSkin rebuilds each)
+        void ResetSelectedItem(const std::vector<Logging::Row>& a_rows)
+        {
+            std::vector<std::pair<RE::FormID, bool>> resets;
+            for (const auto& r : a_rows) {
+                if (g_selected.contains(RowKey(r)) && r.ref != 0) {  // every NPC, not only Modified ones
+                    resets.emplace_back(r.ref, r.lf);
                 }
-                const auto label = std::format("Reset NPC ({})", resets.size());
-                if (MenuItem(label.c_str(), nullptr, false, !resets.empty() && !RealMenu::Active())) {
-                    logger::info("Logging: right-click Reset NPC on {} selected actors", resets.size());
-                    std::thread([resets]() {
-                        for (std::size_t i = 0; i < resets.size(); ++i) {
-                            if (i > 0) {
-                                std::this_thread::sleep_for(2s);
-                            }
-                            SKSE::GetTaskInterface()->AddTask([id = resets[i].first, lf = resets[i].second]() {
-                                auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
-                                if (!actor || RealMenu::Active()) {
-                                    logger::info("Logging: Reset NPC on {:08X} skipped ({})", id, actor ? "RaceMenu is open" : "not in memory now");
-                                    return;
-                                }
-                                logger::info("Logging: Reset NPC on {:08X} ({}{})", id, lf ? "Lazy Follower" : "NPC", actor->Is3DLoaded() ? "" : ", not loaded");
-                                RealMenu::RestoreErinSkin(actor);
-                            });
-                        }
-                    }).detach();
-                }
-                if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                    SolidTooltip(resets.empty() ? "None of the selected NPCs are placed in the world, so there's nothing to reset."
-                                                : "Gives each selected NPC its original look back, one every 2 seconds.\n"
-                                                  "NPCs that aren't nearby are reset where they are.");
-                }
-                EndPopup();
-                return;
             }
+            const auto label = std::format("Reset NPC ({})", resets.size());
+            if (MenuItem(label.c_str(), nullptr, false, !resets.empty() && !RealMenu::Active())) {
+                logger::info("Logging: right-click Reset NPC on {} selected actors", resets.size());
+                std::thread([resets]() {
+                    for (std::size_t i = 0; i < resets.size(); ++i) {
+                        if (i > 0) {
+                            std::this_thread::sleep_for(2s);
+                        }
+                        SKSE::GetTaskInterface()->AddTask([id = resets[i].first, lf = resets[i].second]() {
+                            auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                            if (!actor || RealMenu::Active()) {
+                                logger::info("Logging: Reset NPC on {:08X} skipped ({})", id, actor ? "RaceMenu is open" : "not in memory now");
+                                return;
+                            }
+                            logger::info("Logging: Reset NPC on {:08X} ({}{})", id, lf ? "Lazy Follower" : "NPC", actor->Is3DLoaded() ? "" : ", not loaded");
+                            RealMenu::RestoreErinSkin(actor);
+                        });
+                    }
+                }).detach();
+            }
+            if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                SolidTooltip(resets.empty() ? "None of the selected NPCs are placed in the world, so there's nothing to reset."
+                                            : "Gives each selected NPC its original look back, one every 2 seconds.\n"
+                                              "NPCs that aren't nearby are reset where they are.");
+            }
+        }
+
+        // Reset NPC + Find Missing Part items for the right-clicked NPC.
+        void ResetOneItem(const Logging::Row& a_row)
+        {
             const RE::FormID id = a_row.ref;
             const bool       lf = a_row.lf;
-            // 0.4.140: a Lazy Follower can always be reset (her race can be wrong while her files are "LF Default")
-            // 0.4.272 (user 2026-12-03: reset without spawning her): a not-loaded NPC is reset where she is - her saved look
+            // a Lazy Follower can always be reset (her race can be wrong while her files are "LF Default")
+            // a not-loaded NPC is reset where she is - her saved look
             // (files, record, skee data) goes back now and shows the next time her 3D loads
-            // 0.5.21 (user): every NPC, Modified or not (an NPC replacer added to a running save: the face the save kept goes)
+            // Every NPC, Modified or not (an NPC replacer added to a running save: the face the save kept goes)
             const bool       can = id != 0 && !RealMenu::Active();
             if (MenuItem("Reset NPC", nullptr, false, can)) {
                 SKSE::GetTaskInterface()->AddTask([id, lf]() {
@@ -463,7 +466,7 @@ namespace Menu
                 });
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const auto  one = PronFor(a_row.sex);  // 0.5.15
+                const auto  one = PronFor(a_row.sex);
                 std::string tip;
                 if (id == 0) {
                     tip = "This NPC isn't placed in the world, so it can't be reset from here.";
@@ -480,7 +483,7 @@ namespace Menu
                 }
                 SolidTooltip(tip.c_str());
             }
-            // 0.5.36 (user): what of its saved look is not installed (a removed mod) - opens the Missing Parts window
+            // What of its saved look is not installed (a removed mod) - opens the Missing Parts window
             if (MenuItem("Find Missing Part", nullptr, false, a_row.state == "Modified")) {
                 g_missingRow = a_row;
                 g_openMissing = true;
@@ -490,10 +493,39 @@ namespace Menu
                                                          "file that isn't installed anymore (also listed under Plugin Status > Warning)."
                                                        : "Only for Modified NPCs, since only they have a saved look to check.");
             }
+        }
+
+        // The right-click menu of a row: Open RaceMenu / Inventory, teleports, Freeze, Reset NPC (items above).
+        void DrawRowMenu(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows)
+        {
+            if (!BeginSolidPopup("##rowmenu", true)) {  // not see-through
+                return;
+            }
+            std::vector<RE::FormID> refs;
+            std::vector<RE::FormID> places;  // 'not placed' rows - Teleport to Me places one
+            const std::size_t       count = SelectedRows(a_rows, refs, places);
+            if (count > 1) {
+                TextColored(kValueBlue, "%zu NPCs selected", count);
+            } else {
+                TextColored(kValueBlue, "%s", a_row.actor.c_str());
+            }
+            Separator();
+            OpenRaceMenuItem(a_row, a_rows, count);
+            OpenInventoryItem(a_row, count);
+            Separator();
+            TeleportItems(a_row, count, refs, places);
+            FreezeItem(a_row, a_rows, count);
+            Separator();
+            if (count > 1) {
+                ResetSelectedItem(a_rows);
+                EndPopup();
+                return;
+            }
+            ResetOneItem(a_row);
             EndPopup();
         }
 
-        // 0.5.36 (user): the Missing Parts window for the actor of the last "Find Missing Part" (its last scan's list).
+        // The Missing Parts window for the actor of the last "Find Missing Part" (its last scan's list).
         void DrawMissingWindow()
         {
             constexpr const char* kId = "Missing Parts##srmnpcmissing";
@@ -512,7 +544,7 @@ namespace Menu
                 for (const auto& line : g_missingRow.missing) {
                     TextColored(kMissingRed, "%s", line.c_str());
                 }
-                // 0.5.56 (user): the white explanation text under the list removed
+                // The white explanation text under the list removed
             }
             if (Button("Close")) {
                 CloseCurrentPopup();
@@ -521,7 +553,7 @@ namespace Menu
         }
 
         // The search box (shared by both tabs) and the "N of M" count; returns the rows that match it.
-        // 0.4.221 (user: like Lazy Followers NG's drop-downs): a drop-down with a fully opaque list.
+        // a drop-down with a fully opaque list.
         bool BeginSolidCombo(const char* a_id, const char* a_preview, float a_width, ImGuiComboFlags a_flags)
         {
             ImVec4 bg{ 0.10f, 0.10f, 0.10f, 1.0f };
@@ -536,7 +568,7 @@ namespace Menu
             return open;
         }
 
-        // 0.4.273 (user 2026-12-03): the Actors table's columns - Mod (her plugin) added right of State; the user hides
+        // The Actors table's columns - Mod (her plugin) added right of State; the user hides
         // columns (right-click a header: checkboxes) and moves them (drag a header, or the arrows in that menu). Actor
         // stays first and shown (the row is picked / right-clicked there). Kept in the settings file ("ui" actorColumns).
         enum Column : int
@@ -550,8 +582,8 @@ namespace Menu
             kColLocation,
             kColState,
             kColMod,
-            kColAddon,  // 0.5.102 (user): NPC Addon - the plugin that really changed its look (PluginLooks)
-            kColFrozen,  // 0.5.107 (user): Frozen - held with Freeze NPC Toggle (Yes green / No)
+            kColAddon,  // NPC Addon - the plugin that really changed its look (PluginLooks)
+            kColFrozen,  // Frozen - held with Freeze NPC Toggle (Yes green / No)
             kColCount
         };
         struct ColumnDef
@@ -566,7 +598,7 @@ namespace Menu
         ImGuiID                           g_colMenuId = 0;
 
         // Every column in the default order, all shown.
-        // 0.5.108 (user): Frozen right after State (its id stays the last one - saved settings keep working).
+        // Frozen right after State (its id stays the last one - saved settings keep working).
         void FrozenAfterState(std::vector<int>& a_order)
         {
             std::erase(a_order, static_cast<int>(kColFrozen));
@@ -623,13 +655,13 @@ namespace Menu
             }
             for (int i = 0; i < kColCount; ++i) {
                 if (std::ranges::find(order, i) == order.end()) {
-                    // 0.5.102: NPC Addon (new) goes right after Mod in a saved order; other missing columns at the end
+                    // NPC Addon (new) goes right after Mod in a saved order; other missing columns at the end
                     const auto mod = std::ranges::find(order, static_cast<int>(kColMod));
                     order.insert(i == kColAddon && mod != order.end() ? mod + 1 : order.end(), i);
                     shown[static_cast<std::size_t>(i)] = true;
                 }
             }
-            // 0.5.108 (user 2026-12-16): Frozen moved next to State once (0.5.107 added it at the end); a later move is the user's
+            // Frozen moved next to State once (0.5.107 added it at the end); a later move is the user's
             const bool moveFrozen = Hotkey::GetText("frozenColumnMoved").empty();
             if (moveFrozen) {
                 FrozenAfterState(order);
@@ -687,7 +719,7 @@ namespace Menu
                     SaveColumns();
                 }
                 EndDisabled();
-                SameLine();  // 0.4.274 (user): no up / down arrows - columns move by dragging their header
+                SameLine();  // no up / down arrows - columns move by dragging their header
                 AlignTextToFramePadding();
                 TextUnformatted(kColumns[id].name);
                 if (id == kColActor && IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -707,7 +739,7 @@ namespace Menu
             EndPopup();
         }
 
-        // 0.4.273 (user): filters of the Actors tabs (per tab: Scan, Find, Modified) - Sex, Race, Relations, Location, Mod
+        // Filters of the Actors tabs (per tab: Scan, Find, Modified) - Sex, Race, Relations, Location, Mod
         // ("" = All). Mod replaces the 0.4.219 plugin drop-down.
         enum Filter : int
         {
@@ -716,19 +748,19 @@ namespace Menu
             kFilterRelations,
             kFilterLocation,
             kFilterMod,
-            kFilterAddon,  // 0.5.104 (user): NPC Addon (the plugin that changed its look; '(none)' = no plugin did)
-            kFilterFrozen,  // 0.5.108 (user): Frozen Yes / No (live, like its column)
+            kFilterAddon,  // NPC Addon (the plugin that changed its look; '(none)' = no plugin did)
+            kFilterFrozen,  // Frozen Yes / No (live, like its column)
             kFilterCount
         };
         constexpr const char* kFilterNames[kFilterCount] = { "Sex", "Race", "Relations", "Location", "Mod", "NPC Addon", "Frozen" };
         constexpr float       kFilterWidths[kFilterCount] = { 120.0f, 180.0f, 150.0f, 200.0f, 240.0f, 240.0f, 120.0f };
-        // 0.5.11 (user: pick several values - Ctrl / Shift + click like the Actors rows): the picked values per tab / filter
+        // The picked values per tab / filter
         // (empty = All); a row passes when it has any of them
         std::array<std::array<std::set<std::string>, kFilterCount>, 4> g_filters;  // per tab: Scan, Find, Modified, Recent (0.5.43)
-        // 0.5.10 (user): values excluded per tab / filter (right-click a value in the drop-down; several allowed)
+        // Values excluded per tab / filter (right-click a value in the drop-down; several allowed)
         std::array<std::array<std::set<std::string>, kFilterCount>, 4> g_excluded;
-        int g_tabNow = 0;  // 0.5.43: the Actors tab being drawn (0 Scan, 1 Find, 2 Modified, 3 Recent)
-        // 0.5.86 (user 2026-12-11: keep the filters + excludes, not set them again each game): picked + excluded values of
+        int g_tabNow = 0;  // the Actors tab being drawn (0 Scan, 1 Find, 2 Modified, 3 Recent)
+        // Picked + excluded values of
         // every tab in the settings file ("ui" actorFilters, JSON text). Game text is not always UTF-8 (the JSON writer would
         // throw) - each byte outside printable ASCII, and '%', is stored as %XX.
         constexpr const char* kTabNames[4] = { "Scan", "Find", "Modified", "Recent" };  // g_filters index order
@@ -820,7 +852,7 @@ namespace Menu
             }
         }
 
-        // 0.5.10 (user): the Race filter's "RaceMenu Races" entry (races listed in RaceMenu = playable races)
+        // The Race filter's "RaceMenu Races" entry (races listed in RaceMenu = playable races)
         const std::string kRaceMenuRaces = "RaceMenu Races";
         const std::string kRaceMenuToken = "\x01RaceMenu";  // its value in g_filters / g_excluded (no race has this name)
         const ImVec4      kExcludedRed{ 1.0f, 0.35f, 0.35f, 1.0f };
@@ -838,9 +870,9 @@ namespace Menu
             case kFilterLocation:
                 return a_row.location;
             case kFilterAddon:
-                return a_row.lookAddon;  // 0.5.104
+                return a_row.lookAddon;
             case kFilterFrozen: {
-                static const std::string yes = "Yes", no = "No";  // 0.5.108
+                static const std::string yes = "Yes", no = "No";
                 return a_row.ref != 0 && RealMenu::IsFrozen(a_row.ref) ? yes : no;
             }
             default:
@@ -852,7 +884,7 @@ namespace Menu
         bool Matches(const Logging::Row& a_row, int a_filter, const std::string& a_value)
         {
             if (a_filter == kFilterMod && !a_row.pluginLast.empty() && a_row.pluginLast == a_value) {
-                return true;  // 0.5.33: the last plugin changing its record counts too (a replacer)
+                return true;  // the last plugin changing its record counts too (a replacer)
             }
             return a_filter == kFilterRace && a_value == kRaceMenuToken ? a_row.raceMenu : FilterValue(a_row, a_filter) == a_value;
         }
@@ -872,7 +904,7 @@ namespace Menu
                                        std::format("{}: {} +{}", kFilterNames[a_filter], first.empty() ? "(none)" : first, picks.size() - 1);
         }
 
-        // 0.5.11 (user: longer texts cut off): the drop-down's width - its default, or wider to fit its text (+ " .Ex").
+        // The drop-down's width - its default, or wider to fit its text (+ " .Ex").
         float FilterWidth(int a_tab, int a_filter)
         {
             const auto  style = GetStyle();
@@ -898,8 +930,8 @@ namespace Menu
             const auto    at = GetCursorScreenPos();  // the drop-down's top-left: " .Ex" is drawn after its text
             PushID(a_filter);
             const bool open = BeginSolidCombo("##filter", preview.c_str(), FilterWidth(a_tab, a_filter), ImGuiComboFlags_HeightLargest);
-            // 0.5.73 (user 2026-12-11): no tooltip on the closed drop-downs
-            if (!excluded.empty()) {  // 0.5.11 (user): " .Ex" in red
+            // No tooltip on the closed drop-downs
+            if (!excluded.empty()) {  // " .Ex" in red
                 const auto  style = GetStyle();
                 const float padX = style ? style->FramePadding.x : 4.0f;
                 const float padY = style ? style->FramePadding.y : 3.0f;
@@ -916,12 +948,12 @@ namespace Menu
                 });
             })>
                 values;
-            std::unordered_map<std::string, std::size_t> counts;  // 0.5.10 (user): rows per value, shown as "Ally (4)"
+            std::unordered_map<std::string, std::size_t> counts;  // rows per value, shown as "Ally (4)"
             std::size_t                                  raceMenuCount = 0;
             for (const auto& r : a_rows) {
                 values.insert(FilterValue(r, a_filter));
                 ++counts[FilterValue(r, a_filter)];
-                if (a_filter == kFilterMod && !r.pluginLast.empty()) {  // 0.5.33: a replacer's plugin is listed too
+                if (a_filter == kFilterMod && !r.pluginLast.empty()) {  // a replacer's plugin is listed too
                     values.insert(r.pluginLast);
                     ++counts[r.pluginLast];
                 }
@@ -936,8 +968,8 @@ namespace Menu
                 SetKeyboardFocusHere();
             }
             SetNextItemWidth(-FLT_MIN);
-            InputTextWithHint("##filtersearch", "Search... (.Ex = excluded)", search.data(), search.size());  // 0.5.86 (user): no tooltip
-            // 0.5.72 (user 2026-12-11): ".Ex" / "excluded" in the search = only the excluded values
+            InputTextWithHint("##filtersearch", "Search... (.Ex = excluded)", search.data(), search.size());  // no tooltip
+            // ".Ex" / "excluded" in the search = only the excluded values
             std::string needle = search.data();
             while (!needle.empty() && needle.back() == ' ') {
                 needle.pop_back();
@@ -955,7 +987,7 @@ namespace Menu
             if (!excludedOnly && Contains(all, search.data())) {
                 shown.push_back(&all);
             }
-            if (!excludedOnly && a_filter == kFilterRace && Contains(kRaceMenuRaces, search.data())) {  // 0.5.10
+            if (!excludedOnly && a_filter == kFilterRace && Contains(kRaceMenuRaces, search.data())) {
                 shown.push_back(&kRaceMenuToken);
             }
             for (const auto& value : values) {
@@ -981,10 +1013,10 @@ namespace Menu
                 PushID(value->c_str());
                 const auto& text = ValueText(*value);
                 const auto  count = isAll ? a_rows.size() : *value == kRaceMenuToken ? raceMenuCount : counts[*value];
-                const auto  itemLabel = std::format("{} ({})", text.empty() ? "(none)" : text, count);  // 0.5.10
-                const float rowWidth = GetContentRegionAvail().x;  // 0.5.72: the row's room (text past it is cut off)
+                const auto  itemLabel = std::format("{} ({})", text.empty() ? "(none)" : text, count);
+                const float rowWidth = GetContentRegionAvail().x;  // the row's room (text past it is cut off)
                 const bool  pressed = Selectable(itemLabel.c_str(), current, ImGuiSelectableFlags_DontClosePopups);
-                // 0.5.72 (user 2026-12-11): a cut-off value shows its whole text on hover
+                // a cut-off value shows its whole text on hover
                 if (IsItemHovered() && CalcTextSize(itemLabel.c_str()).x + (out ? CalcTextSize(" Excluded").x : 0.0f) > rowWidth) {
                     SolidTooltip(itemLabel.c_str());
                 }
@@ -1025,7 +1057,7 @@ namespace Menu
                         CloseCurrentPopup();
                     }
                 }
-                // 0.5.10 (user): right-click = exclude / include again (All: include everything again); 0.5.11: on a picked
+                // right-click = exclude / include again (All: include everything again); 0.5.11: on a picked
                 // value while several are picked = all of them
                 if (BeginPopupContextItem("##exclude")) {
                     if (isAll) {
@@ -1062,16 +1094,16 @@ namespace Menu
             PopID();
         }
 
-        // 0.5.13 (user: many actors with the same name - Planter, Stormcloak Soldier, Blackblood Marauder): "Hide Generic
+        // "Hide Generic
         // Names" (Actors section, kept in the settings file "ui" hideGeneric). Hidden: a row whose NPC record is not Unique
         // and whose name more rows of this tab have. Modified actors and Lazy Followers are never hidden.
         bool HideGeneric() { return Hotkey::GetText("hideGeneric") == "1"; }
 
         std::vector<const Logging::Row*> SearchRows(const std::vector<Logging::Row>& a_rows, int a_tab)
         {
-            KeepFilters();  // 0.5.86: saved filters back once, then saved on change
+            KeepFilters();  // saved filters back once, then saved on change
             auto& filters = g_filters[static_cast<std::size_t>(a_tab)];
-            for (int f = 0; f < kFilterCount; ++f) {  // 0.4.273: one row of filters (wraps in a narrow window)
+            for (int f = 0; f < kFilterCount; ++f) {  // one row of filters (wraps in a narrow window)
                 if (f > 0) {
                     NextToWidth(FilterWidth(a_tab, f));
                 }
@@ -1085,7 +1117,7 @@ namespace Menu
                     for (auto& f : filters) {
                         f.clear();
                     }
-                    for (auto& e : excluded) {  // 0.5.10
+                    for (auto& e : excluded) {
                         e.clear();
                     }
                 }
@@ -1101,7 +1133,7 @@ namespace Menu
             }
             const std::string_view           needle = search.data();
             std::vector<const Logging::Row*> shown;
-            std::unordered_map<std::string_view, int> names;  // 0.5.13: rows per name (Hide Generic Names)
+            std::unordered_map<std::string_view, int> names;  // rows per name (Hide Generic Names)
             const bool                                hideGeneric = HideGeneric();
             if (hideGeneric) {
                 for (const auto& r : a_rows) {
@@ -1115,8 +1147,8 @@ namespace Menu
                 bool pass = true;
                 for (int f = 0; f < kFilterCount && pass; ++f) {
                     const auto& picks = filters[static_cast<std::size_t>(f)];
-                    pass = picks.empty() || std::ranges::any_of(picks, [&](const std::string& a_v) { return Matches(r, f, a_v); });  // 0.5.11
-                    for (const auto& ex : excluded[static_cast<std::size_t>(f)]) {  // 0.5.10: excluded values
+                    pass = picks.empty() || std::ranges::any_of(picks, [&](const std::string& a_v) { return Matches(r, f, a_v); });
+                    for (const auto& ex : excluded[static_cast<std::size_t>(f)]) {  // excluded values
                         pass = pass && !Matches(r, f, ex);
                     }
                 }
@@ -1163,7 +1195,7 @@ namespace Menu
             }
             g_selected = { key };
             g_anchor = key;
-            if (g_tabNow == 1) {  // 0.5.43: an actor picked in the Find tab goes to Recent
+            if (g_tabNow == 1) {  // an actor picked in the Find tab goes to Recent
                 Logging::NoteRecent(row.ref, row.base);
             }
             if (row.ref != 0 && row.loaded) {
@@ -1187,7 +1219,7 @@ namespace Menu
                 TextUnformatted(a_row.race.c_str());
                 break;
             case kColRelations:
-                TextUnformatted(a_row.relation.c_str());  // 0.4.217
+                TextUnformatted(a_row.relation.c_str());
                 break;
             case kColBaseId:
                 TextUnformatted(a_row.baseId.c_str());
@@ -1204,7 +1236,7 @@ namespace Menu
                 } else {
                     TextUnformatted(a_row.state.c_str());
                 }
-                // 0.5.36 (user): red "Mis." when its saved look names parts / textures that are not installed
+                // Red "Mis." when its saved look names parts / textures that are not installed
                 if (!a_row.missing.empty()) {
                     SameLine();
                     TextColored(kMissingRed, "Mis.");
@@ -1221,16 +1253,16 @@ namespace Menu
                 }
                 break;
             case kColMod:
-                // 0.4.273 (user): where the actor comes from. 0.5.102 (user): only that - the blue "> last plugin" of 0.5.33 /
+                // Where the actor comes from. 0.5.102 (user): only that - the blue "> last plugin" of 0.5.33 /
                 // 0.5.44 (any override, e.g. an AI patch) is replaced by the NPC Addon column
                 TextUnformatted(a_row.plugin.c_str());
                 break;
             case kColAddon:
-                // 0.5.102 (user): the plugin that really changed its look (empty: none - or not read yet, see the log)
+                // The plugin that really changed its look (empty: none - or not read yet, see the log)
                 TextUnformatted(a_row.lookAddon.c_str());
                 break;
             case kColFrozen:
-                // 0.5.107 (user): frozen now (Freeze NPC Toggle hotkey / right-click) - read live, not from the scan
+                // Frozen now (Freeze NPC Toggle hotkey / right-click) - read live, not from the scan
                 if (a_row.ref != 0 && RealMenu::IsFrozen(a_row.ref)) {
                     TextColored(kGreen, "Yes");
                 } else {
@@ -1264,7 +1296,7 @@ namespace Menu
                     g_selected = { key };
                     g_anchor = key;
                 }
-                // 0.5.43 (user): no hover tooltips on the actor table
+                // No hover tooltips on the actor table
                 DrawRowMenu(*r, a_rows);
             }
             PopID();
@@ -1272,10 +1304,10 @@ namespace Menu
 
         // One actor table (every tab). The last column stretches to the window's edge (0.4.91: before, the space after
         // the last fixed column looked like an extra empty column). a_empty: text when there are no rows at all.
-        // 0.4.212: only the rows in view are drawn (the Find list has thousands).
-        // 0.4.273 (user): the user's columns (shown / order); the header row is drawn here: drag a header to move the
+        // Only the rows in view are drawn (the Find list has thousands).
+        // The user's columns (shown / order); the header row is drawn here: drag a header to move the
         // column, right-click a header for the column menu (replaces ImGui's own "Size column to fit" menu - user).
-        // 0.5.10 (user: the few Ally / Friend actors get lost among hundreds of Acquaintance rows): the table sorted by a
+        // The table sorted by a
         // column - click its header (again = reverse; Actor = back to by name). -1 = by name (the lists' own order).
         int  g_sortColumn = -1;
         bool g_sortDesc = false;
@@ -1303,7 +1335,7 @@ namespace Menu
             case kColAddon:
                 return a_row.lookAddon;
             case kColFrozen: {
-                static const std::string yes = "Yes", no = "No";  // 0.5.107
+                static const std::string yes = "Yes", no = "No";
                 return a_row.ref != 0 && RealMenu::IsFrozen(a_row.ref) ? yes : no;
             }
             default:
@@ -1314,7 +1346,7 @@ namespace Menu
         void DrawTable(const char* a_id, const std::vector<Logging::Row>& a_rows, const std::vector<const Logging::Row*>& a_unsorted,
             const char* a_empty)
         {
-            // 0.5.10: the shown rows in the picked column's order (ties keep the name order); Shift + click ranges follow it
+            // The shown rows in the picked column's order (ties keep the name order); Shift + click ranges follow it
             std::vector<const Logging::Row*> a_shown = a_unsorted;
             if (g_sortColumn > kColActor && g_sortColumn < kColCount) {
                 const int  col = g_sortColumn;
@@ -1335,7 +1367,7 @@ namespace Menu
             LoadColumns();
             g_colMenuId = GetID("##actorcolumns");  // outside the table: DrawColumnMenu's BeginPopup has the same ID stack
             const auto columns = ShownColumns();
-            // 0.4.218 (user picture: like Actor Control's Animation Folders): down to the window's bottom edge (it grows and
+            // Down to the window's bottom edge (it grows and
             // shrinks with the window), never taller than the window, at least 6 rows
             const auto  style = GetStyle();
             const float padY = style ? style->WindowPadding.y : 8.0f;
@@ -1367,11 +1399,11 @@ namespace Menu
                 const int column = columns[i];
                 TableSetColumnIndex(static_cast<int>(i));
                 PushID(column);
-                // 0.5.10: the sorted column shows ^ (A-Z) / v (Z-A); the ### part keeps its ID the same
+                // The sorted column shows ^ (A-Z) / v (Z-A); the ### part keeps its ID the same
                 const auto header = g_sortColumn == column ? std::format("{} {}###hdr", kColumns[column].name, g_sortDesc ? "v" : "^")
                                                            : std::format("{}###hdr", kColumns[column].name);
                 TableHeader(header.c_str());
-                // 0.5.10: a click (not a drag - that moves the column) sorts by this column, again = reverse
+                // a click (not a drag - that moves the column) sorts by this column, again = reverse
                 const auto* io = GetIO();
                 if (IsItemHovered() && IsMouseReleased(ImGuiMouseButton_Left) && io && io->MouseDragMaxDistanceSqr[0] < 25.0f) {
                     if (g_sortColumn == column) {
@@ -1422,8 +1454,8 @@ namespace Menu
         }
 
         // Actors > Scan tab (0.4.84; table like Lazy Followers NG's Nearby Actors): scan row, search, the table.
-        // 0.4.91: also scanned by itself after a load, on entering a cell and after a reset / session.
-        // 0.4.212 (user picture): the row as in Actor Control - radius bar, "Scan radius", Scan nearby NPCs, Reset
+        // Also scanned by itself after a load, on entering a cell and after a reset / session.
+        // The row as in Actor Control - radius bar, "Scan radius", Scan nearby NPCs, Reset
         // (back to 20 m); By Cell is gone.
         void DrawScanTab()
         {
@@ -1477,7 +1509,7 @@ namespace Menu
             }
             lastDrawn = now;
             g_allOnce = true;
-            // 0.5.56 (user): the hint line above the filters removed (the table says "Looking..." while it runs)
+            // The hint line above the filters removed (the table says "Looking..." while it runs)
             const auto rows = Logging::AllRows();
             const auto shown = SearchRows(rows, 1);
             DrawTable("##findall", rows, shown, scanning ? "Looking..." : "No NPCs found.");
@@ -1515,7 +1547,7 @@ namespace Menu
                 Logging::ScanRecent();
             }
             lastDrawn = now;
-            // 0.5.56 (user): the hint line above the filters removed
+            // The hint line above the filters removed
             const auto rows = Logging::RecentRows();
             const auto shown = SearchRows(rows, 3);
             DrawTable("##recent", rows, shown, scanning ? "Looking..." : "No recent NPCs yet.");
@@ -1525,7 +1557,7 @@ namespace Menu
         void DrawActors()
         {
             Section("NPCs");
-            bool hide = HideGeneric();  // 0.5.13 (user)
+            bool hide = HideGeneric();
             if (Checkbox("Hide Generic Names", &hide)) {
                 Hotkey::SetText("hideGeneric", hide ? "1" : "0");
             }
@@ -1533,7 +1565,7 @@ namespace Menu
                 SolidTooltip("Hides NPCs with shared, generic names (Planter, Stormcloak Soldier, Blackblood Marauder...).\n"
                              "Named NPCs, Modified NPCs and Lazy Followers are always shown.");
             }
-            DrawMissingWindow();  // 0.5.36
+            DrawMissingWindow();
             if (!BeginTabBar("##actortabs")) {
                 return;
             }
@@ -1547,7 +1579,7 @@ namespace Menu
                 DrawFindTab();
                 EndTabItem();
             }
-            if (BeginTabItem("Recent")) {  // 0.5.43 (user)
+            if (BeginTabItem("Recent")) {
                 g_tabNow = 3;
                 DrawRecentTab();
                 EndTabItem();
@@ -1561,15 +1593,15 @@ namespace Menu
         }
 
         // The Logging page (0.4.84): Target, RaceMenu, Actors.
-        // 0.4.173 (user: show which parts are switched off): plugin + game version and every warning / error logged since
+        // Plugin + game version and every warning / error logged since
         // the game started (Status) - a hook another mod took, a skee / RaceMenu part not found (that feature is off).
         void DrawStatus()
         {
-            Section("Plugin Status");  // 0.5.12 (user): capital S
+            Section("Plugin Status");  // capital S
             const auto ver = REL::Module::get().version();
             Text("ShowRaceMenu NPC %s - Skyrim %u.%u.%u", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(".").c_str(), ver.major(),
                 ver.minor(), ver.patch());
-            // 0.5.56 (user): the warning count first (no tooltip), then Compatible Mods
+            // The warning count first (no tooltip), then Compatible Mods
             const auto rows = Status::Rows();
             if (rows.empty()) {
                 TextColored(ImVec4{ 0.45f, 0.85f, 0.45f, 1.0f }, "Everything on - no warnings since the game started.");
@@ -1578,7 +1610,7 @@ namespace Menu
                 TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%zu warning(s), %zu error(s) since the game started - details in SKSE\\ShowRaceMenuNPC.log",
                     rows.size() - static_cast<std::size_t>(errors), static_cast<std::size_t>(errors));
             }
-            // 0.4.173: the mods this plugin has its own handling for (green = installed, grey = not: that part does nothing)
+            // The mods this plugin has its own handling for (green = installed, grey = not: that part does nothing)
             if (TreeNode("##statusmods", "Compatible Mods")) {
                 for (const auto& mod : Status::Mods()) {
                     if (mod.found) {
@@ -1590,7 +1622,7 @@ namespace Menu
                         SolidTooltip(mod.what);
                     }
                 }
-                // 0.4.233: RaceMenu add-ons this plugin does not know (Status::ScanAddons)
+                // RaceMenu add-ons this plugin does not know (Status::ScanAddons)
                 for (const auto& dll : Status::UnknownAddons()) {
                     TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%s (unknown RaceMenu add-on)", dll.c_str());
                     if (IsItemHovered()) {
@@ -1613,13 +1645,13 @@ namespace Menu
 
         void __stdcall RenderLogging()
         {
-            Logging::PageShown();  // 0.4.146: automatic scans from now on
-            Logging::RefreshLocations();  // 0.5.1: Location column follows the actors (once a second)
-            // 0.5.2 (user): the Target and RaceMenu sections are gone (Actors list right-click / hotkeys do the same)
+            Logging::PageShown();  // automatic scans from now on
+            Logging::RefreshLocations();  // Location column follows the actors (once a second)
+            // The Target and RaceMenu sections are gone (Actors list right-click / hotkeys do the same)
             if (Edit::OpenPending()) {
                 TextColored(kValueBlue, "Opens when you close this menu.");
             }
-            // 0.4.227 (user): the RaceMenu queue (Actors right-click "Open RaceMenu (N)") and its stop
+            // The RaceMenu queue (Actors right-click "Open RaceMenu (N)") and its stop
             if (const auto queued = Edit::QueueNames(); !queued.empty()) {
                 std::string names;
                 for (const auto& n : queued) {
@@ -1631,8 +1663,8 @@ namespace Menu
                 }
             }
 
-            // 0.4.180 (user): the Yes / No boxes can be turned off
-            Section("Options", true);  // 0.4.227 (user): was "Confirm boxes"
+            // The Yes / No boxes can be turned off
+            Section("Options", true);  // was "Confirm boxes"
             OptionBox("Ask before Loading / Saving a RaceMenu Preset",
                 "Asks Yes / No before Load Preset and Save Preset in RaceMenu's Presets tab.", Hotkey::Option::kConfirmPresets);
             OptionBox("Ask before Importing / Exporting a RaceMenu Head (Sculpt)",
@@ -1652,13 +1684,37 @@ namespace Menu
                 "The NPC's side of Open NPC Inventory shows every item it carries, including worn outfit pieces\n"
                 "and hidden items. Off: the normal list, like trading with a follower. Works on Skyrim SE 1.5.97, AE 1.6 and 1.7.104.",
                 Hotkey::Option::kFullInvNpc);
-            // 0.5.40 (user): back, after Done only
+            // Back, after Done only
             OptionBox("Auto Save after Done",
                 "On: the game saves after you click Done on an NPC you changed, so the edit isn't lost if you\n"
                 "load an older save or the game crashes. Only the mod's last 3 auto saves are kept; your own\n"
                 "saves are never touched. No save after Leave, or Done without changes. Off by default.",
                 Hotkey::Option::kAutoSave);
-            // 0.5.11 (user): every Modified NPC reset before the mod is removed (a removed DLL can't do it)
+            // Saved NPC looks going on by themselves, and the ones held back after crashes (LookGuard)
+            OptionBox("Safety Mode Toggle",
+                "On: NPCs you've edited show their normal look - their saved looks are not put on (your edits\n"
+                "are kept and come back when you turn it off). Use it if the game keeps crashing right after\n"
+                "loading a save, to check whether a saved look is the cause. Off: edited NPCs get their saved look.",
+                Hotkey::Option::kSafetyMode);
+            OptionBox("Logging",
+                "On: ShowRaceMenuNPC.log also gets detailed lines about skin colours, head parts and the head mesh,\n"
+                "for bug reports. Off: only the normal lines (what was saved and put on, warnings). Turn it on before\n"
+                "you reproduce a problem you want to report.",
+                Hotkey::Option::kDetailedLog);
+            if (const auto held = LookGuard::HeldBack(); !held.empty()) {
+                std::string names;
+                for (const auto& n : held) {
+                    names += (names.empty() ? "" : ", ") + n;
+                }
+                TextColored(kOrange, "Held back after crashes: %s", names.c_str());
+                if (TipButton("Allow Again", "These saved looks were being put on when the game crashed, twice in a row, so they're\n"
+                                             "left off for now and those NPCs show their normal look. Click to try them again\n"
+                                             "(they go on the next time those NPCs load). If the crashes come back, keep them off\n"
+                                             "and send the log.")) {
+                    LookGuard::AllowAll();
+                }
+            }
+            // Every Modified NPC reset before the mod is removed (a removed DLL can't do it)
             {
                 const auto state = Logging::UninstallState();
                 BeginDisabled(state == Logging::Uninstall::kProcessing || RealMenu::Active());
@@ -1678,7 +1734,7 @@ namespace Menu
                 } else if (state == Logging::Uninstall::kDone) {
                     SameLine();
                     TextColored(kGreen, "Done");
-                    SameLine();  // 0.5.11 (user): then a game save - made once this window is closed
+                    SameLine();  // then a game save - made once this window is closed
                     if (Logging::UninstallSaved()) {
                         TextColored(kGreen, "- game saved");
                     } else {
@@ -1691,7 +1747,7 @@ namespace Menu
                 }
             }
 
-            DrawStatus();  // 0.4.173
+            DrawStatus();
             DrawActors();
         }
 
@@ -1700,23 +1756,23 @@ namespace Menu
         {
             Section("Hotkeys", true);
             HotkeyRow("Open Window", "Opens or closes this mod's window. Esc or the X closes it too.",
-                Hotkey::Key::kOpenWindow);  // 0.4.217
-            // 0.5.121 (user): was "Show RaceMenu"
+                Hotkey::Key::kOpenWindow);
+            // Was "Show RaceMenu"
             HotkeyRow("ShowRaceMenu Player", "Opens RaceMenu on your own character (same as the console's showracemenu).", Hotkey::Key::kPlayerMenu);
-            HotkeyRow("Open NPC Inventory",  // 0.5.121 (user): was "Open Inventory"
+            HotkeyRow("Open NPC Inventory",  // was "Open Inventory"
                 "Opens the inventory of the NPC you're looking at, so you can take or give items like with\n"
                 "a follower. Works on any living NPC nearby. Press again to close it.\n"
                 "Full Inventory options are on the Logging page.",
-                Hotkey::Key::kOpenInventory);  // 0.4.279
-            HotkeyRow("Inventory Equip Toggle",  // 0.5.121 (user): was "Equip / Unequip Key"
+                Hotkey::Key::kOpenInventory);
+            HotkeyRow("Inventory Equip Toggle",  // was "Equip / Unequip Key"
                 "Hold this and click an item (or press Take / Give) in an NPC's trade window. On the NPC's side,\n"
                 "the NPC equips or unequips it; on your side, the item is given to the NPC and equipped.\n"
                 "Works for weapons, armor, ammo and torches. Ctrl, Shift or Alt alone can be used.\n"
                 "Default: Ctrl. Clear turns it off.",
-                Hotkey::Key::kEquipKey);  // 0.5.7
-            HotkeyRow("ShowRaceMenu NPC",  // 0.5.121 (user): was "Show RaceMenu on NPC"
+                Hotkey::Key::kEquipKey);
+            HotkeyRow("ShowRaceMenu NPC",  // was "Show RaceMenu on NPC"
                 "Opens RaceMenu on the NPC you're looking at.", Hotkey::Key::kNpcMenu);
-            // 0.4.177: one reset key (the old 'Reset NPC' key, if set in the file, does the same)
+            // One reset key (the old 'Reset NPC' key, if set in the file, does the same)
             HotkeyRow("Reset NPC",
                 "Gives the NPC you're looking at its original look back (same as Reset NPC on the Logging page).\n"
                 "Lazy Followers get the Lazy Followers reset.",
@@ -1724,14 +1780,14 @@ namespace Menu
             HotkeyRow("Stop RaceMenu Queue",
                 "Cancels the NPCs still waiting in the RaceMenu queue. If RaceMenu is open now, it stays open.\n"
                 "Works any time.",
-                Hotkey::Key::kStopQueue);  // 0.5.8 (user)
+                Hotkey::Key::kStopQueue);
             HotkeyRow("Freeze NPC Toggle",
                 "Keeps the NPC you're looking at (or the closest one in front of you, up to 6 m) standing still,\n"
                 "so it's easy to target. Press again on that NPC to let it go. It stays frozen while you edit\n"
                 "it in RaceMenu.",
-                Hotkey::Key::kFreeze);  // 0.5.39 (user)
-            Section("Hotkeys when RaceMenu is Open");  // 0.5.39 (user): the in-menu keys under their own heading
-            HotkeyRow("RaceMenu Reset Current Look",  // 0.5.120 (user): was "RaceMenu Reset Look"; Default Race/Sex Reset row removed
+                Hotkey::Key::kFreeze);
+            Section("Hotkeys when RaceMenu is Open");  // the in-menu keys under their own heading
+            HotkeyRow("RaceMenu Reset Current Look",  // was "RaceMenu Reset Look"; Default Race/Sex Reset row removed
                 "Only while RaceMenu is open (on you or an NPC). Undoes everything since the menu opened:\n"
                 "sex, race and look go back to how they were. The menu stays open (Leave does the same and\n"
                 "closes it). After a race or sex change this takes a few seconds, so don't press anything meanwhile.",
@@ -1744,24 +1800,24 @@ namespace Menu
                 "Only while RaceMenu is open (on you or an NPC). Goes back one step, up to 100 per session.\n"
                 "Each slider value you stop on counts as a step. Race, sex, presets, colours, makeup and paints\n"
                 "can be undone too (race and sex take a few seconds). Sculpt edits can't be undone here.",
-                Hotkey::Key::kUndo);  // 0.4.191
+                Hotkey::Key::kUndo);
             HotkeyRow("RaceMenu Redo",
                 "Only while RaceMenu is open. Redoes a step you undid. Making a new change clears the redo steps.",
                 Hotkey::Key::kRedo);
             HotkeyRow("RaceMenu Outfit Toggle",
                 "Only while RaceMenu is open (on you or an NPC). Takes off all worn armor; press again to put it\n"
                 "back on. Everything goes back on when the menu closes.",
-                Hotkey::Key::kOutfit);  // 0.5.39 (user)
-            HotkeyRow("RaceMenu Helmet Toggle",  // 0.5.55 (user): was "Helmet Toggle"
+                Hotkey::Key::kOutfit);
+            HotkeyRow("RaceMenu Helmet Toggle",  // was "Helmet Toggle"
                 "Only while RaceMenu is open (on you or an NPC). Takes off the helmet, hood or circlet; press\n"
                 "again to put it back on. It goes back on when the menu closes.",
-                Hotkey::Key::kHelmet);  // 0.5.45 (user)
+                Hotkey::Key::kHelmet);
             TextDisabled("Click a key button, then press a key (Ctrl / Shift / Alt count). Esc cancels.");
         }
 
-        SKSEMenuFramework::Model::WindowInterface* g_window = nullptr;  // 0.4.217: our own window (AddWindow)
+        SKSEMenuFramework::Model::WindowInterface* g_window = nullptr;  // our own window (AddWindow)
 
-        // 0.4.217: opens / closes our window. Closed: a hotkey press can reach the game as Toggle POV and the window takes
+        // Opens / closes our window. Closed: a hotkey press can reach the game as Toggle POV and the window takes
         // its release (Lazy Followers NG, Frida) - the game's "Toggle POV held" is cleared; a pending RaceMenu open runs.
         void SetWindowOpen(bool a_open)
         {
@@ -1780,7 +1836,7 @@ namespace Menu
             }
         }
 
-        // 0.5.53 (user: "Open RaceMenu / Open Inventory ... should open it up, close the SKSE Menu"): our window and SKSE
+        // Our window and SKSE
         // Menu Framework's main window closed; a pending RaceMenu open runs (it waits for the close). Main thread.
         void CloseMenus()
         {
@@ -1791,7 +1847,7 @@ namespace Menu
             }
         }
 
-        // 0.4.217: our window, drawn every frame by SKSE Menu Framework while open - the two pages as tabs.
+        // Our window, drawn every frame by SKSE Menu Framework while open - the two pages as tabs.
         void __stdcall RenderWindow()
         {
             if (!g_window || !g_window->IsOpen.load()) {
@@ -1847,11 +1903,11 @@ namespace Menu
             return;
         }
         SKSEMenuFramework::SetSection("ShowRaceMenu NPC");
-        SKSEMenuFramework::AddSectionItem("Logging", RenderLogging);  // 0.4.84: Logging first, Hotkeys (was Edit NPC) below
+        SKSEMenuFramework::AddSectionItem("Logging", RenderLogging);  // Logging first, Hotkeys (was Edit NPC) below
         SKSEMenuFramework::AddSectionItem("Hotkeys", RenderHotkeys);
         static auto* event = new SKSEMenuFramework::Model::Event(OnFrameworkEvent, 0.0f);
         (void)event;
-        g_window = SKSEMenuFramework::AddWindow(RenderWindow);  // 0.4.217: opened by the Open Window hotkey
+        g_window = SKSEMenuFramework::AddWindow(RenderWindow);  // opened by the Open Window hotkey
         logger::info("Registered with SKSE Menu Framework {:.2f}", SKSEMenuFramework::GetMenuFrameworkVersion());
     }
 

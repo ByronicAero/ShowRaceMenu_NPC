@@ -1,25 +1,4 @@
 // Teleport - the Logging page's right-click Teleport to Me / Teleport to Actor (0.4.212, user).
-// 0.4.213 (user: use the improved summon of Lazy Followers NG, LF.cpp SummonTo / FreeSpot / Redress / SummonUntilArrived):
-//  - a loaded actor is disabled for the move and enabled at its new place: a MoveTo of a loaded actor drags its body
-//    physics (CBPC / SMP bones) along the jump; Disable + Enable gives a fresh 3D with fresh physics. Not loaded: moved only.
-//  - where it lands: 120 units in front of the target, else the first point around it (40 degree steps, left / right)
-//    with no other loaded actor within 70 units; a spot picked in the last 5 s counts as taken (several actors at once).
-//  - the new 3D loses the armor / weapons it wore (LF NG (142)): what it wears (playable items) is remembered before the
-//    move and put back once it has 3D again (checked 4x a second, 10 s at most).
-//  - not next to you after the move (another cell, not placed yet): moved again, 0.25 s apart, 8 times at most.
-// Every Papyrus step runs after the previous one returned (Papyrus::Chain).
-// 0.4.214 (user): Send Back - before an actor's first Teleport to Me an XMarker is placed where she stands (PlaceAtMe,
-// persistent); Send Back moves her there the same way (disable / move / enable, re-dress) and deletes the marker.
-// No marker known (not teleported since the game started): her own editor location (MoveToMyEditorLocation).
-// 0.4.218 (user: Reaver Vanguard still not brought; 0.4.217 log: position and cell exactly the same before and after
-// every try, no Papyrus warning - the script MoveTo ran and left her where she was; seen on Dragonborn's Reavers in
-// unloaded Solstheim cells / interiors, while other unloaded NPCs moved): a try that left her where she was is followed
-// by the engine's own move (TESObjectREFR::MoveTo_Impl, ID 56626 = RVA A447F0 on 1.6.1170 - what CommonLib's MoveTo
-// calls) to the same spot next to you.
-// 0.4.223 (user): Send Back the same way - the spot (marker, else her editor location) is read before the move; a try
-// that left her where she was is followed by the engine's move to it.
-// 0.4.272 (user 2026-12-03: 'add back that function we had before' - 0.4.263's, reverted with it): BringThen - Teleport
-// to Me, wait for her 3D, run the action (RaceMenu on her), then Send Back once RaceMenu on her closed.
 
 #include "Teleport.h"
 
@@ -49,8 +28,8 @@ namespace Teleport
         constexpr RE::FormID kXMarker = 0x3B;  // Skyrim.esm XMarker (static)
 
         std::mutex                                 g_homeLock;
-        std::unordered_map<RE::FormID, RE::FormID> g_homes;  // 0.4.214: actor ref -> marker where she stood before Teleport to Me
-        std::set<RE::FormID>                       g_placed;  // 0.5.41: actors PlaceAtPlayer made this game run (main thread)
+        std::unordered_map<RE::FormID, RE::FormID> g_homes;  // actor ref -> marker where she stood before Teleport to Me
+        std::set<RE::FormID>                       g_placed;  // actors PlaceAtPlayer made this game run (main thread)
 
         // A Papyrus call that needs no answer.
         void NoAnswer(const Papyrus::Variable&) {}
@@ -218,7 +197,7 @@ namespace Teleport
             EngineMove(a_actor, player->GetHandle(), player->GetParentCell(), player->GetWorldspace(), pos, a_actor->data.angle);
         }
 
-        // 0.4.223: where Send Back takes her - cell (interior or exterior), worldspace, position, rotation.
+        // Where Send Back takes her - cell (interior or exterior), worldspace, position, rotation.
         struct Place
         {
             bool               ok = false;
@@ -304,7 +283,7 @@ namespace Teleport
         void SendBackOne(RE::Actor* a_actor)
         {
             const RE::FormID markerId = HomeOf(a_actor->GetFormID());
-            // 0.5.41 (user video 2026-12-10 05-40-42: Bagrak sent back, then next to you again): an actor made while playing
+            // An actor made while playing
             // (FF... reference) has no editor location - the move went nowhere. One this plugin placed (its record had no
             // actor) is taken out of the game again; any other one stays where it is (another mod's actor).
             if (!markerId && (a_actor->GetFormID() >> 24) == 0xFF) {
@@ -326,7 +305,7 @@ namespace Teleport
             auto             marker = markerId ? RE::TESForm::LookupByID<RE::TESObjectREFR>(markerId) : nullptr;
             const bool       blink = !a_actor->IsDisabled() && a_actor->Is3DLoaded();
             auto             worn = blink ? WornIds(a_actor) : std::vector<RE::FormID>{};
-            const auto       place = PlaceFor(a_actor, marker);  // 0.4.223: for the engine's move, if needed
+            const auto       place = PlaceFor(a_actor, marker);  // for the engine's move, if needed
             const auto       before = SpotOf(a_actor);
             auto             chain = Papyrus::Chain::Make();
             if (marker) {
@@ -350,7 +329,7 @@ namespace Teleport
                 }
                 SKSE::GetTaskInterface()->AddTask([handle, worn, toMarker, blink, place, before]() {
                     auto p = handle.get();
-                    if (auto a = p.get(); a && Unmoved(a, before) && place.ok) {  // 0.4.223: the script move did nothing
+                    if (auto a = p.get(); a && Unmoved(a, before) && place.ok) {  // the script move did nothing
                         logger::info("Teleport: Send Back - {}: the script move left it where it was; moved with the engine's own move "
                                      "(cell {:08X}, worldspace {:08X})",
                             Name(a), place.cell->GetFormID(), place.world ? place.world->GetFormID() : 0);
@@ -383,11 +362,11 @@ namespace Teleport
                 a_worn = WornIds(actor);
             }
             if (a_tries == kTries) {
-                logger::info("Teleport to Me: {} before the move - {}", Name(actor), StateText(actor));  // 0.4.217
+                logger::info("Teleport to Me: {} before the move - {}", Name(actor), StateText(actor));
             }
-            const auto before = SpotOf(actor);  // 0.4.218
+            const auto before = SpotOf(actor);
             auto chain = Papyrus::Chain::Make();
-            // 0.4.214: her spot before the first move (Send Back); a spot already kept stays (teleported again)
+            // Her spot before the first move (Send Back); a spot already kept stays (teleported again)
             auto xmarker = RE::TESForm::LookupByID<RE::TESBoundObject>(kXMarker);
             if (a_tries == kTries && xmarker && !HomeOf(actor->GetFormID())) {
                 const auto actorId = actor->GetFormID();
@@ -414,17 +393,17 @@ namespace Teleport
                     if (!a) {
                         return;
                     }
-                    if (!NextToPlayer(a) && Unmoved(a, before)) {  // 0.4.218: the script MoveTo did nothing - the engine's own move
+                    if (!NextToPlayer(a) && Unmoved(a, before)) {  // the script MoveTo did nothing - the engine's own move
                         logger::info("Teleport: {} - the script MoveTo left it where it was; moved with the engine's own move", Name(a));
                         EngineMoveToPlayer(a, dx, dy);
                     }
                     if (!NextToPlayer(a)) {
                         if (a_tries > 0) {
                             logger::info("Teleport: {} is not next to you yet - moving again{}", Name(a),
-                                a_tries == kTries ? " - " + StateText(a) : std::string());  // 0.4.217: state after the first move
+                                a_tries == kTries ? " - " + StateText(a) : std::string());  // state after the first move
                             Later(0.25f, [a_handle, a_tries, worn]() { Summon(a_handle, a_tries - 1, worn); });
                         } else {
-                            logger::warn("Teleport: {} could not be brought to you - {}", Name(a), StateText(a));  // 0.4.217
+                            logger::warn("Teleport: {} could not be brought to you - {}", Name(a), StateText(a));
                         }
                         return;
                     }
@@ -452,7 +431,7 @@ namespace Teleport
                 auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
                 auto placed = npc ? player->PlaceObjectAtMe(npc, false) : RE::NiPointer<RE::TESObjectREFR>();
                 if (placed) {
-                    g_placed.insert(placed->GetFormID());  // 0.5.41: Send Back takes it out again
+                    g_placed.insert(placed->GetFormID());  // Send Back takes it out again
                 }
                 logger::info("Teleport: {} [{:08X}] had no actor in the game - {}", npc && npc->GetFullName() ? npc->GetFullName() : "?", id,
                     placed ? std::format("a new one placed next to you ({:08X})", placed->GetFormID()) : std::string("could not be placed"));

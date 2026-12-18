@@ -8,13 +8,10 @@
 //  - game -> panel at object level (0.1.2, MinHook): GFxValue Invoke / SetMember on panel objects; InvokeFmt (0.1.3).
 // Repeated calls (slider drags) are folded: the first one and every 50th are logged, then a "repeated N x" line.
 // Not logged: PlaySound, CurrentTime, RaceMenu's own RSM_Add* lists.
-// 0.4.48: the Scaleform call trace is off (kTraceSwf): tens of thousands of flushed lines per session made slider
-// drags stutter. Set kTraceSwf = true for RE work. 0.4.147: with it off, the trace-only movie / object hooks
-// (SetVariable, InvokeArgs, InvokeFmt, obj.SetMember) are not installed at all (they logged nothing with it off).
-// Menu / player dumps at every RaceMenu open: kDumps (on).
 
 #include "Probe.h"
 
+#include "Hotkey.h"
 #include "RaceSwitch.h"
 #include "RealMenu.h"
 
@@ -26,14 +23,14 @@ namespace Probe
 {
     namespace
     {
-        std::mutex  g_heapLock;     // 0.5.28: HeapCheck state
+        std::mutex  g_heapLock;     // HeapCheck state
         bool        g_heapBroken = false;
         bool        g_heapLogged = false;
         std::string g_heapLastOk;   // where the last good check was
         std::chrono::steady_clock::time_point g_heapLastOkAt;
     }
 
-    // 0.5.28: HeapValidate on the process heap during an NPC session; logs the first check that fails.
+    // HeapValidate on the process heap during an NPC session; logs the first check that fails.
     void HeapCheck(std::string_view a_where)
     {
         // during a session and 20 s after it (Done's look write / reload)
@@ -71,9 +68,12 @@ namespace Probe
         // Scaleform call trace (panel -> game / game -> panel) on or off (0.4.48: off - it stuttered slider drags).
         constexpr bool kTraceSwf = false;
 
-        // Menu data + player head dumps 1 s after every RaceMenu open / head part change (~100 log lines per open).
-        // 0.4.148: back on (user: keep the logging in case something goes wrong); false = off.
-        constexpr bool kDumps = true;
+        // Menu data + player head dumps 1 s after every RaceMenu open / head part change (~100 log lines per open):
+        // only with the Logging page's Logging checkbox on.
+        bool Dumps()
+        {
+            return Hotkey::GetOption(Hotkey::Option::kDetailedLog);
+        }
 
         // ------------------------------------------------------------------
         // The game's RaceSex menu (SKSE 2.2.6 skse64/GameMenus.h, Skyrim 1.6.1170; same offsets on 1.5.97).
@@ -408,7 +408,7 @@ namespace Probe
         // Diagnostic (0.4.74, kept for later use - user): a call into / out of RaceMenu's movie that took 20 ms or more
         // during an NPC session is logged with its name (150 lines per game run at most). It named the colour lag's
         // slow call (RSM_AddTints -> SetSliderColors, 0.4.76).
-        // 0.4.146: outside a session it does nothing (no name copy, no clock read) - it runs on every movie call.
+        // Outside a session it does nothing (no name copy, no clock read) - it runs on every movie call.
         struct SlowCall
         {
             SlowCall(const char* a_kind, const char* a_name) :
@@ -453,12 +453,12 @@ namespace Probe
                     if constexpr (kTraceSwf) {
                         LogCall("panel -> game", a_method, ArgsText(a_args, a_argCount, 1));
                     }
-                    if (kDumps && g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeHeadPart") == 0) {
+                    if (Dumps() && g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeHeadPart") == 0) {
                         DumpPlayerHeadLater("1 s after RaceMenu ChangeHeadPart");
                     }
                 }
                 if (g_raceSexOpen.load() && a_method) {
-                    RaceSwitch::NoteMenuCall(a_method, a_args, a_argCount);  // 0.4.191 / 0.4.194: RaceMenu Undo (player + NPC)
+                    RaceSwitch::NoteMenuCall(a_method, a_args, a_argCount);  // RaceMenu Undo (player + NPC)
                 }
                 if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeWeight") == 0) {
                     const auto start = std::chrono::steady_clock::now();
@@ -469,12 +469,12 @@ namespace Probe
                     g_weightMaxMs = std::max(g_weightMaxMs, ms);
                     g_weightNpc = RealMenu::Active();
                     if (g_weightNpc) {
-                        RealMenu::NoteEdit(a_method);  // 0.4.102
+                        RealMenu::NoteEdit(a_method);
                     }
                     return;
                 }
                 if (RealMenu::Active() && a_method && std::strncmp(a_method, "Change", 6) == 0 && std::strcmp(a_method, "ChangeName") != 0) {
-                    RealMenu::NoteEdit(a_method);  // 0.4.102: a menu slider / part / colour change on the NPC
+                    RealMenu::NoteEdit(a_method);  // a menu slider / part / colour change on the NPC
                 }
                 SlowCall slow("panel -> game call", a_method);
                 Original(a_this, a_movie, a_method, a_args, a_argCount);
@@ -488,7 +488,7 @@ namespace Probe
         {
             static bool Thunk(RE::GFxMovie* a_this, const char* a_method, RE::GFxValue* a_result, const RE::GFxValue* a_args, std::uint32_t a_count)
             {
-                // 0.4.146: the movie check (lock + map) only for the call we act on, or while tracing.
+                // The movie check (lock + map) only for the call we act on, or while tracing.
                 const bool ours = a_method && RealMenu::Active() && std::strstr(a_method, ".RSM_AddTints");
                 if ((kTraceSwf || ours) && Watched(a_this)) {
                     InHook guard;
@@ -500,7 +500,7 @@ namespace Probe
                         RealMenu::FillMakeupList(a_this, a_args, a_count);
                     }
                 }
-                // 0.4.94: no name box after Done on an NPC (if the game ever sends it through the movie's Invoke).
+                // No name box after Done on an NPC (if the game ever sends it through the movie's Invoke).
                 if (a_method && std::strcmp(a_method, "call") == 0 && a_count >= 1 && a_args[0].IsString() &&
                     RealMenu::SkipNameEntry(a_args[0].GetString(), a_args + 1, a_count - 1)) {
                     return true;
@@ -516,7 +516,7 @@ namespace Probe
         {
             static bool Thunk(RE::GFxMovie* a_this, const char* a_method, RE::GFxValue* a_result, const char* a_fmt, std::va_list a_args)
             {
-                if (kTraceSwf && Watched(a_this)) {  // 0.4.146: trace only (was a lock + map lookup per call)
+                if (kTraceSwf && Watched(a_this)) {  // trace only (was a lock + map lookup per call)
                     InHook guard;
                     if constexpr (kTraceSwf) {
                         LogCall("game -> panel InvokeArgs", a_method, std::format("format \"{}\"", a_fmt ? a_fmt : ""));
@@ -533,7 +533,7 @@ namespace Probe
         {
             static bool Thunk(RE::GFxMovie* a_this, const char* a_method, RE::GFxValue* a_result, const char* a_fmt, ...)
             {
-                if (kTraceSwf && Watched(a_this)) {  // 0.4.146: trace only (was a lock + map lookup per call)
+                if (kTraceSwf && Watched(a_this)) {  // trace only (was a lock + map lookup per call)
                     InHook guard;
                     if constexpr (kTraceSwf) {
                         LogCall("game -> panel InvokeFmt", a_method, std::format("format \"{}\"", a_fmt ? a_fmt : ""));
@@ -553,7 +553,7 @@ namespace Probe
         {
             static bool Thunk(RE::GFxMovie* a_this, const char* a_path, const RE::GFxValue& a_value, RE::GFxMovie::SetVarType a_type)
             {
-                if (kTraceSwf && Watched(a_this)) {  // 0.4.146: trace only (was a lock + map lookup per call)
+                if (kTraceSwf && Watched(a_this)) {  // trace only (was a lock + map lookup per call)
                     InHook guard;
                     if constexpr (kTraceSwf) {
                         LogCall("game -> panel SetVariable", a_path, DeepText(a_value, 3));
@@ -577,7 +577,7 @@ namespace Probe
             using Fn = bool (*)(RE::GFxValue::ObjectInterface*, void*, RE::GFxValue*, const char*, const RE::GFxValue*, RE::UPInt, bool);
             static bool Thunk(RE::GFxValue::ObjectInterface* a_this, void* a_data, RE::GFxValue* a_result, const char* a_name, const RE::GFxValue* a_args, RE::UPInt a_count, bool a_isDObj)
             {
-                if (kTraceSwf && Watched(MovieOf(a_this))) {  // 0.4.146: trace only - this runs for every menu's objects
+                if (kTraceSwf && Watched(MovieOf(a_this))) {  // trace only - this runs for every menu's objects
                     InHook guard;
                     if constexpr (kTraceSwf) {
                         LogCall("game -> panel obj.Invoke", a_name, ArgsText(a_args, static_cast<std::uint32_t>(a_count), 3));
@@ -595,7 +595,7 @@ namespace Probe
             using Fn = bool (*)(RE::GFxValue::ObjectInterface*, void*, const char*, const RE::GFxValue&, bool);
             static bool Thunk(RE::GFxValue::ObjectInterface* a_this, void* a_data, const char* a_name, const RE::GFxValue& a_value, bool a_isDObj)
             {
-                if (kTraceSwf && Watched(MovieOf(a_this))) {  // 0.4.146: trace only - this runs for every menu's objects
+                if (kTraceSwf && Watched(MovieOf(a_this))) {  // trace only - this runs for every menu's objects
                     InHook guard;
                     if constexpr (kTraceSwf) {
                         LogCall("game -> panel obj.SetMember", a_name, DeepText(a_value, 2));
@@ -629,7 +629,7 @@ namespace Probe
         // Only while RaceMenu is open (the hooked functions run all the time in game).
         bool HeadWatch()
         {
-            return g_raceSexOpen.load();
+            return g_raceSexOpen.load() && Hotkey::GetOption(Hotkey::Option::kDetailedLog);
         }
 
         // TESNPC::ChangeHeadPart: who changes which head part on which NPC.
@@ -641,7 +641,7 @@ namespace Probe
                 if (HeadWatch()) {
                     logger::info("HEAD ChangeHeadPart({}, {}) from {}", FormText(a_this), FormText(a_part), CodeText(_ReturnAddress()));
                 }
-                HeapCheck("before ChangeHeadPart");  // 0.5.28
+                HeapCheck("before ChangeHeadPart");
                 Original(a_this, a_part);
                 RealMenu::HeadPartChanged(a_this, a_part);
                 HeapCheck("after ChangeHeadPart");
@@ -661,10 +661,10 @@ namespace Probe
                 if (RealMenu::HoldPlayerReset3D(a_this, a_updateWeight)) {
                     return;  // the player during a session (0.4.40): rebuilt at its end
                 }
-                HeapCheck("before DoReset3D");  // 0.5.28
+                HeapCheck("before DoReset3D");
                 Original(a_this, a_updateWeight);
                 HeapCheck("after DoReset3D");
-                RealMenu::AfterReset3D(a_this);  // 0.4.151
+                RealMenu::AfterReset3D(a_this);
                 HeapCheck("after AfterReset3D");
             }
             static inline Fn Original = nullptr;
@@ -713,7 +713,7 @@ namespace Probe
                 if (values && count >= 1 && RealMenu::SkipNameEntry(a_method, values + 1, count - 1)) {
                     return;
                 }
-                // 0.5.104: skee's Sculpt tab history entry (CRGNUITask*: InvokeFunction(view, 'AddAction', {id, type, part...}))
+                // skee's Sculpt tab history entry (CRGNUITask*: InvokeFunction(view, 'AddAction', {id, type, part...}))
                 // -> one RaceMenu Undo step (the panel gets it as usual)
                 if (values && count >= 2 && a_method && std::strcmp(a_method, "AddAction") == 0 && values[1].IsObject() && g_raceSexOpen.load()) {
                     RE::GFxValue id;
@@ -730,7 +730,7 @@ namespace Probe
 
         void HookObjects()
         {
-            // 0.4.178: MinHook may be started already (0.4.177's Erin hook at kPostPostLoad) - that is fine; 0.4.177 took
+            // MinHook may be started already (0.4.177's Erin hook at kPostPostLoad) - that is fine; 0.4.177 took
             // it as a failure and placed none of these hooks (name box at Done, player invisible after an NPC session)
             const auto init = MH_Initialize();
             if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
@@ -739,7 +739,7 @@ namespace Probe
             }
             const bool a = Detour(RE::Offset::GFxValue::ObjectInterface::Invoke, &ObjInvokeHook::Thunk, ObjInvokeHook::Original, "ObjectInterface::Invoke");
             bool       b = false;
-            if constexpr (kTraceSwf) {  // 0.4.147: trace only (it runs for every object of every menu)
+            if constexpr (kTraceSwf) {  // trace only (it runs for every object of every menu)
                 b = Detour(RE::Offset::GFxValue::ObjectInterface::SetMember, &ObjSetMemberHook::Thunk, ObjSetMemberHook::Original, "ObjectInterface::SetMember");
             }
             logger::info("Object hooks: Invoke {}, SetMember {}", a ? "ok" : "FAILED", kTraceSwf ? (b ? "ok" : "FAILED") : "off (no trace)");
@@ -747,7 +747,7 @@ namespace Probe
             const bool d = Detour(RE::Offset::Actor::DoReset3D, &DoReset3DHook::Thunk, DoReset3DHook::Original, "Actor::DoReset3D");
             // (AIProcess::Update3DModel was hooked in 0.2.9 too: called every frame for every actor - log spam, removed.)
             logger::info("Head hooks: ChangeHeadPart {}, DoReset3D {}", c ? "ok" : "FAILED", d ? "ok" : "FAILED");
-            // 0.4.95: AE 1.6.x only (ID 82640 = FBE900 on 1.6.1170; SE ID not looked up - this plugin runs on AE).
+            // AE 1.6.x only (ID 82640 = FBE900 on 1.6.1170; SE ID not looked up - this plugin runs on AE).
             bool e = false;
             if (REL::Module::IsAE()) {
                 const auto target = reinterpret_cast<void*>(REL::ID(82640).address());
@@ -787,7 +787,7 @@ namespace Probe
             }
             const auto vtbl = *reinterpret_cast<std::uintptr_t*>(menu->uiMovie.get());
             PatchSlot(vtbl, 0x17, &InvokeHook::Thunk, InvokeHook::Original);
-            if constexpr (kTraceSwf) {  // 0.4.147: trace only - they log and nothing else
+            if constexpr (kTraceSwf) {  // trace only - they log and nothing else
                 PatchSlot(vtbl, 0x10, &SetVariableHook::Thunk, SetVariableHook::Original);
                 PatchSlot(vtbl, 0x18, &InvokeArgsHook::Thunk, InvokeArgsHook::Original);
                 PatchSlot(vtbl, 0x16, &InvokeFmtHook::Thunk, InvokeFmtHook::Original);  // after 0x18: it calls InvokeArgs' original
@@ -819,7 +819,7 @@ namespace Probe
                         g_weightSteps = 0;
                         g_weightMs = g_weightMaxMs = 0.0;
                     }
-                    if (kDumps && a_event->opening) {
+                    if (Dumps() && a_event->opening) {
                         DumpLater("1 s after open", 1000);
                         DumpPlayerHeadLater("1 s after open");
                     }
@@ -842,7 +842,7 @@ namespace Probe
         HookObjects();
         REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_FxDelegate[0] };
         CallbackHook::Original = vtbl.write_vfunc(1, CallbackHook::Thunk);
-        // 0.5.28: the heap checked twice a second during NPC sessions too (other mods' work between our steps)
+        // The heap checked twice a second during NPC sessions too (other mods' work between our steps)
         std::thread([]() {
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));

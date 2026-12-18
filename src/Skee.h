@@ -4,7 +4,7 @@
 // build: 0.4.20 (AE), 0.4.16 (SE 1.5.97) and UBE 2.0's own SE build (0.5.110). The set is picked once by the bytes of skee's SaveJsonPreset; with neither
 // found the 0.4.20 set is returned (every user still checks its bytes, so its feature switches itself off).
 // RVAs: re-notes "skee player reads", Tools\se1597\skee0416.txt, Docs\se-1597-structure.md 2b / 2c.
-// 0.5.114 (1.7.104 port step 1, user 2026-12-16): RaceMenu 0.5.0 beta (version independent, ships skee64.pdb): a 5th set,
+// RaceMenu 0.5.0 beta (version independent, ships skee64.pdb): a 5th set,
 // Docs\ae-1704-structure.md "RaceMenu 0.5.0 skee map".
 
 namespace Skee
@@ -45,7 +45,7 @@ namespace Skee
         std::uintptr_t         readMorphs;  // FaceMorphInterface::ReadMorphs(this, 3 std::string by value)
         const char*            readMorphsBytes;
         std::uintptr_t         thePlayer;  // g_thePlayer (pointer to the player slot)
-        // 0.5.111: skee builds whose Overlay / Override interfaces are version 1 (0.4.16, UBE): the paint clear on a race
+        // Skee builds whose Overlay / Override interfaces are version 1 (0.4.16, UBE): the paint clear on a race
         // change calls their own functions (0: use the version 2 interfaces, 0.4.20).
         std::uintptr_t         revertOverlays;      // OverlayInterface::RevertOverlays(this = overlayInterface, refr, resetDiffuse), immediate
         std::uintptr_t         revertHeadOverlays;  // OverlayInterface::RevertHeadOverlays(this, refr, resetDiffuse), immediate
@@ -55,10 +55,22 @@ namespace Skee
         const char*            removeNodeOverridesBytes;
         std::uintptr_t         overrideObject;
         bool                   overridesByHandle;  // key = object handle (0.4.16) / form ID (UBE)
-        // 0.5.114: RaceMenu 0.5.0 guards the mapped preset map with a std::mutex (presetLock = the mutex, lockFn = skee's
+        // RaceMenu 0.5.0 guards the mapped preset map with a std::mutex (presetLock = the mutex, lockFn = skee's
         // _Mtx_lock, this = its _Mtx_unlock); 0 = SimpleLock (0.4.20) or no lock.
         std::uintptr_t         unlockFn = 0;
         const char*            unlockFnBytes = nullptr;
+        // CDXEditableMesh::BuildAdjacency(this): the Sculpt tab's vertex -> faces list (0: not hooked - 0.4.16 inlines it,
+        // UBE not checked). Bytes cover its vertex count +0x20, map +0xB0 and index count +0x38 reads.
+        std::uintptr_t         buildAdjacency = 0;
+        const char*            buildAdjacencyBytes = nullptr;
+        // The same loop inlined into the Sculpt tab's mesh setup (0.5.0 CreateMorphEditor, 0.4.16 Create): its first byte
+        // (start bytes checked), the first instruction after it (the bytes just before it checked), and the start's own
+        // instructions that put the mesh in rcx (kept, then our call and a jump to the end).
+        std::uintptr_t         adjacencyLoop = 0;
+        const char*            adjacencyLoopBytes = nullptr;
+        std::uintptr_t         adjacencyLoopEnd = 0;
+        const char*            adjacencyLoopEndBytes = nullptr;
+        const char*            adjacencyLoopMesh = nullptr;
     };
 
     // The set of the loaded skee64.dll (picked once).
@@ -69,4 +81,7 @@ namespace Skee
 
     // The bytes at skee64 + a_rva are a_hex (false if skee is not loaded or a_rva is 0).
     bool CodeIs(std::uintptr_t a_rva, const char* a_hex);
+
+    // Hooks skee's Sculpt tab mesh setup with a faster equivalent (same result).
+    void InstallSculptSpeedup();
 }

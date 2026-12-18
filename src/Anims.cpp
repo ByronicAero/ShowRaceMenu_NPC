@@ -6,10 +6,6 @@
 // to the player AND the NPC - Enhancer un-pauses as soon as the player's graph runs again). Enhancer idles are not
 // animation-driven, so her head still follows the cursor while one plays (Frida 2026-11-15: bAnimationDriven 0).
 // The code bytes at the call site are checked first; any other Enhancer build leaves the buttons player-only.
-// 0.4.251 (user: Enhancer 3.0 - 'FUCK-RACE.dll is not RaceMenu Enhancer 2.3.1', idle buttons player-only): any other
-// build gets the GAME's AIProcess::SetupSpecialIdle (ID 39256, what PlayIdle calls) and StopCurrentIdle (ID 39257)
-// hooked instead; a call whose return address lies inside FUCK-RACE.dll, for the player, in a session, goes to the
-// session actor. Version-proof for play / stop; its Pause (FLICK freeze) stays player-only on those builds.
 
 #include "Anims.h"
 
@@ -46,15 +42,7 @@ namespace Anims
         RE::NiPointer<RE::Actor> g_frozen;  // the NPC Enhancer's pause froze (null = none)
         std::string              g_owner;   // FLICK's owner string of that freeze
 
-        // "a1b2..." -> bytes.
-        std::vector<std::uint8_t> Hex(std::string_view a_hex)
-        {
-            std::vector<std::uint8_t> out;
-            for (std::size_t i = 0; i + 1 < a_hex.size(); i += 2) {
-                out.push_back(static_cast<std::uint8_t>(std::stoi(std::string(a_hex.substr(i, 2)), nullptr, 16)));
-            }
-            return out;
-        }
+        using util::Hex;  // shared: include/Util.h
 
         // The NPC to use instead of a_actor: the session's NPC if a_actor is the player in a session, else null.
         RE::NiPointer<RE::Actor> Target(RE::Actor* a_actor)
@@ -110,7 +98,7 @@ namespace Anims
             logger::info("Anims: Enhancer pause on it: {}", a_frozen ? "frozen" : "running");
         }
 
-        // 0.4.251: FUCK-RACE.dll's address range (any build) - a game idle call coming from inside it is Enhancer's.
+        // FUCK-RACE.dll's address range (any build) - a game idle call coming from inside it is Enhancer's.
         std::uintptr_t g_raceBegin = 0;
         std::uintptr_t g_raceEnd = 0;
 
@@ -123,7 +111,7 @@ namespace Anims
         using SpecialIdleFn = bool (*)(RE::AIProcess*, RE::Actor*, std::uint32_t, RE::TESIdleForm*, bool, bool, RE::TESObjectREFR*);
         SpecialIdleFn g_specialIdle = nullptr;
 
-        // 0.4.251: the game's SetupSpecialIdle (PlayIdle) - from Enhancer, for the player, in a session: on the actor.
+        // The game's SetupSpecialIdle (PlayIdle) - from Enhancer, for the player, in a session: on the actor.
         bool SpecialIdleThunk(RE::AIProcess* a_process, RE::Actor* a_actor, std::uint32_t a_action, RE::TESIdleForm* a_idle, bool a_arg5,
             bool a_arg6, RE::TESObjectREFR* a_target)
         {
@@ -141,7 +129,7 @@ namespace Anims
 
         StopIdleFn g_gameStopIdle = nullptr;
 
-        // 0.4.251: the game's StopCurrentIdle - from Enhancer, for the player, in a session: on the actor.
+        // The game's StopCurrentIdle - from Enhancer, for the player, in a session: on the actor.
         void GameStopIdleThunk(RE::AIProcess* a_process, RE::Actor* a_actor, bool a_force)
         {
             if (FromEnhancer(_ReturnAddress())) {
@@ -165,7 +153,7 @@ namespace Anims
                    MH_EnableHook(target) == MH_OK;
         }
 
-        // 0.4.251: any Enhancer build that is not 2.3.1 - the game's own idle functions, filtered by caller (FUCK-RACE.dll).
+        // Any Enhancer build that is not 2.3.1 - the game's own idle functions, filtered by caller (FUCK-RACE.dll).
         void InstallGeneric(std::uintptr_t a_module, std::size_t a_size)
         {
             g_raceBegin = a_module;
@@ -195,16 +183,16 @@ namespace Anims
         }
         const auto check = Hex(kCheckBytes);
         const auto prologue = Hex(kPrologue);
-        MODULEINFO self{};  // 0.4.146: a smaller (other) build must not be read past its end
+        MODULEINFO self{};  // a smaller (other) build must not be read past its end
         if (!GetModuleInformation(GetCurrentProcess(), reinterpret_cast<HMODULE>(module), &self, sizeof(self)) ||
             self.SizeOfImage < kApiPtr + sizeof(std::uintptr_t) || self.SizeOfImage < kCheckAt + check.size()) {
-            InstallGeneric(module, self.SizeOfImage);  // 0.4.251: another (smaller) Enhancer build
+            InstallGeneric(module, self.SizeOfImage);  // another (smaller) Enhancer build
             return;
         }
         if (std::memcmp(reinterpret_cast<const void*>(module + kCheckAt), check.data(), check.size()) != 0 ||
             std::memcmp(reinterpret_cast<const void*>(module + kPlayIdle), prologue.data(), prologue.size()) != 0 ||
             std::memcmp(reinterpret_cast<const void*>(module + kStopIdle), prologue.data(), prologue.size()) != 0) {
-            InstallGeneric(module, self.SizeOfImage);  // 0.4.251: another Enhancer build (3.0...)
+            InstallGeneric(module, self.SizeOfImage);  // another Enhancer build (3.0...)
             return;
         }
         const auto init = MH_Initialize();  // already done by Probe -> MH_ERROR_ALREADY_INITIALIZED

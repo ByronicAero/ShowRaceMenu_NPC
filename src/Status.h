@@ -21,7 +21,7 @@ namespace Status
     // Any thread: every row so far (oldest first).
     std::vector<Row> Rows();
 
-    // 0.4.169 (user: one part per mod it works around): a mod this plugin has its own handling for, whether it is
+    // a mod this plugin has its own handling for, whether it is
     // installed, and what that handling does (Docs/compat-map.md lists the code for each).
     struct Mod
     {
@@ -33,10 +33,14 @@ namespace Status
     // Main / render thread, after kDataLoaded: every such mod with "found" filled in.
     std::vector<Mod> Mods();
 
-    // 0.4.233 (user: more compatible with new RaceMenu add-ons / races): kDataLoaded, own thread - every loaded SKSE
+    // kDataLoaded, own thread - every loaded SKSE
     // plugin DLL that uses RaceMenu's own class ("RaceSexMenu" in the file) and that this plugin has no handling for is
     // logged as a warning (it may change the player instead of the NPC while RaceMenu is open on her).
     void ScanAddons();
     // Any thread: the DLL file names ScanAddons found (empty until it ran).
     std::vector<std::string> UnknownAddons();
+
+    // RaceMenu did not answer this plugin's interface request: skse64.log tells why (not loaded / SKSE's start-up message
+    // stopped at another plugin before it); one warning for the Plugin Status list.
+    void ExplainSilentRaceMenu();
 }

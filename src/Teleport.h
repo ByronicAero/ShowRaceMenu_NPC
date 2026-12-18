@@ -13,7 +13,7 @@ namespace Teleport
     // above); one with no kept spot goes to her own editor location.
     void SendBack(std::vector<RE::FormID> a_refs);
 
-    // 0.5.36 (user: 'combine Place at Me into Teleport to Me'): any thread - for each NPC record in a_bases a new actor is
+    // Any thread - for each NPC record in a_bases a new actor is
     // placed next to the player (like the console's placeatme; a copy each time). The Find list is made again.
     void PlaceAtPlayer(std::vector<RE::FormID> a_bases);
 
@@ -23,7 +23,7 @@ namespace Teleport
     // Any thread: the player is moved next to the actor a_ref (a free spot in front of her).
     void PlayerTo(RE::FormID a_ref);
 
-    // 0.4.263 / 0.4.272 (user: modify an NPC who is not near you): any thread - a_ref is brought in front of the player
+    // Any thread - a_ref is brought in front of the player
     // (ToPlayer); once its 3D is loaded (checked 4x a second, 15 s at most) a_then runs on the main thread. Then it is sent
     // back: a_sendBackSeconds after a_then (> 0), or once RaceMenu opened on it has closed again (< 0), or not at all (0).
     void BringThen(RE::FormID a_ref, std::function<void(RE::Actor*)> a_then, int a_sendBackSeconds, std::string a_what);

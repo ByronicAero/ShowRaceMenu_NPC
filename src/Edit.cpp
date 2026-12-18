@@ -1,16 +1,5 @@
 // Edit - picks the NPC to edit (crosshair / console / Logging row / hotkey) and opens the real RaceMenu on her
 // (RealMenu) once the SKSE Menu Framework window has closed.
-// 0.4.147: the old cosmetic-panel path (UIExtensions' UICosmeticMenu with RaceMenu's panel, 0.3.x) is removed.
-// 0.4.91: "Console selection" did not work (user): a console click often selects a non-actor (light beam, dust, a
-//         marker in front of her) or the selection is gone by the time the menu button runs. Like Lazy Followers NG:
-//         the last ACTOR selected in the console is remembered (checked every time the console closes) and used then.
-// 0.4.91 log: the selection read "none" every time - CommonLib's Console::SelectedRef ID (AE 405935) is not in the
-//         1.6.1170 Address Library. 0.4.92: own read of the handle Console::SetSelectedRef (ID 51093, 8F5950) writes:
-//         ID 504099 = RVA 31ACD74 (SE 519394 as in CommonLib).
-// 0.4.93: "Crosshair target" / "Console selection" (user video 10-51-27: they only set the target) also open the real
-//         RaceMenu on her when the menu window closes, like the hotkey does for the crosshair NPC.
-// 0.4.212 (user): "Open RaceMenu" button - the player's own RaceMenu (Game.ShowRaceMenu) once the window closes.
-// 0.4.227 (user): RaceMenu queue - several selected actors open one after the other (RequestOpenQueue, StopQueue).
 
 #include "Edit.h"
 
@@ -31,10 +20,10 @@ namespace Edit
         RE::ActorHandle     g_target;     // the NPC to edit
         std::string         g_targetText;
         std::atomic<bool>   g_openPending{ false };
-        std::atomic<RE::FormID> g_openFar{ 0 };  // 0.4.272 (0.4.263): an actor not near you - brought here, then RaceMenu on her
-        std::atomic<bool>   g_openPlayerPending{ false };  // 0.4.212: the player's own RaceMenu
-        std::atomic<RE::FormID> g_lastConsoleActor{ 0 };  // 0.4.91: the last actor (not the player) selected in the console
-        // 0.4.227: actors waiting for their RaceMenu (first = next) and whether the waiter thread runs
+        std::atomic<RE::FormID> g_openFar{ 0 };  // an actor not near you - brought here, then RaceMenu on her
+        std::atomic<bool>   g_openPlayerPending{ false };  // the player's own RaceMenu
+        std::atomic<RE::FormID> g_lastConsoleActor{ 0 };  // the last actor (not the player) selected in the console
+        // Actors waiting for their RaceMenu (first = next) and whether the waiter thread runs
         std::mutex                                     g_queueLock;
         std::deque<std::pair<RE::FormID, std::string>> g_queue;
         std::atomic<bool>                              g_queueRunning{ false };
@@ -69,7 +58,7 @@ namespace Edit
                     SKSE::GetTaskInterface()->AddTask([]() { ConsoleActorNow(); });
                 }
                 if (a_event && !a_event->opening && a_event->menuName == RE::RaceSexMenu::MENU_NAME) {
-                    RunQueue();  // 0.4.227: the next queued actor
+                    RunQueue();  // the next queued actor
                 }
                 return RE::BSEventNotifyControl::kContinue;
             }
@@ -197,7 +186,7 @@ namespace Edit
         if (auto src = SKSE::GetCrosshairRefEventSource()) {
             src->AddEventSink(&sink);
         }
-        static ConsoleSink consoleSink;  // 0.4.91
+        static ConsoleSink consoleSink;
         if (auto ui = RE::UI::GetSingleton()) {
             ui->AddEventSink<RE::MenuOpenCloseEvent>(&consoleSink);
         }
@@ -212,7 +201,7 @@ namespace Edit
                 ref = g_crosshair.get();
             }
             if (SetTarget(ref ? ref->As<RE::Actor>() : nullptr, "crosshair")) {
-                RequestOpen();  // 0.4.93: opens on her when the menu window closes
+                RequestOpen();  // opens on her when the menu window closes
             }
         });
     }
@@ -237,7 +226,7 @@ namespace Edit
     void UseConsole()
     {
         SKSE::GetTaskInterface()->AddTask([]() {
-            auto actor = ConsoleActorNow();  // 0.4.91: else the last actor selected there
+            auto actor = ConsoleActorNow();  // else the last actor selected there
             if (!actor) {
                 const auto last = g_lastConsoleActor.load();
                 actor = last ? RE::TESForm::LookupByID<RE::Actor>(last) : nullptr;
@@ -246,7 +235,7 @@ namespace Edit
                     ref ? std::format("{:08X} (not an actor / the player)", ref->GetFormID()) : std::string("none"), last);
             }
             if (SetTarget(actor, "console")) {
-                RequestOpen();  // 0.4.93: opens on her when the menu window closes
+                RequestOpen();  // opens on her when the menu window closes
             }
         });
     }
@@ -269,7 +258,7 @@ namespace Edit
         logger::info("Open requested - waits for the SKSE Menu Framework window to close");
     }
 
-    // 0.4.212: the player's own RaceMenu once the window closes.
+    // The player's own RaceMenu once the window closes.
     void RequestOpenPlayer()
     {
         g_openPlayerPending = true;
@@ -336,11 +325,11 @@ namespace Edit
 
     void OnFrameworkClosed()
     {
-        if (const auto notNear = g_openFar.exchange(0); notNear != 0) {  // 0.4.272 (0.4.263)
+        if (const auto notNear = g_openFar.exchange(0); notNear != 0) {
             g_openPending = false;
-            // 0.5.53: not brought here at all when RaceMenu would refuse it
+            // Not brought here at all when RaceMenu would refuse it
             if (auto away = RE::TESForm::LookupByID<RE::Actor>(notNear);
-                away && (!RealMenu::UnsupportedLook(away).empty() || RealMenu::MadeWhilePlaying(away))) {  // 0.5.73
+                away && (!RealMenu::UnsupportedLook(away).empty() || RealMenu::MadeWhilePlaying(away))) {
                 SKSE::GetTaskInterface()->AddTask([notNear]() {
                     if (auto a = RE::TESForm::LookupByID<RE::Actor>(notNear)) {
                         RealMenu::Open(a);  // only says why (not supported) and returns

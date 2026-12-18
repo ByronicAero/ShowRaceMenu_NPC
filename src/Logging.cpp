@@ -2,15 +2,6 @@
 // actors around her (radius in metres, 70 units each like Lazy Followers NG) on the main thread; one row per actor
 // with the texts the table draws. The look state comes from RealMenu::LookStates (own look kept at kDataLoaded /
 // Lazy Followers preset backups). The menu draws the rows on SMF's render thread - they are copied under a lock.
-// 0.4.91 (user): scans by itself 2 s after a load, when the player enters a cell (scan only), 3 s after a reset and
-// 2 s after a session (last mode / radius); a second list "Modified" = every NPC whose look differs from her plugin's (all kept
-// own looks compared, ~14k cheap compares, only at those moments / Refresh) + Lazy Followers this mod saved over.
-// 0.4.212 (user): Scan is By Scan Area only in the menu (default 20 m); a third list "Find" = every actor reference
-// the game holds (all-forms map: persistent refs anywhere + those of loaded cells); a not-loaded Modified NPC gets
-// her reference from that map too (rows keep it for Teleport).
-// 0.5.36 (user): Modified rows get the parts / textures of their saved look that are not installed (RealMenu::MissingParts).
-
-// 0.5.11 (user): UninstallAll - the Modified list again, then Reset NPC on every row (2 s apart), state for the menu.
 
 #include "Logging.h"
 
@@ -29,22 +20,22 @@ namespace Logging
         std::mutex        g_lock;
         std::vector<Row>  g_rows;
         std::vector<Row>  g_modRows;
-        std::vector<Row>  g_allRows;  // 0.4.212: Find
+        std::vector<Row>  g_allRows;  // Find
         std::atomic<bool> g_allScanning{ false };
-        std::atomic<bool> g_allBuilt{ false };  // 0.4.216: the Find list was made once (then RescanSoon redoes it)
+        std::atomic<bool> g_allBuilt{ false };  // the Find list was made once (then RescanSoon redoes it)
         std::atomic<bool> g_scanning{ false };
         std::atomic<bool> g_modScanning{ false };
         std::atomic<int>  g_lastMode{ static_cast<int>(Mode::kArea) };
         std::atomic<float> g_lastMeters{ 20.0f };
-        std::atomic<bool> g_pageShown{ false };  // 0.4.146: the Logging page was drawn this game run
-        std::vector<Row>  g_recentRows;                // 0.5.43: Recent tab
+        std::atomic<bool> g_pageShown{ false };  // the Logging page was drawn this game run
+        std::vector<Row>  g_recentRows;                // Recent tab
         std::atomic<bool> g_recentScanning{ false };
-        std::mutex        g_recentLock;                // 0.5.43: guards g_recent
-        std::vector<std::pair<RE::FormID, RE::FormID>> g_recent;  // 0.5.43: (ref, base), newest first (settings "recentNpcs")
+        std::mutex        g_recentLock;                // guards g_recent
+        std::vector<std::pair<RE::FormID, RE::FormID>> g_recent;  // (ref, base), newest first (settings "recentNpcs")
         bool              g_recentRead = false;
         constexpr std::size_t kRecentMax = 30;
 
-        // 0.5.43: g_recent from the settings file (once; "ref:base" hex, comma separated). Under g_recentLock.
+        // g_recent from the settings file (once; "ref:base" hex, comma separated). Under g_recentLock.
         void ReadRecent()
         {
             if (std::exchange(g_recentRead, true)) {
@@ -97,7 +88,7 @@ namespace Logging
         }
 
         // An actor the list shows: not the player, has a base NPC, not deleted / disabled, not a child (0.4.244, user).
-        // 0.5.35 (user: 'it should show all actors even disabled'): a_disabled = disabled ones too (the Find list).
+        // a_disabled = disabled ones too (the Find list).
         bool Listed(RE::Actor* a_actor, RE::PlayerCharacter* a_player, bool a_disabled = false)
         {
             return a_actor && a_actor != a_player && a_actor->GetActorBase() && !a_actor->IsDeleted() &&
@@ -138,7 +129,7 @@ namespace Logging
             return found;
         }
 
-        // 0.4.219 (user: filter by mod): the plugin that defines her NPC record; a base made while playing (FF...): the
+        // The plugin that defines her NPC record; a base made while playing (FF...): the
         // plugin that placed her reference; neither: "(made while playing)".
         std::string PluginOf(RE::TESForm* a_base, RE::TESForm* a_ref)
         {
@@ -152,7 +143,7 @@ namespace Logging
             return "(made while playing)";
         }
 
-        // 0.5.33 (user: Mod filter missed mods - ModExplorer counts the record's last plugin): the last plugin changing
+        // The last plugin changing
         // a_base's record when that is not the one that made it (a replacer / overhaul: Bijin, Serana Re-Imagined), else "".
         std::string LastPluginOf(RE::TESForm* a_base)
         {
@@ -164,9 +155,9 @@ namespace Logging
             return last && last != first ? std::string(last->GetFilename()) : std::string();
         }
 
-        // 0.4.217 (user): the relationship rank of a_npc with the player, as GetRelationshipRank names it. No relationship
+        // The relationship rank of a_npc with the player, as GetRelationshipRank names it. No relationship
         // record = Acquaintance (rank 0, the game's default). A leveled actor's made-up base: its template's too.
-        // 0.4.220 (user: Reavers listed Acquaintance attacked): a_actor hostile to the player (the game's own check,
+        // a_actor hostile to the player (the game's own check,
         // Actor::IsHostileToActor ID 37537: factions, crime, combat; null process checked) = "Hostile".
         std::string RelationName(RE::TESNPC* a_npc, RE::Actor* a_actor = nullptr)
         {
@@ -204,21 +195,21 @@ namespace Logging
             r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(no name)";
             r.sex = base && base->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_actor->GetRace());
-            r.unique = base && base->IsUnique();  // 0.5.13
-            r.raceMenu = a_actor->GetRace() && a_actor->GetRace()->data.flags.all(RE::RACE_DATA::Flag::kPlayable);  // 0.5.10
+            r.unique = base && base->IsUnique();
+            r.raceMenu = a_actor->GetRace() && a_actor->GetRace()->data.flags.all(RE::RACE_DATA::Flag::kPlayable);
             r.relation = RelationName(base, a_actor);
             r.plugin = PluginOf(base, a_actor);
-            r.pluginLast = LastPluginOf(base);  // 0.5.33
-            r.lookAddon = PluginLooks::LookAddonOf(base);  // 0.5.102
+            r.pluginLast = LastPluginOf(base);
+            r.lookAddon = PluginLooks::LookAddonOf(base);
             r.baseId = base ? std::format("{:08X}", base->GetFormID()) : "?";
             r.refId = std::format("{:08X}", a_actor->GetFormID());
             r.location = LocationName(a_actor);
             r.state = a_state;
             r.lf = a_lf;
             r.loaded = a_loaded;
-            r.unsupported = RealMenu::UnsupportedLook(base);  // 0.5.55: Open RaceMenu greyed out
+            r.unsupported = RealMenu::UnsupportedLook(base);  // Open RaceMenu greyed out
             if (r.unsupported.empty() && RealMenu::MadeWhilePlaying(a_actor)) {
-                r.unsupported = RealMenu::kMadeWhilePlaying;  // 0.5.73
+                r.unsupported = RealMenu::kMadeWhilePlaying;
             }
             return r;
         }
@@ -232,20 +223,20 @@ namespace Logging
             r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(no name)";
             r.sex = a_npc->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_npc->race);
-            r.unique = a_npc->IsUnique();  // 0.5.13
-            r.raceMenu = a_npc->race && a_npc->race->data.flags.all(RE::RACE_DATA::Flag::kPlayable);  // 0.5.10
+            r.unique = a_npc->IsUnique();
+            r.raceMenu = a_npc->race && a_npc->race->data.flags.all(RE::RACE_DATA::Flag::kPlayable);
             r.relation = RelationName(a_npc, a_ref ? RE::TESForm::LookupByID<RE::Actor>(a_ref) : nullptr);
             r.plugin = PluginOf(a_npc, a_ref ? RE::TESForm::LookupByID(a_ref) : nullptr);
-            r.pluginLast = LastPluginOf(a_npc);  // 0.5.33
-            r.lookAddon = PluginLooks::LookAddonOf(a_npc);  // 0.5.102
+            r.pluginLast = LastPluginOf(a_npc);
+            r.lookAddon = PluginLooks::LookAddonOf(a_npc);
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
             r.refId = a_ref ? std::format("{:08X}", a_ref) : "-";
             r.location = "not loaded";
             r.state = "Modified";
             r.lf = a_lf;
-            r.unsupported = RealMenu::UnsupportedLook(a_npc);  // 0.5.55
+            r.unsupported = RealMenu::UnsupportedLook(a_npc);
             if (r.unsupported.empty() && !a_lf && RealMenu::MadeWhilePlaying(a_npc, a_ref)) {
-                r.unsupported = RealMenu::kMadeWhilePlaying;  // 0.5.73
+                r.unsupported = RealMenu::kMadeWhilePlaying;
             }
             return r;
         }
@@ -285,7 +276,7 @@ namespace Logging
             RE::BSReadLockGuard guard{ lock.get() };
             for (auto& [id, form] : *map) {
                 if (form && form->GetFormType() == RE::FormType::ActorCharacter) {
-                    if (auto actor = form->As<RE::Actor>(); Listed(actor, player, true)) {  // 0.5.35: disabled too
+                    if (auto actor = form->As<RE::Actor>(); Listed(actor, player, true)) {  // disabled too
                         out.push_back(actor);
                     }
                 }
@@ -335,7 +326,7 @@ namespace Logging
                 for (std::size_t i = 0; i < actors.size(); ++i) {
                     rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i]));
                 }
-                FillMissing(rows, actors, {});  // 0.5.36
+                FillMissing(rows, actors, {});
                 logger::info("Logging: {} scan found {} actor(s)", a_mode == Mode::kCell ? std::string("cell") : std::format("{:.0f} m area", a_meters), rows.size());
             } catch (const std::exception& e) {
                 logger::warn("Logging: scan failed - {}", e.what());
@@ -364,9 +355,9 @@ namespace Logging
                 const auto start = std::chrono::steady_clock::now();
                 const auto forms = RealMenu::ModifiedForms();
                 const auto loaded = LoadedByBase();
-                std::unordered_map<RE::FormID, RE::FormID> refs;  // 0.4.212: base / face NPC -> a reference (Teleport)
+                std::unordered_map<RE::FormID, RE::FormID> refs;  // base / face NPC -> a reference (Teleport)
                 bool                                       refsMade = false;
-                std::vector<RE::Actor*>                    rowActors;  // 0.5.36: what each row was made from
+                std::vector<RE::Actor*>                    rowActors;  // what each row was made from
                 std::vector<RE::TESNPC*>                   rowNpcs;
                 for (const auto& m : forms) {
                     auto form = RE::TESForm::LookupByID(m.id);
@@ -399,7 +390,7 @@ namespace Logging
                         rowNpcs.push_back(npc);
                     }
                 }
-                FillMissing(rows, rowActors, rowNpcs);  // 0.5.36
+                FillMissing(rows, rowActors, rowNpcs);
                 std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
                 const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                 logger::info("Logging: Modified list - {} NPC(s) ({:.1f} ms)", rows.size(), ms);
@@ -431,10 +422,10 @@ namespace Logging
                 for (std::size_t i = 0; i < actors.size(); ++i) {
                     rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i], actors[i]->Is3DLoaded()));
                     if (actors[i]->IsDisabled()) {
-                        rows.back().location += " (disabled)";  // 0.5.35: listed, marked
+                        rows.back().location += " (disabled)";  // listed, marked
                     }
                 }
-                FillMissing(rows, actors, {});  // 0.5.36
+                FillMissing(rows, actors, {});
                 // 0.5.36 (user video 2026-12-09 22-32-04: COR_AllRace.esp's preset NPCs not findable - ModExplorer lists
                 // records): every NPC record no actor of the game uses (never placed) as a 'not placed' row - Teleport to Me
                 // places one next to you. Not the player record, children, or bases made while playing.
@@ -480,14 +471,14 @@ namespace Logging
     void RescanSoon(int a_ms)
     {
         if (!g_pageShown.load()) {
-            return;  // 0.4.146: nobody looked at the lists yet - their first view scans
+            return;  // nobody looked at the lists yet - their first view scans
         }
         std::thread([a_ms]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
             Rescan();
             ScanModified();
             if (g_allBuilt.load()) {
-                ScanAll();  // 0.4.216 (user video 2026-11-27 20-27-07): the Find list's State after a Done / reset too
+                ScanAll();  // the Find list's State after a Done / reset too
             }
         }).detach();
     }
@@ -661,7 +652,7 @@ namespace Logging
 
     namespace
     {
-        std::atomic<Uninstall>   g_uninstall{ Uninstall::kNone };  // 0.5.11
+        std::atomic<Uninstall>   g_uninstall{ Uninstall::kNone };
         std::atomic<std::size_t> g_uninstallSkipped{ 0 };
         std::atomic<bool>        g_uninstallSaved{ false };  // its game save was made
     }
@@ -685,7 +676,7 @@ namespace Logging
             auto        ran = std::make_shared<std::atomic<std::size_t>>(0);
             auto        reset = std::make_shared<std::atomic<std::size_t>>(0);
             std::size_t queued = 0;
-            // 0.5.107 (user: slow with many NPCs - 2 s per NPC): only a LOADED NPC's reset rebuilds its 3D, so only loaded
+            // Only a LOADED NPC's reset rebuilds its 3D, so only loaded
             // ones keep 2 s between them; a not-loaded one is data only (shown on its next load) - 0.1 s apart
             auto lastLoaded = std::chrono::steady_clock::time_point{};
             for (const auto& r : rows) {
@@ -727,7 +718,7 @@ namespace Logging
             RescanSoon(0);
             logger::info("Logging: Uninstall Mod - done: {} reset, {} skipped", reset->load(), g_uninstallSkipped.load());
             g_uninstall = Uninstall::kDone;
-            AutoSave::SaveForUninstall();  // 0.5.11 (user): then a game save (once this window is closed)
+            AutoSave::SaveForUninstall();  // then a game save (once this window is closed)
         }).detach();
     }
 
@@ -749,7 +740,7 @@ namespace Logging
     {
         static CellSink sink;
         if (auto player = RE::PlayerCharacter::GetSingleton()) {
-            Addr::PlayerCellEvents(player)->AddEventSink(&sink);  // 0.5.116: +0x2E0 on 1.7.104
+            Addr::PlayerCellEvents(player)->AddEventSink(&sink);  // +0x2E0 on 1.7.104
         }
     }
 }

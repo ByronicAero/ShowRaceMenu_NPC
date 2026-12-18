@@ -7,55 +7,6 @@
 // lands on a race + sex saved earlier in this menu session, that file is loaded back through RaceMenu's own preset load
 // (the Load button's steps - the way that kept makeup right in RaceMenu Race Change Fix 0.3.x). 0.4.121: a first
 // visit gets the race's defaults (CleanFirstVisit: the look now minus the old race + sex's RaceMenu data).
-// 0.4.123: the body sliders are taken off just before the change (skee's BodyMorph interface), so the new race's body
-// is built with none, like at a new game start (SOFTBODY's Erin body got the UBE sliders: big chest).
-// 0.4.124: Mu Skeleton Editor's MUSE node transforms are taken off before the change too (SOFTBODY's Softbody
-// breast bones from the old skeleton doubled the bones Erin's skeleton has itself: huge chest), and a race + sex
-// visited before in this menu session gets its saved look with the MUSE keys the actor has after the change.
-// 0.4.125: diagnostic only - the player's tint line (`Skin: PLAYER RaceSwitch ...`) at each step of a switch (sex
-// round trip changed Erin's makeup, a UBE return lost her colours; that log was lost).
-// 0.4.126: after a look is put back, the menu's slider reload (0.5 s later) keeps the player's tints (RealMenu
-// GuardPlayerReloads) - it reset them to race defaults (UBE return: makeup and skin colour gone).
-// 0.4.130 (user 2026-11-19: keep looks after Done, in the save): on close each race + sex look of the session (not the
-// one the actor has now) is kept in memory and in the SKSE co-save; a later change to that race + sex in any menu
-// session loads it like one saved in the same session. (Removed 0.5.14 - see below.)
-// 0.4.131: kept looks as compact JSON, compressed in the co-save (record v2); Reset NPC / Reset Lazy Follower drop
-// the actor's kept looks (ForgetActor).
-// 0.4.132: a return keeps the saved look's own Mu Skeleton Editor keys (only the ones MuSE re-added replace theirs;
-// 76 of 194 UBE keys were lost = wider hips / legs); an Erin Lazy Follower gets her LF Erin preset .ini 1.5 s after a
-// switch to Erin in a session (MuErinRace interface, like Lazy Followers NG - its snap-back used to do it).
-// 0.4.134: on close the session's NPCs get their race + sex marked as changed (MarkRaceForSave): a switch to the
-// plugin's own race had dropped the save's race (Ciel loaded as Nord -> huge chest via Mu Skeleton Editor).
-// 0.4.135: the put-back after a return also sets XPMSE's CME node positions from before the change (an Erin preset's
-// CME L / R Hip +-1.5 stayed on UBE after skee dropped the keys: wider hips until a reload); co-save record v3.
-// 0.4.149: ClearBody (Reset NPC): all body slider values + node transforms off an actor.
-// 0.4.166 (user: no way to undo a wrong preset inside the menu): in an NPC session each race + sex's look when the
-// session opened on it / first got to it is kept (_Start file); the "Reset race look" hotkey loads it back (ResetRaceLook).
-// 0.4.167: Reset race look in the player's own RaceMenu too; "Leave and undo" hotkey (LeaveAndUndo): sex / race back to the
-// menu's start (the panel's own ChangeSex / ChangeRace calls), its start look, then the game's ChangeName with the own
-// name closes the menu; that close keeps no race / sex looks of the session.
-// 0.4.168: Reset race look in an NPC session builds her tint list anew first (Makeup textures went one layer off).
-// 0.4.171: every preset file this plugin wrote over (.srmnpc.bak next to it) is kept in the save and put back on load
-// (SavePresetFiles / LoadPresetFiles) - an older save showed a follower with a look from later.
-// 0.4.174: a Leave and undo close is reported to RealMenu (TakeLeftByUndo) - its End then saves no files.
-// 0.4.191 (user 2026-11-26): RaceMenu Undo / Redo hotkeys. 0.4.194 (user video 13-40-55: not smooth, not per 0.01): one
-// entry per finished gesture (Lifecast's idea) - a slider move keeps its value before / after and is undone with the
-// panel's own slider call (no reload); other changes (race, sex, preset, colour picker, makeup, paint, resets) keep her
-// look before / after and are undone with RaceMenu's preset load (sex / race first through the menu's own calls).
-// Seen by Probe (NoteMenuCall) / RealMenu (NoteUndoEdit). Up to 100 entries per menu session.
-// Files: CharGen\Exported\SRMNPC_Switch_<ref>_<race>_<M|F>[_Clean|_Now|_Load].jslot, deleted when the menu closes.
-// SRMNPC_Undo_<ref>_<n>.jslot (0.4.191), deleted when the menu closes.
-// 0.4.232: on an NPC's race / sex change her paints (skee node overrides + overlay shapes) are taken off before the
-// new race's look loads (ClearPaintsForSwitch) - each race keeps its own paints.
-
-// 0.5.11: DeleteLeftoverFiles - SRMNPC_Switch_ / SRMNPC_Undo_ .jslot left by a game closed with RaceMenu open.
-// 0.5.14 (user 2026-12-09: other race / sex looks = the user's own RaceMenu presets): race / sex looks are kept only
-// while the menu is open again - no longer kept after the menu closes, none written to the co-save (0.4.130-0.4.135
-// undone). An older save's 'RSLK' records are read only for their actor + race (KeptRacesOf, old-save race rescue)
-// and are gone from the next save.
-// 0.5.15 (user 2026-12-09): a first visit of an NPC to its plugin race + sex (no Lazy Followers preset) loads its plugin
-// look (RealMenu::OwnLookInto: head parts, face, weight, hair colour, skin texture; record colours) instead of the race's
-// defaults - going back to its own race + sex in a later session needs no Reset NPC.
 
 #include "RaceSwitch.h"
 
@@ -67,6 +18,7 @@
 #include "Probe.h"
 #include "RealMenu.h"
 #include "Skee.h"
+#include "Status.h"
 #include "SkinTrace.h"
 
 #include <MinHook.h>
@@ -100,7 +52,7 @@ namespace RaceSwitch
             auto       operator<=>(const Key&) const = default;
         };
 
-        // 0.4.123: skee's plugin interfaces (SKSE64Plugins skee64\IPluginInterface.h, RaceMenu 0.4.20; same order, only
+        // skee's plugin interfaces (SKSE64Plugins skee64\IPluginInterface.h, RaceMenu 0.4.20; same order, only
         // the calls used here and the ones before them). Got once through skee's interface exchange message.
         constexpr std::uint32_t kSkeeExchange = 0x9E3779B9;
 
@@ -146,7 +98,7 @@ namespace RaceSwitch
 
         IBodyMorph* g_bodyMorph = nullptr;  // null: skee not found / other version - body sliders not taken off
 
-        // 0.4.124: skee's INiTransformInterface (IPluginInterface first), up to UpdateNodeTransforms (all of it).
+        // skee's INiTransformInterface (IPluginInterface first), up to UpdateNodeTransforms (all of it).
         class INiTransform
         {
         public:
@@ -197,7 +149,7 @@ namespace RaceSwitch
 
         INiTransform* g_transform = nullptr;  // null: skee not found / other version - MUSE keys not taken off
 
-        // 0.4.232: skee's IOverrideInterface (IPluginInterface first, RaceMenu 0.4.20 = version 2), up to
+        // skee's IOverrideInterface (IPluginInterface first, RaceMenu 0.4.20 = version 2), up to
         // RemoveAllNodeOverridesByReference (slot 26). Unused slots are placeholders - only the order matters.
         class IOverride
         {
@@ -231,7 +183,7 @@ namespace RaceSwitch
             virtual void          RemoveAllNodeOverridesByReference(RE::TESObjectREFR* a_ref) = 0;
         };
 
-        // 0.4.232: skee's IOverlayInterface (version 2), up to RevertHeadOverlays (slot 9). Its last bool is named
+        // skee's IOverlayInterface (version 2), up to RevertHeadOverlays (slot 9). Its last bool is named
         // "defer" in the header but is "immediate" in skee's code: false = queued SKSE task.
         class IOverlay
         {
@@ -248,9 +200,9 @@ namespace RaceSwitch
             virtual void          RevertHeadOverlays(RE::TESObjectREFR* a_ref, bool a_resetDiffuse, bool a_immediate) = 0;
         };
 
-        IOverride* g_override = nullptr;  // 0.4.232: null = skee not found / other version - paints not cleared on a race change
+        IOverride* g_override = nullptr;  // null = skee not found / other version - paints not cleared on a race change
         IOverlay*  g_overlay = nullptr;
-        bool       g_paintsV1 = false;  // 0.5.111: Overlay / Override version 1 (RaceMenu 0.4.16, UBE SE): Skee.cpp's functions
+        bool       g_paintsV1 = false;  // Overlay / Override version 1 (RaceMenu 0.4.16, UBE SE): Skee.cpp's functions
         void       ClearPaintsForSwitch(const Key& a_key);  // 0.4.232, below
 
         // Mu Skeleton Editor's skee transform key. SOFTBODY's MuSE config puts the Softbody breast bones (Soft_*) on
@@ -347,26 +299,26 @@ namespace RaceSwitch
         std::atomic<int>      g_ticket{ 0 };
 
         using Scales = std::map<std::string, float>;  // node name -> drawn local scale (third person 3D)
-        std::map<Key, Scales> g_scales;                // 0.4.122: per saved race + sex, read with its look
+        std::map<Key, Scales> g_scales;                // per saved race + sex, read with its look
 
-        using Positions = std::map<std::string, RE::NiPoint3>;  // 0.4.135: CME node name -> drawn local position
+        using Positions = std::map<std::string, RE::NiPoint3>;  // CME node name -> drawn local position
         std::map<Key, Positions> g_positions;                    // per saved race + sex, read with its look
 
-        // 0.5.14: actor ref -> races it had a kept look of in an older save (0.4.130-0.5.13 'RSLK' records; only for
+        // Actor ref -> races it had a kept look of in an older save (0.4.130-0.5.13 'RSLK' records; only for
         // RealMenu's old-save race rescue). Never written. Under g_lock.
         std::set<std::pair<RE::FormID, RE::FormID>> g_oldKeptRaces;
 
-        // 0.4.166 (user: no way to undo a wrong preset inside the menu): per race + sex, her look when this NPC session
+        // Per race + sex, her look when this NPC session
         // opened on it / first got to it ("_Start" files) - the "Reset race look" hotkey loads it back. Under g_lock.
         std::set<Key>            g_startSaved;
         std::map<Key, Scales>    g_startScales;
         std::map<Key, Positions> g_startPositions;
 
-        // 0.4.167 (user: a hotkey to leave the menu and undo everything): the race + sex the menu opened on (set with its
+        // The race + sex the menu opened on (set with its
         // start look) and "this close is an undo" (the session's race / sex looks are not kept then).
         std::optional<Key> g_openKey;  // under g_lock
         std::atomic<bool>  g_undoing{ false };
-        std::atomic<bool>  g_leftByUndo{ false };  // 0.4.174: the last close was a Leave and undo (RealMenu's End takes it)
+        std::atomic<bool>  g_leftByUndo{ false };  // the last close was a Leave and undo (RealMenu's End takes it)
 
         // 0.4.191 / 0.4.194 (user 2026-11-26: RaceMenu Undo / Redo, race + sex too; 0.4.194: per slider move and smooth,
         // like Lifecast's - its idea, GPLv3, none of its code): the menu session's history, one entry per finished gesture.
@@ -374,7 +326,7 @@ namespace RaceSwitch
         // value: no reload, no rebuild). Any other change (race, sex, preset load, colour picker, makeup, paint, Reset race
         // look) keeps her whole look just before and just after it ("SRMNPC_Undo_<ref>_<n>" files + drawn scales / CME
         // positions; undo = RaceMenu's preset load of it, like Reset race look). Under g_lock (the atomics: any thread).
-        constexpr std::size_t kUndoSteps = 100;  // 0.4.192 (user): was 25
+        constexpr std::size_t kUndoSteps = 100;  // was 25
         struct UndoLook
         {
             Key         key;
@@ -391,7 +343,7 @@ namespace RaceSwitch
             double      after = 0.0;
             UndoLook    lookBefore;  // look change
             UndoLook    lookAfter;
-            bool        sculpt = false;  // 0.5.104: a Sculpt tab action - skee's own undo stack index (undo = GoToAction(id - 1))
+            bool        sculpt = false;  // a Sculpt tab action - skee's own undo stack index (undo = GoToAction(id - 1))
             int         sculptId = 0;
         };
         std::vector<UndoEntry>   g_undo;           // entries [0, g_undoAt) are done, the rest can be redone
@@ -402,7 +354,7 @@ namespace RaceSwitch
         std::atomic<bool>        g_undoApplying{ false };  // our own slider call / look load: not recorded
         std::atomic<bool>        g_undoBusy{ false };      // an undo / redo look load runs
         std::atomic<int>         g_undoGo{ 0 };            // the running look load (a new one or menu close stops the old)
-        std::atomic<int>         g_undoQueue{ 0 };         // 0.4.193: presses during a look load (-1 Undo, +1 Redo each)
+        std::atomic<int>         g_undoQueue{ 0 };         // presses during a look load (-1 Undo, +1 Redo each)
         void                     MoveUndo(int a_step);
         void                     NoteLookChange(std::string_view a_what, int a_quietMs);
 
@@ -457,7 +409,7 @@ namespace RaceSwitch
             return changed;
         }
 
-        // 0.4.135: XPMSE's CME nodes ("CME ..." - offset nodes, not moved by animations) with their local position (first
+        // XPMSE's CME nodes ("CME ..." - offset nodes, not moved by animations) with their local position (first
         // of a duplicate name). Other nodes are left out: animations / physics set their positions every frame.
         void ReadPositions(RE::NiAVObject* a_obj, Positions& a_out)
         {
@@ -515,7 +467,7 @@ namespace RaceSwitch
         // Main thread: a_want (+ 0.4.135 a_pos) onto the actor's drawn skeleton (+ 3D update). a_what: log text.
         void ApplyScales(const Key& a_key, int a_ticket, const Scales& a_want, const Positions& a_pos, std::string_view a_what);
 
-        // 0.4.198 (user video 2026-11-26 14-52-50: Breton's big head on Breton UBE after quick switches): per race + sex, the
+        // Per race + sex, the
         // drawn scales / CME positions its 1 s put-back (ApplyScales) still has to set. A switch inside that second skipped
         // it and saved the leftovers as that race's look; SaveCurrent now saves these values instead. Under g_lock.
         std::map<Key, std::pair<Scales, Positions>> g_scalesPending;
@@ -527,15 +479,7 @@ namespace RaceSwitch
             g_scalesPending[a_key] = { a_want, a_pos };
         }
 
-        // Hex string -> bytes.
-        std::vector<std::uint8_t> Hex(std::string_view a_hex)
-        {
-            std::vector<std::uint8_t> out;
-            for (std::size_t i = 0; i + 1 < a_hex.size(); i += 2) {
-                out.push_back(static_cast<std::uint8_t>(std::stoi(std::string(a_hex.substr(i, 2)), nullptr, 16)));
-            }
-            return out;
-        }
+        using util::Hex;  // shared: include/Util.h
 
         // The actor the menu edits: the RaceMenu NPC session's NPC, else the player.
         RE::NiPointer<RE::Actor> Target()
@@ -621,7 +565,7 @@ namespace RaceSwitch
             }
         }
 
-        // 0.4.202 (user 2026-11-26: TNG's genital size / addon followed every race / sex switch; source read, MIT): The New
+        // The New
         // Gentleman keeps its choices per NPC as keywords - size TheNewGentleman.esp 0xFE1-0xFE5 (category 0-4), addon
         // "TNG_ActorAddnUser:NN" (user pick, NN = TNG's master addon index for her sex) / "..Auto:NN" (TNG's own pick),
         // 0xFF4 = no genitals - and sets them through TNG_PapyrusUtil.SetActorSize / SetActorAddon (-2 = TNG's default,
@@ -695,15 +639,15 @@ namespace RaceSwitch
             }
         }
 
-        // 0.4.264 (user 2026-12-02, video 19-13-44: Delphine female -> male -> female kept the male look's BLACK hair): an
+        // an
         // NPC's hair colour is ONE colour form of ours (RealMenu ApplyHairColor) whose RGB the race / sex looks overwrite;
         // no look file put it back. Now each race / sex look keeps its hair colour RGB ("srmnpcHairColor") and gets it back
         // 1 s after it is loaded; a first visit keeps the hair colour from before the change (as designed: "Kept: hair
         // colour"). NPCs only (the player's hair colour is RaceMenu's own).
         constexpr const char* kHairField = "srmnpcHairColor";
-        constexpr const char* kHairNoneField = "srmnpcHairNone";  // 0.4.265: no colour form - a_rgb = the hair mesh's own tint
+        constexpr const char* kHairNoneField = "srmnpcHairNone";  // no colour form - a_rgb = the hair mesh's own tint
 
-        // 0.4.265 (user video 2026-12-02 19-40-35: 0.4.264 did nothing for Delphine - log 'hair colour none' at open): a
+        // a
         // default NPC often has NO hair colour form - her hair colour comes from her baked FaceGen head (mesh tint B8B0A0).
         // So a look keeps either the colour form's RGB, or "none" + the tint her hair meshes show.
         struct HairLook
@@ -844,7 +788,7 @@ namespace RaceSwitch
             }
             const auto handle = a_actor->GetHandle();
             const auto name = std::string(a_actor->GetDisplayFullName());
-            // 0.4.203 (user: TNG showed only after Done): her 3D updated like TNG's menu does (Actor.QueueNiNodeUpdate;
+            // Her 3D updated like TNG's menu does (Actor.QueueNiNodeUpdate;
             // 0.4.202 called it on ObjectReference, which has no such function - nothing was redrawn)
             auto redraw = [handle]() {
                 if (auto actor = handle.get()) {
@@ -914,12 +858,12 @@ namespace RaceSwitch
                 female);
         }
 
-        // 0.5.41 (user video 2026-12-05 23-17-30: Delphine switched to male showed TNG's genitals through her clothes): TNG
+        // TNG
         // hides them under clothes with its own cover item, decided only on its events (3D load, equip, race switch
         // complete) - a sex / race change in the menu sends none for an NPC. TNG_PapyrusUtil.WhyProblem(actor, 3 =
         // iidCanSeeRep, TNG 4.2.6 source) runs TNG's own full update on the actor (cover item on / off for its sex now).
         // Any thread: a_ms later on the main thread; nothing without TNG / that function.
-        // 0.5.42 (user: 0.5.41 covered them only after Done; log: TNG answered $TNG_PD2 in the menu, $TNG_PD1 after close):
+        // Why: TNG covered the NPC only after Done (TNG answered $TNG_PD2 in the menu, $TNG_PD1 after close).
         // TNG adds its cover item and asks for a QUEUED equip - an NPC's queued equip waits for its AI, frozen while
         // RaceMenu is open. Its cover item in the inventory but not worn -> put on at once (same call as the trade window's
         // Ctrl + click, which works in a paused menu). TNG removes the item when the actor needs no cover.
@@ -940,7 +884,7 @@ namespace RaceSwitch
             logger::info("RaceSwitch: TNG's cover item put on {} at once ({}; TNG's own equip waits for the AI)", a_actor->GetDisplayFullName(), a_why);
         }
 
-        // 0.5.43 (user video 2026-12-05 23-40-19: 0.5.42 covered them, but they still showed in the switch's frames): BEFORE
+        // BEFORE
         // a race / sex change of a dressed NPC TNG's cover item goes on at once when it wears clothes TNG counts as covering
         // a man (keyword Covering 0xFFD, or RevealingF 0xFFB = reveals women only; TNG Util::IsCovering) - the new body is
         // built with it on. TNG's re-check after the change takes it off again where it is not needed (a woman).
@@ -993,7 +937,7 @@ namespace RaceSwitch
                         [a_actor, name, why](const Papyrus::Variable& a_v) {
                             logger::info("RaceSwitch: TNG re-check of {} ({}): TNG answered '{}'", name, why,
                                 a_v.IsString() ? std::string(a_v.GetString()) : std::string("?"));
-                            SKSE::GetTaskInterface()->AddTask([a_actor, why]() {  // 0.5.42
+                            SKSE::GetTaskInterface()->AddTask([a_actor, why]() {
                                 if (auto actor = a_actor.get()) {
                                     TngCoverNow(actor.get(), why);
                                 }
@@ -1028,7 +972,7 @@ namespace RaceSwitch
                 return;
             }
             if (a_hair->none) {
-                RealMenu::SetSessionHairNone(actor.get(), a_hair->rgb);  // 0.4.265: no colour form, the mesh tint back
+                RealMenu::SetSessionHairNone(actor.get(), a_hair->rgb);  // no colour form, the mesh tint back
             } else {
                 RealMenu::SetSessionHairColor(actor.get(), a_hair->rgb);
             }
@@ -1052,18 +996,18 @@ namespace RaceSwitch
             if (!RealMenu::SaveSwitchPreset(a_actor, name)) {
                 return false;
             }
-            WriteTng(a_actor, name);  // 0.4.202
-            if (const auto hair = HairOf(a_actor)) {  // 0.4.264 / 0.4.265
+            WriteTng(a_actor, name);
+            if (const auto hair = HairOf(a_actor)) {
                 WriteHair(name, *hair);
             }
-            auto            scales = ScalesOf(a_actor);        // 0.4.122: its drawn skeleton too
-            auto            positions = PositionsOf(a_actor);  // 0.4.135
+            auto            scales = ScalesOf(a_actor);        // its drawn skeleton too
+            auto            positions = PositionsOf(a_actor);
             std::lock_guard lock(g_lock);
             g_saved.insert(a_key);
             g_files.insert(name);
             std::string pendingText;
             if (auto it = g_scalesPending.find(a_key); it != g_scalesPending.end()) {
-                // 0.4.198: its put-back did not run yet (changed again within 1 s) - the values it would set are saved
+                // Its put-back did not run yet (changed again within 1 s) - the values it would set are saved
                 for (const auto& [node, scale] : it->second.first) {
                     scales[node] = scale;
                 }
@@ -1081,7 +1025,7 @@ namespace RaceSwitch
             return true;
         }
 
-        // 0.4.123 (trace 2026-11-19, re-notes "Erin big chest"): before the change, her body sliders are taken off, so the
+        // Before the change, her body sliders are taken off, so the
         // new race's body is built with none (like at a new game start) - a body whose .tri has the same slider names
         // (SOFTBODY's Erin body) got the old race's sliders. Her saved look file keeps them for the way back. Returns
         // the values taken off (empty: none / not done).
@@ -1112,7 +1056,7 @@ namespace RaceSwitch
             logger::info("RaceSwitch: no race / sex change - {} body slider value(s) put back", a_values.size());
         }
 
-        // 0.4.124: before the change, the actor's MUSE transform keys (Mu Skeleton Editor, this sex, both skeletons) are
+        // Before the change, the actor's MUSE transform keys (Mu Skeleton Editor, this sex, both skeletons) are
         // taken off, so the new skeleton is built without them; MuSE puts its own on at the new skeleton's load if its
         // config fits it (log 09:44:54: UBE -> Nord, "Override ... is applied" 65 ms after the change). Her saved look file
         // keeps them for the way back. Returns the values taken off (empty: none / not done).
@@ -1170,6 +1114,7 @@ namespace RaceSwitch
             const auto   messaging = SKSE::GetMessagingInterface();
             if (!messaging || !messaging->Dispatch(kSkeeExchange, &msg, sizeof(msg), "skee") || !msg.map) {
                 logger::warn("RaceSwitch: skee's interfaces not found - body sliders are not taken off before a race change");
+                Status::ExplainSilentRaceMenu();
                 return;
             }
             auto transform = static_cast<INiTransform*>(static_cast<ISkeeMap*>(msg.map)->QueryInterface("NiTransform"));
@@ -1190,7 +1135,7 @@ namespace RaceSwitch
             }
             g_bodyMorph = morph;
             logger::info("RaceSwitch: skee BodyMorph interface version {}", version);
-            // 0.4.232: paints (node overrides + overlay shapes) of the old race taken off on an NPC race / sex change
+            // Paints (node overrides + overlay shapes) of the old race taken off on an NPC race / sex change
             auto       over = static_cast<IOverride*>(static_cast<ISkeeMap*>(msg.map)->QueryInterface("Override"));
             auto       lay = static_cast<IOverlay*>(static_cast<ISkeeMap*>(msg.map)->QueryInterface("Overlay"));
             const auto overVersion = over ? over->GetVersion() : 0;
@@ -1203,7 +1148,7 @@ namespace RaceSwitch
                                                        Skee::CodeIs(sk.revertOverlays, sk.revertBytes) &&
                                                        Skee::CodeIs(sk.revertHeadOverlays, sk.revertHeadBytes) &&
                                                        Skee::CodeIs(sk.removeNodeOverrides, sk.removeNodeOverridesBytes)) {
-                g_paintsV1 = true;  // 0.5.111 (SE port): RaceMenu 0.4.16 / UBE's skee - the same three calls by their own addresses
+                g_paintsV1 = true;  // RaceMenu 0.4.16 / UBE's skee - the same three calls by their own addresses
                 logger::info("RaceSwitch: skee Override / Overlay interfaces version 1 (RaceMenu {}) - an NPC's paints stay with their race",
                     sk.name);
             } else {
@@ -1231,12 +1176,12 @@ namespace RaceSwitch
             }
             {
                 std::lock_guard lock(g_lock);
-                g_scalesPending.erase(a_key);  // 0.4.198: done now
+                g_scalesPending.erase(a_key);  // done now
             }
             std::set<std::string> done;
             std::string           log;
             const int             changed = SetScales(root, a_want, done, log);
-            // 0.4.135 (player hips wider after UBE -> Erin + Erin preset -> UBE): a preset's position keys (Erin: RMX_Leg
+            // a preset's position keys (Erin: RMX_Leg
             // CME L / R Hip +-1.5) stay on the bones after skee drops them, like scales
             std::set<std::string> donePos;
             std::string           logPos;
@@ -1251,7 +1196,7 @@ namespace RaceSwitch
             }
         }
 
-        // 0.4.268 (user video 2026-12-03 01-21-35: Ciel Erin -> Imperial kept Erin's head height): a RaceMenu position /
+        // a RaceMenu position /
         // rotation key taken out on a first visit (Ciel.jslot: RMXPlugin 'CME Neck [Neck]' z -3.5) stays on the drawn
         // bone - skee only redraws a node when asked. skee's UpdateNodeTransforms draws the node again from its skeleton
         // base and the keys left (none of RaceMenu's), both persons. Logs the third person position before / after.
@@ -1300,16 +1245,12 @@ namespace RaceSwitch
             logger::info("RaceSwitch: {} {}: {} node(s) with scale not 1{}", KeyText(a_key), a_what, odd, log);
         }
 
-        // 0.4.276 (user 2026-12-03, video 15-14-18 + log: 'the sex snaps back'): 3 times a sex change back came 12 ms
+        // 3 times a sex change back came 12 ms
         // after this mod put a race + sex's saved look back (LoadThroughMenu) - not the user (the panel's own ChangeSex
         // call with an old value; source not traced). A ChangeSex in the first 250 ms after a put-back is ignored.
         std::atomic<std::int64_t> g_putBackAt{ 0 };  // steady_clock ms of the last LoadThroughMenu; 0 = none
 
-        // Now in steady_clock milliseconds.
-        std::int64_t NowMs()
-        {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        }
+        using util::NowMs;  // shared: include/Util.h
 
         // RaceMenu's own preset load (its Load button: PresetEditor.onLoadFile + RaceMenu.onLoadPreset, racesex_menu.swf):
         // skse.plugins.CharGen.LoadPreset(path, data, true) applies the preset and fills `data` (tints, hair colour), then
@@ -1331,7 +1272,7 @@ namespace RaceSwitch
                 logger::warn("RaceSwitch: RaceMenu's preset load not found in the menu - look not put back");
                 return false;
             }
-            // 0.5.32: a bad mouth sculpt (0.5.24-0.5.31) kept in an earlier look file taken out first
+            // a bad mouth sculpt (0.5.24-0.5.31) kept in an earlier look file taken out first
             RealMenu::DropShiftedSculpt(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(a_name + ".jslot"), a_name);
             const auto   path = std::format("SKSE\\Plugins\\CharGen\\Exported\\{}.jslot", a_name);
             RE::GFxValue data;
@@ -1353,7 +1294,7 @@ namespace RaceSwitch
             event.SetMember("success", ok);
             event.SetMember("data", data);
             editor.Invoke("dispatchEvent", nullptr, &event, 1);
-            g_putBackAt = NowMs();  // 0.4.276
+            g_putBackAt = NowMs();
             logger::info("RaceSwitch: CharGen.LoadPreset({}) {}", path, ok ? "ok" : "FAILED");
             return ok;
         }
@@ -1416,7 +1357,7 @@ namespace RaceSwitch
             }
         }
 
-        // 0.4.124: the file to load for a race + sex saved earlier: its saved look with the MUSE keys of the actor NOW
+        // The file to load for a race + sex saved earlier: its saved look with the MUSE keys of the actor NOW
         // (after the change: Mu Skeleton Editor's own for this skeleton). A file saved on a skeleton that had stale MUSE
         // keys (a save already showing the doubled Erin chest) would bring them back. Returns the file name to load.
         std::string WithMuseNow(RE::Actor* a_actor, const Key& a_key)
@@ -1449,7 +1390,7 @@ namespace RaceSwitch
                     std::lock_guard lock(g_lock);
                     g_files.insert(loadName);
                 }
-                std::size_t total = 0;  // 0.4.132: the saved ones are kept too
+                std::size_t total = 0;  // the saved ones are kept too
                 for (const auto& e : root["transforms"]) {
                     if (e.is_object() && e.contains("keys") && e["keys"].is_array()) {
                         total += std::ranges::count_if(e["keys"], [](const auto& k) {
@@ -1485,22 +1426,22 @@ namespace RaceSwitch
             TraceTints("0.3 s after the change, before its look is loaded");
             const auto file = WithMuseNow(actor.get(), a_key);
             if (!actor->IsPlayerRef()) {
-                DropWrongHeadTexture(actor.get(), file);  // 0.4.156
+                DropWrongHeadTexture(actor.get(), file);
             }
             if (LoadThroughMenu(file)) {
-                // 0.4.126: the menu's slider reload 0.5 s after this load reset the player's tints to race defaults
+                // The menu's slider reload 0.5 s after this load reset the player's tints to race defaults
                 // (UBE return 2026-11-19 11:32: 12 -> 2 visible, DDDDDD) - that reload keeps them now
                 RealMenu::GuardPlayerReloads(2500);
                 logger::info("RaceSwitch: {} look put back ({})", KeyText(a_key), FileTints(file));
                 TraceTints("right after its look was loaded");
                 TraceTintsLater("1.5 s after its look was loaded", 1500);
                 TraceTintsLater("4 s after its look was loaded", 4000);
-                // 0.4.122 (user: UBE "bones scale wise" different after a return): skee only rewrites nodes that still
+                // Skee only rewrites nodes that still
                 // have an override, a node whose override went (the other race's) keeps its old scale (skee source,
                 // Race Change Fix 0.3.6 - Erin's spine 0.9 on UBE). Its drawn scales from before the change go back on
                 // 1 s later, after RaceMenu's slider reload (Race Change Fix 0.3.7, tested: body right).
                 Scales    want;
-                Positions pos;  // 0.4.135
+                Positions pos;
                 {
                     std::lock_guard lock(g_lock);
                     if (auto it = g_scales.find(a_key); it != g_scales.end()) {
@@ -1510,18 +1451,18 @@ namespace RaceSwitch
                         pos = it->second;
                     }
                 }
-                PendScales(a_key, want, pos);  // 0.4.198
+                PendScales(a_key, want, pos);
                 InOneSecond([a_key, a_ticket, want = std::move(want), pos = std::move(pos), tng = TngOfFile(file), hair = HairOfFile(file)]() {
                     ApplyScales(a_key, a_ticket, want, pos, "1 s after its look came back");
-                    ApplyTngIfCurrent(a_key, a_ticket, tng, "race / sex look back");  // 0.4.202
-                    HairBackIfCurrent(a_key, a_ticket, hair, "its look came back");  // 0.4.264
+                    ApplyTngIfCurrent(a_key, a_ticket, tng, "race / sex look back");
+                    HairBackIfCurrent(a_key, a_ticket, hair, "its look came back");
                 });
             }
         }
 
         // A transform key RaceMenu's own sliders write (XPMSE RaceMenu plugin: RMX_Head / RMX_Spine / RMX_Leg ...,
         // RSMPlugin, RMXPlugin). Other mods' keys (MUSE = Mu Skeleton Editor, RMWHide, NodeDestination) are kept.
-        // 0.4.177 (user 2026-11-23: genitals / body scales carried to another race): XPMSE's other RaceMenu plugins too -
+        // XPMSE's other RaceMenu plugins too -
         // Females RMFPlugin / RMFPlugin_Breasts / RMFPlugin_Butt / RMFMagic* / RMFShout*, SoS genitals SoSPlugin +
         // SoS_Thickness, Beast RMBPlugin (also ErinRace's ears), Weapons RMWPlugin, Camera RMCPlugin (XPMSSE 5.06 sources).
         bool RaceMenuTransformKey(std::string_view a_key)
@@ -1560,7 +1501,7 @@ namespace RaceSwitch
             return false;
         }
 
-        // 0.4.268: a transform key's values hold a position (31) or rotation (32).
+        // a transform key's values hold a position (31) or rotation (32).
         bool HasMove(const nlohmann::ordered_json& a_key)
         {
             if (!a_key.contains("values") || !a_key["values"].is_array()) {
@@ -1622,7 +1563,7 @@ namespace RaceSwitch
             return dropped;
         }
 
-        // 0.4.124: a_root's MUSE transform keys replaced with a_now's (same node + skeleton: the key joins that entry).
+        // a_root's MUSE transform keys replaced with a_now's (same node + skeleton: the key joins that entry).
         // 0.4.132 (user 2026-11-19: hips / legs wider after Erin -> UBE; log: UBE had 194 MUSE keys, came back with the
         // 118 Mu Skeleton Editor had re-added by then - 76 lost, and the next save kept that): the saved file's own MUSE
         // keys stay; a node's key Mu Skeleton Editor has NOW replaces the saved one of that node. The saved file holds
@@ -1727,7 +1668,9 @@ namespace RaceSwitch
         // through RaceMenu's own preset load. skee's load (ApplyPresetData) puts the race's default head parts on first,
         // then replaces face, colours, sculpt, paints, transforms and body morphs with the file's (skee source) - so a file
         // without them = the race's defaults; other mods' transforms / morph flags (taken from the look NOW, after the
-        // change) stay. Kept: weight, hair colour.
+        // change) stay. Kept: weight, hair colour, and the head parts + face sliders the game itself gave the new race at
+        // the change (user: the same face as without this mod - an empty part list made skee pick the race list's FIRST
+        // hair / beard / scar, other parts than the game's, and zeroed sliders = another face 0.3 s later, a flicker).
         void CleanFirstVisit(const Key& a_key, int a_ticket)
         {
             {
@@ -1754,10 +1697,10 @@ namespace RaceSwitch
                 g_files.insert(name);
             }
             const auto            path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(name + ".jslot");
-            std::set<std::string> scaleNodes;  // 0.4.122: nodes whose RaceMenu scale is taken out
-            std::set<std::string> moveNodes;   // 0.4.268: nodes whose RaceMenu position / rotation is taken out
-            bool                         ownLook = false;  // 0.5.15: back on its plugin race + sex - its plugin look
-            bool                         lfLook = false;   // 0.5.97: a Lazy Follower back on its original race - its original look
+            std::set<std::string> scaleNodes;  // nodes whose RaceMenu scale is taken out
+            std::set<std::string> moveNodes;   // nodes whose RaceMenu position / rotation is taken out
+            bool                         ownLook = false;  // back on its plugin race + sex - its plugin look
+            bool                         lfLook = false;   // a Lazy Follower back on its original race - its original look
             std::optional<std::uint32_t> ownHair;
             try {
                 std::ifstream in(path);
@@ -1767,7 +1710,7 @@ namespace RaceSwitch
                     logger::warn("RaceSwitch: {} not readable - {} not cleaned", PathText(path), KeyText(a_key));
                     return;
                 }
-                // 0.5.97: a Lazy Follower back on its original race + sex - its whole original look (parts, face, colours,
+                // a Lazy Follower back on its original race + sex - its whole original look (parts, face, colours,
                 // body, RaceMenu transforms) is the first-visit file, its face colours file next to it
                 nlohmann::ordered_json original;
                 std::filesystem::path  originalDds;
@@ -1789,7 +1732,6 @@ namespace RaceSwitch
                         ec ? std::string(" (face colours file not copied)") : std::string());
                 }
                 if (!lfLook) {
-                root["headParts"] = nlohmann::ordered_json::array();     // race defaults
                 root["faceTextures"] = nlohmann::ordered_json::array();  // race's skin texture
                 root["tintInfo"] = nlohmann::ordered_json::array();      // colours: the race's (her list is rebuilt already)
                 root["overrides"] = nlohmann::ordered_json::array();     // paints / overlays
@@ -1800,23 +1742,9 @@ namespace RaceSwitch
                 if (root.contains("morphs") && root["morphs"].is_object()) {
                     auto& morphs = root["morphs"];
                     morphs["custom"] = nlohmann::ordered_json::array();  // RaceMenu's extra face sliders
-                    morphs.erase("sculpt");
-                    if (morphs.contains("default") && morphs["default"].is_object()) {
-                        // the game's face sliders to 0 (a value past 1e30 is a "not set" marker - kept); presets (nose,
-                        // eyes, mouth, brows) to the first, "none" (-1 as 4294967295) kept
-                        for (auto& value : morphs["default"]["morphs"]) {
-                            if (value.is_number() && std::abs(value.get<double>()) < 1e30) {
-                                value = 0.0;
-                            }
-                        }
-                        for (auto& value : morphs["default"]["presets"]) {
-                            if (value.is_number() && value.get<double>() != 4294967295.0) {
-                                value = 0;
-                            }
-                        }
-                    }
+                    morphs.erase("sculpt");  // the game's face sliders ("default") stay as the change left them
                 }
-                // 0.5.15 (user: no Reset NPC needed after going back): an NPC back on its plugin race + sex gets its plugin
+                // An NPC back on its plugin race + sex gets its plugin
                 // head parts / face / weight / hair colour / skin texture instead of the race's defaults
                 ownLook = RealMenu::OwnLookInto(actor.get(), root, ownHair);
                 const auto transforms = root.contains("transforms") ? DropKeys(root["transforms"], "name", RaceMenuTransformKey, &scaleNodes, &moveNodes) : 0;
@@ -1826,16 +1754,16 @@ namespace RaceSwitch
                 out.close();
                 logger::info("RaceSwitch: {} first visit - old look taken out ({} RaceMenu transform keys, {} body shape morphs){}",
                     KeyText(a_key), transforms, body, ownLook ? " - its own plugin look instead of the race's defaults" : "");
-                }  // 0.5.97: not for a Lazy Follower's original look
+                }  // not for a Lazy Follower's original look
             } catch (const std::exception& e) {
                 logger::warn("RaceSwitch: {} not cleaned - {}", KeyText(a_key), e.what());
                 return;
             }
-            // 0.4.190: the player's colours / makeup too (the clean file has no tints).
-            // 0.4.214 (user video 2026-11-27 19-43-50): the NPC too - the list built at the change carried her record's
+            // The player's colours / makeup too (the clean file has no tints).
+            // The NPC too - the list built at the change carried her record's
             // colours (Imperial cheeks / lips on the Dark Elf); now the race's defaults, like the player.
             if (ownLook) {
-                RealMenu::TintsFromRecord("first visit back on its plugin race + sex");  // 0.5.15: its plugin colours
+                RealMenu::TintsFromRecord("first visit back on its plugin race + sex");  // its plugin colours
             } else {
                 RealMenu::TintsToRaceDefaults("first visit");
             }
@@ -1843,35 +1771,35 @@ namespace RaceSwitch
                 return;
             }
             if (ownLook) {
-                RealMenu::PutBackOwnParts(actor.get());  // 0.5.70: parts skee's load dropped (Nyr's hair line, scar)
+                RealMenu::PutBackOwnParts(actor.get());  // parts skee's load dropped (Nyr's hair line, scar)
             }
             TraceTints("right after the first visit's clean load");
             TraceTintsLater("1.5 s after the first visit's clean load", 1500);
             TraceTintsLater("4 s after the first visit's clean load", 4000);
-            // 0.4.122: a node whose RaceMenu scale was taken out (and has no other override) keeps the old scale on the
+            // a node whose RaceMenu scale was taken out (and has no other override) keeps the old scale on the
             // drawn skeleton (skee rewrites only nodes with overrides) -> 1, the XPMSE bone default (Race Change Fix 0.3.8
             // assumption). Plus the diagnostic for Erin's big chest (SOFTBODY): nodes not at scale 1 after it.
             Scales want;
             for (const auto& node : scaleNodes) {
                 want.emplace(node, 1.0f);
             }
-            PendScales(a_key, want, {});  // 0.4.198
-            // 0.5.15: its plugin hair colour on its own race + sex (none kept: the colour from before the change, as before)
-            // 0.5.97: a Lazy Follower's original hair colour too
+            PendScales(a_key, want, {});
+            // Its plugin hair colour on its own race + sex (none kept: the colour from before the change, as before)
+            // a Lazy Follower's original hair colour too
             auto hair = (ownLook || lfLook) && ownHair ? std::optional<HairLook>(HairLook{ false, *ownHair }) : g_hairBefore;
             InOneSecond([a_key, a_ticket, want = std::move(want), moveNodes = std::move(moveNodes), hair, ownLook]() {
                 ApplyScales(a_key, a_ticket, want, {}, "1 s after the first visit (RaceMenu scales taken out -> 1)");
-                RedrawMovedNodes(a_key, a_ticket, moveNodes, "1 s after the first visit");  // 0.4.268
+                RedrawMovedNodes(a_key, a_ticket, moveNodes, "1 s after the first visit");
                 HairBackIfCurrent(a_key, a_ticket, hair,
                     ownLook ? "first visit back on its plugin race + sex: its plugin hair colour" :
-                              "first visit keeps the hair colour from before the change");  // 0.4.264
-                ApplyTngIfCurrent(a_key, a_ticket, TngLook{}, "first visit: TNG's defaults");  // 0.4.202
+                              "first visit keeps the hair colour from before the change");
+                ApplyTngIfCurrent(a_key, a_ticket, TngLook{}, "first visit: TNG's defaults");
                 LogOddScales(a_key, a_ticket, "1 s after the first visit");
-                LogFaceParts(Target().get(), std::format("{} 1 s after the first visit", KeyText(a_key)));  // 0.4.177
+                LogFaceParts(Target().get(), std::format("{} 1 s after the first visit", KeyText(a_key)));
             });
         }
 
-        // 0.4.132: MuErinRace's interface (ERIN::ErinRaceInterface, asked like Lazy Followers NG does: SKSE message 'MUER'
+        // MuErinRace's interface (ERIN::ErinRaceInterface, asked like Lazy Followers NG does: SKSE message 'MUER'
         // to "MuErinRace", it writes the pointer). vtable [1] version, [3] LoadErinExtraPresetForActor(actor, path) ->
         // bool (path relative to Data/SKSE/Plugins), [5] re-verify the actor (Erin keeps its "is Erin" answer per actor).
         void*                   g_erin = nullptr;
@@ -1924,7 +1852,7 @@ namespace RaceSwitch
                     const auto path = "ErinRace\\Preset\\" + preset;
                     auto       vtbl = *reinterpret_cast<void***>(g_erin);
                     if (a_savedLook) {
-                        // 0.4.162: vtbl[7] LoadErinExtraPresetForActor(actor, path, mask), mask 2 = skin (SkinID) only
+                        // vtbl[7] LoadErinExtraPresetForActor(actor, path, mask), mask 2 = skin (SkinID) only
                         // (Lazy Followers NG lf-internals); no re-verify [5] - her eyes / extra tints stay the saved look's.
                         reinterpret_cast<void (*)(void*, RE::Actor*, const char*, std::uint32_t)>(vtbl[7])(g_erin, actor.get(), path.c_str(), 2);
                         logger::info("RaceSwitch: {} - its saved Erin look came back: only the Erin skin of {} loaded (eyes / tints kept)",
@@ -1939,7 +1867,7 @@ namespace RaceSwitch
             }).detach();
         }
 
-        // 0.4.177 (user 2026-11-23, video 16-19-04: Hulda on Erin, 'Erin Extra Preset Load' did nothing): RaceMenuErin's
+        // RaceMenuErin's
         // slider calls Papyrus ErinRace.LoadExtraPreset(name) - no actor; its native MuErinRace+219F30 loads onto the
         // PLAYER (REA 2026-11-25: LoadErinExtraPresetFile +275F70 with Erin's preset manager only). In a RaceMenu NPC
         // session the picked preset goes onto HER through Erin's interface instead ([5] re-verify, [3] load for actor,
@@ -1968,7 +1896,7 @@ namespace RaceSwitch
                         return;
                     }
                     const auto path = "ErinRace\\Preset\\" + name;
-                    SkinTrace::Dump3D(actor.get(), "Erin extra preset " + name + " (before)");  // 0.4.254: eyes / skin before vs after
+                    SkinTrace::Dump3D(actor.get(), "Erin extra preset " + name + " (before)");  // eyes / skin before vs after
                     SkinTrace::Dump3DLater(handle, "2 s after Erin extra preset " + name, 2000);
                     auto       vtbl = *reinterpret_cast<void***>(g_erin);
                     reinterpret_cast<void (*)(void*, RE::Actor*)>(vtbl[5])(g_erin, actor.get());
@@ -1976,7 +1904,7 @@ namespace RaceSwitch
                     RealMenu::NoteEdit("Erin extra preset");
                     logger::info("RaceSwitch: Erin Extra Preset Load in a session - {} loaded on {} [{:08X}], not the player: {} (see ErinRace.log)",
                         name, actor->GetDisplayFullName(), actor->GetFormID(), ok);
-                    // 0.4.179 (user video 2026-11-25 20-23-02: the preset showed only after Done): the interface load only
+                    // The interface load only
                     // registers it in ErinRace (log 'Registered Erin Skin 20', 'Extra preset ... Loaded'); ErinRace puts
                     // skin / tri morphs on the mesh at her next head build ('Facegen NiNode Update' -> 'Re do tri
                     // morphs'), which came only at Done. Her rebuild now follows the load, like after Weight.
@@ -2036,7 +1964,7 @@ namespace RaceSwitch
             return id.substr(under + 1, star - under - 1);
         }
 
-        // 0.4.269 (user 2026-12-03, video 01-44-15 + Frida trace): after Reset Lazy Follower back to Erin the head part
+        // After Reset Lazy Follower back to Erin the head part
         // list was right (one head *45) but the face stayed broken (mouth open, eyes rolled) until the user did console
         // disable / enable. Her 3D was built at the reset, BEFORE ErinRace made its copies (~4 s later); nothing builds it
         // again. Now one disable / enable (what fixed it by hand). 0.4.270 (user video 01-56-10: 'slow', face right only
@@ -2076,7 +2004,7 @@ namespace RaceSwitch
             {
                 DropStaleCache(a_manager, a_actor);
                 const auto result = Original(a_manager, a_triName, a_actor, a_force);
-                DoublesAfter(a_manager, a_actor);  // 0.4.270
+                DoublesAfter(a_manager, a_actor);
                 return result;
             }
 
@@ -2110,7 +2038,7 @@ namespace RaceSwitch
                     a_actor->GetDisplayFullName(), id, count);
             }
 
-            // 0.4.268: a copy's serial (the number after its last '*'; 0 for an original).
+            // a copy's serial (the number after its last '*'; 0 for an original).
             static int Serial(RE::BGSHeadPart* a_part)
             {
                 const std::string_view id = a_part ? a_part->GetFormEditorID() : "";
@@ -2123,7 +2051,7 @@ namespace RaceSwitch
                 return value;
             }
 
-            // 0.4.268 (user video 2026-12-03 01-21-35, Frida 01:2x on Ciel after Reset Lazy Follower from Imperial): the
+            // the
             // record held OLD ErinRace copies (*2 lashes, *3 head, *4, *21 brows) next to new ones (*23, *24, *42) - two
             // heads. A list that holds one original part twice (as original and / or copies) is cut down to one per
             // original: the original if the list has it (ErinRace copies it again), else the newest copy. Returns true
@@ -2179,7 +2107,7 @@ namespace RaceSwitch
             }
 
             // Empties ErinRace's cached copy list of a_actor when it is not exactly the record's head parts.
-            // 0.4.268: exact (pointer per slot), was "same original" - an OLD copy of the same original passed that
+            // Exact (pointer per slot), was "same original" - an OLD copy of the same original passed that
             // check, so the old copies came back after a reset (0.4.267 never fired). ErinRace writes its list over the
             // record, so a list that differs from the record means someone else (reset, preset, menu) changed it.
             static void DropStaleCache(void* a_manager, RE::Actor* a_actor)
@@ -2246,7 +2174,7 @@ namespace RaceSwitch
             logger::info("RaceSwitch: ErinRace ChangeTriMorph hooked - an old cached head part list is dropped, not put back");
         }
 
-        // 0.4.166: the start look's file name of a race + sex.
+        // The start look's file name of a race + sex.
         std::string StartName(const Key& a_key)
         {
             return FileName(a_key) + "_Start";
@@ -2265,7 +2193,7 @@ namespace RaceSwitch
             if (!RealMenu::SaveSwitchPreset(a_actor, name)) {
                 return;
             }
-            WriteTng(a_actor, name);  // 0.4.202
+            WriteTng(a_actor, name);
             auto            scales = ScalesOf(a_actor);
             auto            positions = PositionsOf(a_actor);
             std::lock_guard lock(g_lock);
@@ -2276,7 +2204,7 @@ namespace RaceSwitch
             logger::info("RaceSwitch: {} - its look kept for Reset race look ({}, {})", KeyText(a_key), a_when, FileTints(name));
         }
 
-        // 0.4.166: a_ms later (UI thread) the look is kept as the start look of the race + sex the actor has then - if this
+        // a_ms later (UI thread) the look is kept as the start look of the race + sex the actor has then - if this
         // is still the same step (a_ticket) and RaceMenu is open (0.4.167: the player's own RaceMenu too). a_key null: whatever she has then.
         void StartLookLater(std::optional<Key> a_key, int a_ticket, int a_ms, std::string a_when)
         {
@@ -2293,7 +2221,7 @@ namespace RaceSwitch
                     SaveStartLook(actor.get(), *now, a_when);
                     if (!a_key) {
                         std::lock_guard lock(g_lock);
-                        g_openKey = *now;  // 0.4.167: the menu's start race + sex (Leave and undo goes back to it)
+                        g_openKey = *now;  // the menu's start race + sex (Leave and undo goes back to it)
                     }
                 });
             }).detach();
@@ -2323,13 +2251,13 @@ namespace RaceSwitch
             bool known = false;
             {
                 std::lock_guard lock(g_lock);
-                known = g_saved.contains(*now);  // 0.5.14: this menu session only (no looks from earlier sessions)
+                known = g_saved.contains(*now);  // this menu session only (no looks from earlier sessions)
                 g_pending = *now;
                 ticket = ++g_ticket;
             }
             logger::info("RaceSwitch: {} -> {} ({}): {} in 0.3 s", KeyText(a_before), KeyText(*now), a_what,
                 known ? "its saved look (this menu session) goes back on" : "first visit - the old look is taken out");
-            // 0.4.241 (user: light brows on a UBE race only after an Erin visit in the same session, video 18-55-33):
+            // Why: light brows on a UBE race, only after an Erin visit in the same session.
             // ErinRace keeps its 'is Erin' answer per actor and puts Erin colours on her head parts at every rebuild -
             // after leaving Erin it is asked again, once her look (and the race overlay clear) is on (as Reset, 0.4.188)
             const bool fromErin = IsErinRace(a_before.race) && !IsErinRace(now->race);
@@ -2346,10 +2274,10 @@ namespace RaceSwitch
                     }).detach();
                 }
                 SKSE::GetTaskInterface()->AddUITask([key, ticket, known]() {
-                    // 0.4.125: marks where a hang is (2026-11-19 11:24 freeze on a sex change came before this step)
+                    // Marks where a hang is (2026-11-19 11:24 freeze on a sex change came before this step)
                     logger::info("RaceSwitch: {} - the 0.3 s step starts", KeyText(key));
-                    Probe::HeapCheck("race / sex 0.3 s step start");  // 0.5.28
-                    ClearPaintsForSwitch(key);  // 0.4.232: before this race's look (its own paints) goes on
+                    Probe::HeapCheck("race / sex 0.3 s step start");
+                    ClearPaintsForSwitch(key);  // before this race's look (its own paints) goes on
                     Probe::HeapCheck("after ClearPaintsForSwitch");
                     if (known) {
                         Restore(key, ticket);
@@ -2359,8 +2287,8 @@ namespace RaceSwitch
                     Probe::HeapCheck(known ? "after Restore (saved look back)" : "after CleanFirstVisit");
                 });
             }).detach();
-            ErinPresetLater(*now, ticket, known);  // 0.4.132: an Erin LF follower's Erin preset (0.4.160: first visit only)
-            // 0.4.166: once its look is on (0.3 s load, 1 s scales, Erin skin 1.5 s) it becomes this race's start look
+            ErinPresetLater(*now, ticket, known);  // an Erin LF follower's Erin preset (0.4.160: first visit only)
+            // Once its look is on (0.3 s load, 1 s scales, Erin skin 1.5 s) it becomes this race's start look
             StartLookLater(*now, ticket, 2000, "first time on this race + sex in this session");
         }
 
@@ -2376,7 +2304,7 @@ namespace RaceSwitch
                 return;
             }
             if (g_paintsV1) {
-                // 0.5.111: version 1 skee (0.4.16 / UBE SE): node overrides keyed by object handle (0.4.16) or form ID (UBE);
+                // Version 1 skee (0.4.16 / UBE SE): node overrides keyed by object handle (0.4.16) or form ID (UBE);
                 // its overlay reverts run at once (no queued task in these builds) - this is the UI task, as on AE
                 const auto& sk = Skee::Get();
                 const auto  skee = Skee::Base();
@@ -2411,23 +2339,23 @@ namespace RaceSwitch
             const auto              before = KeyOf(actor.get());
             std::vector<MorphValue> takenOff;
             std::vector<MuseNode>   museOff;
-            RealMenu::GuardPlayerReloads(0);  // 0.4.126: a new change's reload must not keep the old race + sex's tints
+            RealMenu::GuardPlayerReloads(0);  // a new change's reload must not keep the old race + sex's tints
             if (before) {
                 TraceTints(std::format("before the {} ({})", a_what, KeyText(*before)));
             }
-            g_hairBefore = HairOf(actor.get());  // 0.4.264: a first visit keeps it
-            Probe::HeapCheck("race / sex change start");  // 0.5.28
+            g_hairBefore = HairOf(actor.get());  // a first visit keeps it
+            Probe::HeapCheck("race / sex change start");
             if (actor && before && SaveCurrent(actor.get(), *before)) {
                 takenOff = TakeOffBodySliders(actor.get(), *before);
                 museOff = TakeOffMuse(actor.get(), *before);
             }
             Probe::HeapCheck("after saving the old look + body sliders / MUSE off");
             if (actor && !actor->IsPlayerRef()) {
-                TngPreCover(actor.get());  // 0.5.43: the new body is built with TNG's cover on
+                TngPreCover(actor.get());  // the new body is built with TNG's cover on
             }
             a_original(a_args);
             if (actor) {
-                FitSkinToRace(actor.get(), a_what);  // 0.5.31: before the 0.3 s step's look load rebuilds its body
+                FitSkinToRace(actor.get(), a_what);  // before the 0.3 s step's look load rebuilds its body
             }
             Probe::HeapCheck("after the game's race / sex change");
             TraceTints(std::format("right after the {} (game handler done)", a_what));
@@ -2439,7 +2367,7 @@ namespace RaceSwitch
                 }
                 AfterChange(actor.get(), *before, a_what);
                 if (!actor->IsPlayerRef()) {
-                    TngRecheckLater(actor->GetHandle(), 1500, std::format("after the {}", a_what));  // 0.5.41: TNG's cover item
+                    TngRecheckLater(actor->GetHandle(), 1500, std::format("after the {}", a_what));  // TNG's cover item
                 }
             }
             Probe::HeapCheck("after AfterChange");
@@ -2450,7 +2378,7 @@ namespace RaceSwitch
         {
             static void Thunk(void* a_args)
             {
-                RealMenu::HoldMenuCamera(4000);  // 0.4.275: its reload's camera move zoomed out on NPCs
+                RealMenu::HoldMenuCamera(4000);  // its reload's camera move zoomed out on NPCs
                 AroundChange(Original, a_args, "race change");
             }
             static inline void (*Original)(void*) = nullptr;
@@ -2462,17 +2390,17 @@ namespace RaceSwitch
             static void Thunk(void* a_args)
             {
                 const auto since = NowMs() - g_putBackAt.load();
-                if (g_putBackAt.load() != 0 && since >= 0 && since < 250) {  // 0.4.276: the snap-back
+                if (g_putBackAt.load() != 0 && since >= 0 && since < 250) {  // the snap-back
                     logger::info("RaceSwitch: sex change {} ms after a look was put back - ignored (not the user: it undid the change)", since);
                     return;
                 }
-                RealMenu::HoldMenuCamera(4000);  // 0.4.275: its reload's camera move zoomed out on NPCs
+                RealMenu::HoldMenuCamera(4000);  // its reload's camera move zoomed out on NPCs
                 AroundChange(Original, a_args, "sex change");
             }
             static inline void (*Original)(void*) = nullptr;
         };
 
-        // 0.4.134 (Ciel huge chest after a load, 2026-11-19): her NPC record's race + sex marked as changed, so the save
+        // Her NPC record's race + sex marked as changed, so the save
         // stores what she has now. A switch to her plugin's own race (Ciel: Nord) dropped the record's race change flag
         // and the switch back did not set it again: the save kept no race, every load built her 3D as Nord (Mu Skeleton
         // Editor's IsSkeleton = the human skeleton -> SOFTBODY's doubled breast bones) until Lazy Followers set Erin.
@@ -2494,7 +2422,7 @@ namespace RaceSwitch
         void ResetSession(bool a_deleteFiles)
         {
             std::set<std::string> files;
-            std::set<RE::FormID>   touched;  // 0.4.134: NPCs of this session (MarkRaceForSave)
+            std::set<RE::FormID>   touched;  // NPCs of this session (MarkRaceForSave)
             {
                 std::lock_guard lock(g_lock);
                 ++g_ticket;
@@ -2506,7 +2434,7 @@ namespace RaceSwitch
                 if (a_deleteFiles && g_undoing.exchange(false)) {
                     // 0.4.167 Leave and undo
                     logger::info("RaceSwitch: menu closed by Leave and undo");
-                    g_leftByUndo = true;  // 0.4.174: RealMenu's End saves nothing either
+                    g_leftByUndo = true;  // RealMenu's End saves nothing either
                 } else if (a_deleteFiles) {
                     g_leftByUndo = false;
                     for (const auto& key : g_saved) {
@@ -2515,14 +2443,14 @@ namespace RaceSwitch
                 }
                 g_saved.clear();
                 g_pending.reset();
-                g_startSaved.clear();  // 0.4.166
+                g_startSaved.clear();
                 g_startScales.clear();
                 g_startPositions.clear();
-                g_openKey.reset();  // 0.4.167
-                g_undo.clear();  // 0.4.191 (its files are in g_files)
+                g_openKey.reset();
+                g_undo.clear();
                 g_undoAt = 0;
                 g_undoOpen.reset();
-                g_scalesPending.clear();  // 0.4.198
+                g_scalesPending.clear();
                 ++g_undoGo;
                 ++g_editTick;
                 g_undoBusy = false;
@@ -2540,7 +2468,7 @@ namespace RaceSwitch
             for (const auto& name : files) {
                 std::error_code ec;
                 std::filesystem::remove(std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(name + ".jslot"), ec);
-                std::filesystem::remove(std::filesystem::path("Data/Textures/CharGen/Exported") / PathOf(name + ".dds"), ec);  // 0.5.97
+                std::filesystem::remove(std::filesystem::path("Data/Textures/CharGen/Exported") / PathOf(name + ".dds"), ec);
             }
             if (!files.empty()) {
                 logger::info("RaceSwitch: menu closed - {} race / sex look file(s) deleted", files.size());
@@ -2556,7 +2484,7 @@ namespace RaceSwitch
                 if (a_event && a_event->menuName == RE::RaceSexMenu::MENU_NAME) {
                     ResetSession(!a_event->opening);
                     if (a_event->opening) {
-                        // 0.4.166: the look at the menu's start (after the open-time steps) for Reset race look (0.4.167: player too)
+                        // The look at the menu's start (after the open-time steps) for Reset race look (0.4.167: player too)
                         StartLookLater(std::nullopt, g_ticket.load(), 1500, "session start");
                     }
                 }
@@ -2570,7 +2498,7 @@ namespace RaceSwitch
         constexpr std::uint32_t kLookRecord = 'RSLK';
         constexpr std::uint32_t kLookVersion = 3;  // newest version written (0.4.135); 1-3 are read
 
-        // 0.4.131: Windows' own compression (Cabinet.dll, Windows 8+; CommonLib builds for Windows 7 headers, so the
+        // Windows' own compression (Cabinet.dll, Windows 8+; CommonLib builds for Windows 7 headers, so the
         // calls are looked up at run time). Null entries: not available - looks are written plain.
         struct Cabinet
         {
@@ -2604,7 +2532,7 @@ namespace RaceSwitch
         }
 
         constexpr DWORD kXpressHuff = 4;  // COMPRESS_ALGORITHM_XPRESS_HUFF
-        constexpr std::uint32_t kMaxLookText = 64u << 20;  // 0.4.146: a look's text is ~100 KB; more = broken co-save record
+        constexpr std::uint32_t kMaxLookText = 64u << 20;  // a look's text is ~100 KB; more = broken co-save record
 
         // A look's text compressed (XPRESS Huffman) - JSON shrinks ~10x. Empty on failure (the caller writes it plain).
         std::string Pack(const std::string& a_text)
@@ -2676,8 +2604,8 @@ namespace RaceSwitch
         constexpr std::uint32_t kFileListRecord = 'PFHD';  // the list is in this save (count of files)
         constexpr std::uint32_t kFileRecord = 'PFIL';      // one file: path, packed flag, size, bytes
         constexpr std::uint32_t kFileVersion = 1;
-        // 0.4.262 (user: no ".srmnpc" endings): backups are "SRMNPC_<file>.bak" (RealMenu::SideFile)
-        std::atomic<bool>       g_oldSave{ false };  // 0.4.172: the last load had no preset file list
+        // Backups are "SRMNPC_<file>.bak" (RealMenu::SideFile)
+        std::atomic<bool>       g_oldSave{ false };  // the last load had no preset file list
 
         // The folders this plugin writes preset files into (relative to the game folder).
         constexpr const char* kPresetFolders[] = { "Data/SKSE/Plugins/CharGen/Exported", "Data/Textures/CharGen/Exported",
@@ -2694,7 +2622,7 @@ namespace RaceSwitch
                     if (!entry.is_regular_file(ec) || !name.starts_with("SRMNPC_") || !name.ends_with(".bak") || name.ends_with(".race.bak")) {
                         continue;
                     }
-                    // 0.4.281 (user 2026-12-03: Sven's own look came back as "Sven_..." without SRMNPC_): a backup of one of
+                    // a backup of one of
                     // our own files ("SRMNPC_<x>" -> "SRMNPC_<x>.bak", no second prefix) is no original - skipped
                     const auto      file = name.substr(7, name.size() - 7 - 4);  // "SRMNPC_<file>.bak" -> <file>
                     std::error_code fe;
@@ -2732,7 +2660,7 @@ namespace RaceSwitch
         // CharGen\Exported + .dds in Textures\CharGen\Exported) go into each save too. kOwnListRecord marks a save that has
         // them: on its load own looks made after it are set aside (".srmnpc.later"), so the save shows its own looks only.
         constexpr std::uint32_t kOwnListRecord = 'POWN';
-        // 0.4.262: set-aside own looks are "SRMNPC_<file>.later" (RealMenu::SideFile)
+        // set-aside own looks are "SRMNPC_<file>.later" (RealMenu::SideFile)
 
         // Every own look file now (path as "Data/..." with '/').
         std::vector<std::string> OwnLookFiles()
@@ -2743,7 +2671,7 @@ namespace RaceSwitch
                 std::error_code ec;
                 for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
                     const auto name = PathText(entry.path().filename());
-                    if (entry.is_regular_file(ec) && RealMenu::IsOwnLookFile(name) && name.ends_with(ext)) {  // 0.4.261
+                    if (entry.is_regular_file(ec) && RealMenu::IsOwnLookFile(name) && name.ends_with(ext)) {
                         out.push_back(std::string(folder) + "/" + name);
                     }
                 }
@@ -2751,7 +2679,7 @@ namespace RaceSwitch
             return out;
         }
 
-        // 0.5.43 (user 2026-12-05: 'what is the point of the .later files?'): every save keeps a full copy of its own look
+        // Every save keeps a full copy of its own look
         // files and puts them back on its load, so a look set aside on loading an older save is never needed again.
         // Deletes every set-aside own look file ("SRMNPC_<own look file>.later") in both look folders; returns the count.
         int DeleteSetAsideLooks()
@@ -2791,7 +2719,7 @@ namespace RaceSwitch
             for (const auto& path : files) {
                 std::string data;
                 if (!ReadFileBytes(path, data)) {
-                    logger::warn("RaceSwitch: {} could not be read - not kept in this save", path);  // 0.5.12: was silent
+                    logger::warn("RaceSwitch: {} could not be read - not kept in this save", path);  // was silent
                     continue;
                 }
                 const auto         packed = Pack(data);
@@ -2813,7 +2741,7 @@ namespace RaceSwitch
         // Game load, after the records were read: the save's preset files back on disk (0.4.171).
         void LoadPresetFiles(bool a_hasList, const std::map<std::string, std::string>& a_files, bool a_hasOwnList)
         {
-            g_oldSave = !a_hasList;  // 0.4.172: RealMenu::RescueOldSaveRaces after the load
+            g_oldSave = !a_hasList;  // RealMenu::RescueOldSaveRaces after the load
             if (!a_hasList) {
                 logger::info("RaceSwitch: this save has no preset file list (made before 0.4.171) - preset files left as they are");
                 return;
@@ -2827,7 +2755,7 @@ namespace RaceSwitch
                 }
                 std::error_code ec;
                 const auto      backup = RealMenu::SideFile(path, "bak");
-                // 0.4.281: no backup of our own files (own looks, SRMNPC_*): they are no original, and their backup name
+                // No backup of our own files (own looks, SRMNPC_*): they are no original, and their backup name
                 // was read back without the prefix ("Sven_..." files)
                 const bool ours = PathText(PathOf(path).filename()).starts_with("SRMNPC_");
                 if (have && !ours && !std::filesystem::exists(backup, ec)) {
@@ -2856,7 +2784,7 @@ namespace RaceSwitch
             if (put || originals) {
                 logger::info("RaceSwitch: preset files as in this save - {} put back, {} back to their original", put, originals);
             }
-            // 0.5.12 (user 2026-12-05: Plugin status 'own look ... incomplete on disk' after a load): the save brought a look's
+            // The save brought a look's
             // .jslot but not its face tint .dds (an Auto Save made right after Done, before MO2 showed skee's .dds) -
             // a set-aside .dds of the same look is taken back (else the look is never put on)
             for (const auto& [path, data] : a_files) {
@@ -2875,8 +2803,8 @@ namespace RaceSwitch
                     logger::info("RaceSwitch: {} - not in this save, its set-aside file taken back ({})", dds, ec ? ec.message() : "ok");
                 }
             }
-            // 0.4.201: own looks made after this save (not in it) are set aside - a later save puts them back on its load
-            // 0.5.43: and then deleted (that later save has its own copy of them) - no .later files left behind
+            // Own looks made after this save (not in it) are set aside - a later save puts them back on its load
+            // And then deleted (that later save has its own copy of them) - no .later files left behind
             int later = 0;
             if (a_hasOwnList) {
                 for (const auto& path : OwnLookFiles()) {
@@ -2885,7 +2813,7 @@ namespace RaceSwitch
                     }
                     if (path.ends_with(".dds") && a_files.contains("Data/SKSE/Plugins/CharGen/Exported/" +
                                                                     PathText(PathOf(path).stem()) + ".jslot")) {
-                        continue;  // 0.5.12: its .jslot is in this save (the .dds was missing from it) - kept
+                        continue;  // its .jslot is in this save (the .dds was missing from it) - kept
                     }
                     std::error_code ec;
                     std::filesystem::rename(PathOf(path), RealMenu::SideFile(path, "later"), ec);
@@ -2902,7 +2830,7 @@ namespace RaceSwitch
             } else {
                 logger::info("RaceSwitch: this save has no own look list (made before 0.4.201) - own looks left as they are");
             }
-            if (const int gone = DeleteSetAsideLooks(); gone > 0) {  // 0.5.43
+            if (const int gone = DeleteSetAsideLooks(); gone > 0) {
                 logger::info("RaceSwitch: {} set-aside own look file(s) (.later) deleted - every save keeps its own copy", gone);
             }
             RealMenu::RescanOwnLooks(std::format("game load: {} own look file(s) from the save, {} set aside", put, later));
@@ -2911,8 +2839,8 @@ namespace RaceSwitch
         // Game save: the preset files only (0.5.14: race / sex looks are no longer kept in the save).
         void OnGameSave(SKSE::SerializationInterface* a_intfc)
         {
-            SavePresetFiles(a_intfc);  // 0.4.171
-            HairPos::OnSave(a_intfc);  // 0.5.59: the player's real Hair Positioner values if saved inside a swap
+            SavePresetFiles(a_intfc);
+            HairPos::OnSave(a_intfc);  // the player's real Hair Positioner values if saved inside a swap
         }
 
         // Game load: the save's preset files (+ 0.5.14 an older save's kept looks: their actor + race only).
@@ -2922,11 +2850,11 @@ namespace RaceSwitch
             g_oldKeptRaces.clear();
             std::uint32_t type = 0, version = 0, length = 0;
             int           oldLooks = 0;
-            bool                               hasFileList = false;  // 0.4.171
-            bool                               hasOwnList = false;   // 0.4.201
+            bool                               hasFileList = false;
+            bool                               hasOwnList = false;
             std::map<std::string, std::string> files;
             while (a_intfc->GetNextRecordInfo(type, version, length)) {
-                if (type == HairPos::kRepairRecord) {  // 0.5.59
+                if (type == HairPos::kRepairRecord) {
                     HairPos::OnLoadRecord(a_intfc, version);
                     continue;
                 }
@@ -2942,7 +2870,7 @@ namespace RaceSwitch
                     std::string   path, data;
                     std::uint8_t  isPacked = 0;
                     std::uint32_t size = 0;
-                    // 0.5.84 (user 2026-12-11: 'a preset file record of this save is broken' with no cause): each read step named
+                    // Each read step named
                     const char* failed = nullptr;
                     if (!ReadText(a_intfc, path, length)) {
                         failed = "its file path";
@@ -2977,7 +2905,7 @@ namespace RaceSwitch
                 if (type != kLookRecord || version < 1 || version > kLookVersion) {
                     continue;
                 }
-                // 0.5.14: an older save's kept look - only its actor + race are read (the rest of the record is skipped)
+                // An older save's kept look - only its actor + race are read (the rest of the record is skipped)
                 ++oldLooks;
                 RE::FormID ref = 0, race = 0;
                 if (a_intfc->ReadRecordData(&ref, sizeof(ref)) == sizeof(ref) && a_intfc->ReadRecordData(&race, sizeof(race)) == sizeof(race) &&
@@ -2989,7 +2917,7 @@ namespace RaceSwitch
                 logger::info("RaceSwitch: {} race / sex look(s) kept by an older version are in this save - not used (gone from the next save)",
                     oldLooks);
             }
-            LoadPresetFiles(hasFileList, files, hasOwnList);  // 0.4.171: before Lazy Followers applies them
+            LoadPresetFiles(hasFileList, files, hasOwnList);  // before Lazy Followers applies them
         }
 
         // New game / before a load: no old kept races.
@@ -3002,8 +2930,8 @@ namespace RaceSwitch
         // MinHook on one handler entry, its first bytes checked first.
         bool HookAt(std::uintptr_t a_rva, const char* a_bytes, void* a_thunk, void** a_original, const char* a_name)
         {
-            const auto addr = Addr::Game(a_rva);  // 0.4.169: any supported 1.6 build
-            const auto bytes = Hex(Addr::Expect(a_rva, a_bytes));  // 0.5.109: 1.5.97 bytes on SE
+            const auto addr = Addr::Game(a_rva);  // any supported 1.6 build
+            const auto bytes = Hex(Addr::Expect(a_rva, a_bytes));  // 1.5.97 bytes on SE
             if (std::memcmp(reinterpret_cast<const void*>(addr), bytes.data(), bytes.size()) != 0) {
                 logger::warn("RaceSwitch: {} handler not as expected (another mod hooks it?) - not hooked", a_name);
                 return false;
@@ -3036,7 +2964,7 @@ namespace RaceSwitch
             }
         }
         logger::info("RaceSwitch: new game - {} own look file(s) set aside (option 'Keep Modified NPC into a New Save' off)", later);
-        if (const int gone = DeleteSetAsideLooks(); gone > 0) {  // 0.5.43: your older saves keep their own copies
+        if (const int gone = DeleteSetAsideLooks(); gone > 0) {  // your older saves keep their own copies
             logger::info("RaceSwitch: new game - {} set-aside own look file(s) (.later) deleted", gone);
         }
         RealMenu::RescanOwnLooks("new game, own looks set aside");
@@ -3075,7 +3003,7 @@ namespace RaceSwitch
             return;
         }
         const auto handle = a_actor->GetHandle();
-        if (!a_updateBody && a_why == "Reset Lazy Follower") {  // 0.4.269: race back to Erin - one fresh 3D after ErinRace's setup
+        if (!a_updateBody && a_why == "Reset Lazy Follower") {  // race back to Erin - one fresh 3D after ErinRace's setup
             const RE::FormID id = a_actor->GetFormID();
             g_freshPending = id;
             std::thread([id]() {
@@ -3108,7 +3036,7 @@ namespace RaceSwitch
                 logger::info("RaceSwitch: {} - only the Erin skin of {} loaded{}", why, preset,
                     a_updateBody ? ", body updated (ErinRace.UpdateSkin)" : " (race changed back to Erin: ErinRace's own setup does the body)");
                 if (!a_updateBody && why == "Reset Lazy Follower") {
-                    ReloadAfterErinSetup(actor->GetFormID(), "right after the reset's Erin skin load", 300);  // 0.4.270
+                    ReloadAfterErinSetup(actor->GetFormID(), "right after the reset's Erin skin load", 300);
                 }
             });
         }).detach();
@@ -3130,8 +3058,8 @@ namespace RaceSwitch
         }
         g_erin = iface;
         logger::info("RaceSwitch: Erin race interface found (version {})", version);
-        HookErinExtraPreset();  // 0.4.177
-        HookErinTriMorph();     // 0.4.267
+        HookErinExtraPreset();
+        HookErinTriMorph();
     }
 
     // 0.4.188 (user screenshot 2026-11-26: brows pale after Reset NPC; ErinRace.log 01:22:29: 'Tuthul is not erin' at
@@ -3183,7 +3111,7 @@ namespace RaceSwitch
             want = g_startScales[*key];
             pos = g_startPositions[*key];
         }
-        NoteLookChange("Reset race look", 2500);  // 0.4.194: undoable (her look before it is kept)
+        NoteLookChange("Reset race look", 2500);  // undoable (her look before it is kept)
         // what the wrong preset put on her body (sliders, RaceMenu / MuSE transforms) off first: the start look file
         // holds her own, the load puts them back
         if (g_bodyMorph) {
@@ -3195,7 +3123,7 @@ namespace RaceSwitch
         const auto name = StartName(*key);
         if (!actor->IsPlayerRef()) {
             DropWrongHeadTexture(actor.get(), name);
-            // 0.4.168 (user video 12-52-32: red band over her eyes after Leave and undo): her list still had the picked
+            // Her list still had the picked
             // Makeup textures, so the file's textures (matched by the race's own) went one layer off on every reset
             RealMenu::TintsToRaceDefaults("Reset race look");
         }
@@ -3204,17 +3132,17 @@ namespace RaceSwitch
         }
         RealMenu::GuardPlayerReloads(2500);
         logger::info("RaceSwitch: Reset race look - {} back to its look at the start ({})", KeyText(*key), FileTints(name));
-        PendScales(*key, want, pos);  // 0.4.198
+        PendScales(*key, want, pos);
         InOneSecond([key = *key, ticket, want = std::move(want), pos = std::move(pos), tng = TngOfFile(name)]() {
             ApplyScales(key, ticket, want, pos, "1 s after Reset race look");
-            ApplyTngIfCurrent(key, ticket, tng, "Reset race look");  // 0.4.202
+            ApplyTngIfCurrent(key, ticket, tng, "Reset race look");
         });
         ErinPresetLater(*key, ticket, true);  // an Erin Lazy Follower: her Erin skin (only) again
     }
 
     namespace
     {
-        // 0.4.181: collects the (node, key) pairs of one skeleton whose key a_match accepts.
+        // Collects the (node, key) pairs of one skeleton whose key a_match accepts.
         class KeyCollector : public INiTransform::NodeVisitor
         {
         public:
@@ -3238,7 +3166,7 @@ namespace RaceSwitch
             bool (*match)(std::string_view);
         };
 
-        // 0.4.181: counts her RaceMenu transform keys (both skeletons) and body shape morphs now (diagnostic).
+        // Counts her RaceMenu transform keys (both skeletons) and body shape morphs now (diagnostic).
         std::pair<std::size_t, std::size_t> RaceMenuDataLeft(RE::Actor* a_actor, bool a_female)
         {
             std::size_t transforms = 0;
@@ -3258,8 +3186,8 @@ namespace RaceSwitch
             return { transforms, morphs };
         }
 
-        // 0.4.181 (user video 2026-11-25 22-05-41: after the reset the body shape, bone sizes and slider numbers stayed):
-        // the clean load alone did not take them off the shown body - her RaceMenu transform keys and body shape morphs
+        // Why: after a reset the body shape, bone sizes and slider numbers stayed.
+        // The clean load alone did not take them off the shown body - her RaceMenu transform keys and body shape morphs
         // are taken off here first, each node drawn again from skee (RemoveNodeTransform + UpdateNodeTransforms, what
         // RaceMenu's own sliders do when set back to 1 - position / rotation / scale, both skeletons), body morphs
         // applied again. Other mods' keys (MUSE, RMWHide, NodeDestination, XPMSE / Hair Positioner flags) stay.
@@ -3302,7 +3230,7 @@ namespace RaceSwitch
         }
     }
 
-    // 0.4.180 (user 2026-11-25, hotkey "RaceMenu Default Race/Sex Reset", player and NPC): the race + sex she is on now
+    // The race + sex she is on now
     // gets the same clean look a first visit gets (CleanFirstVisit, 0.4.121, tested): race default head parts, face
     // sliders at 0, race colours, no sculpt / paints / RaceMenu body scales / body shape; other mods' data, weight and
     // hair colour stay. Her colours: an NPC's list is built for the race again here; the player's own list is reset
@@ -3332,12 +3260,12 @@ namespace RaceSwitch
             g_pending.reset();
         }
         RealMenu::GuardPlayerReloads(0);
-        NoteLookChange("Default Race/Sex Reset", 2500);  // 0.4.194: undoable (her look before it is kept)
+        NoteLookChange("Default Race/Sex Reset", 2500);  // undoable (her look before it is kept)
         if (!actor->IsPlayerRef()) {
             RealMenu::TintsToRaceDefaults("RaceMenu Default Race/Sex Reset");
         }
         logger::info("RaceSwitch: RaceMenu Default Race/Sex Reset - {} back to the race's defaults", KeyText(*key));
-        TakeOffRaceMenuData(actor.get(), *key);  // 0.4.181: off the shown body first
+        TakeOffRaceMenuData(actor.get(), *key);  // off the shown body first
         CleanFirstVisit(*key, ticket);
         // 0.4.181 diagnostic: anything that put RaceMenu data back after the load (another mod on her rebuild) shows here
         InOneSecond([key = *key, ticket]() {
@@ -3353,7 +3281,7 @@ namespace RaceSwitch
 
     namespace
     {
-        // 0.4.167: calls a game callback of RaceMenu's panel the way its swf does (gfx.io.GameDelegate.call(name, params)),
+        // Calls a game callback of RaceMenu's panel the way its swf does (gfx.io.GameDelegate.call(name, params)),
         // e.g. ChangeRace / ChangeSex / ChangeName. UI thread. False if the menu / delegate is not there.
         bool CallMenu(const char* a_name, std::initializer_list<RE::GFxValue> a_params)
         {
@@ -3374,7 +3302,7 @@ namespace RaceSwitch
             return delegate.Invoke("call", nullptr, args, 2);
         }
 
-        // 0.4.167: the menu's race list index of a_race for its current sex (menu +0x198 sex, +0x140 BSTArray of
+        // The menu's race list index of a_race for its current sex (menu +0x198 sex, +0x140 BSTArray of
         // RaceComponent {TESRace*, ...} 0x28 per sex - re-notes "RaceSexMenu"); -1 if not in it.
         int MenuRaceIndex(RE::FormID a_race)
         {
@@ -3437,14 +3365,14 @@ namespace RaceSwitch
             return called;
         }
 
-        // 0.4.167: a_ms later, a_step on the UI thread if RaceMenu is still open and nothing else changed the step.
+        // a_ms later, a_step on the UI thread if RaceMenu is still open and nothing else changed the step.
         void UndoStepLater(int a_ms, int a_undo, std::function<void()> a_step);
 
         std::atomic<int> g_undoRun{ 0 };  // one Leave and undo at a time (a new press starts over)
 
         // Leave and undo, one step: sex back -> race back -> the start look -> close (the game's ChangeName with the
         // actor's own name = the end of Done without the name box). Each step waits for the one before.
-        // 0.4.278 (user 2026-12-03: Reset Look should also be 'back to her own look'): a_close false = the same steps
+        // a_close false = the same steps
         // without the close (RaceMenu Reset Look).
         void UndoStep(int a_undo, bool a_close)
         {
@@ -3467,7 +3395,7 @@ namespace RaceSwitch
                 return;
             }
             if (now->race != open->race) {
-                if (!ChangeRaceThroughMenu(open->race, what)) {  // 0.4.277: also a race not in the list
+                if (!ChangeRaceThroughMenu(open->race, what)) {  // also a race not in the list
                     logger::warn("RaceSwitch: {} stopped - {}: the menu's race change could not be called", what, KeyText(*open));
                     RE::DebugNotification("ShowRaceMenu NPC: could not switch back to the first race");
                     return;
@@ -3516,7 +3444,7 @@ namespace RaceSwitch
 
     namespace
     {
-        // 0.4.191: RaceMenu open (any thread).
+        // RaceMenu open (any thread).
         bool RaceMenuOpen()
         {
             auto ui = RE::UI::GetSingleton();
@@ -3752,13 +3680,13 @@ namespace RaceSwitch
                 std::lock_guard lock(g_lock);
                 g_undoOpen = std::move(e);
             }
-            CloseLater(250, false);  // 0.4.195: each value the slider rests on 0.25 s is a step (also mid-drag)
+            CloseLater(250, false);  // each value the slider rests on 0.25 s is a step (also mid-drag)
         }
 
         // UI thread: a slider set to a_value the way the panel's own slider does it (racesex_menu.swf setSlider's
         // changedCallback): GameDelegate.call(callbackName, [value, sliderID]), skse.SendModEvent("RSM_SliderChange",
         // callbackName, value) for RaceMenu's script sliders, the entry's position, then the list redrawn.
-        // 0.5.104: UI thread - skee's sculpt history goes to action a_index (-1 = before the first), the way the Sculpt tab's
+        // UI thread - skee's sculpt history goes to action a_index (-1 = before the first), the way the Sculpt tab's
         // History list does it (CharGen.GoToAction, then the list's historyIndex + requestUpdate). False: no Sculpt tab.
         bool ApplySculpt(int a_index)
         {
@@ -3867,7 +3795,7 @@ namespace RaceSwitch
                 return;
             }
             if (now->race != look.key.race) {
-                if (!ChangeRaceThroughMenu(look.key.race, "undo / redo")) {  // 0.4.277: also a race not in the list
+                if (!ChangeRaceThroughMenu(look.key.race, "undo / redo")) {  // also a race not in the list
                     g_undoApplying = false;
                     logger::warn("RaceSwitch: undo / redo stopped - {}: the menu's race change could not be called", KeyText(look.key));
                     RE::DebugNotification("ShowRaceMenu NPC: undo could not switch back to that race");
@@ -3902,7 +3830,7 @@ namespace RaceSwitch
             }
             RealMenu::GuardPlayerReloads(2500);
             logger::info("RaceSwitch: undo / redo - look back on ({}, {})", KeyText(look.key), FileTints(look.file));
-            PendScales(look.key, look.scales, look.positions);  // 0.4.198
+            PendScales(look.key, look.scales, look.positions);
             InOneSecond([key = look.key, ticket, scales = look.scales, positions = look.positions]() {
                 ApplyScales(key, ticket, scales, positions, "1 s after undo / redo");
             });
@@ -3930,7 +3858,7 @@ namespace RaceSwitch
                 return;
             }
             if (g_undoBusy.load()) {
-                // 0.4.193 (presses during a load were dropped): kept, run one after another
+                // Kept, run one after another
                 g_undoQueue += a_step;
                 logger::info("RaceSwitch: RaceMenu {} pressed during an undo / redo - queued ({} waiting)", what, std::abs(g_undoQueue.load()));
                 return;
@@ -4030,7 +3958,7 @@ namespace RaceSwitch
 
     namespace
     {
-        // 0.4.198: one node's skee transform keys on the third-person skeleton - RaceMenu's own slider keys (scale /
+        // One node's skee transform keys on the third-person skeleton - RaceMenu's own slider keys (scale /
         // position, the sum of their position offsets) and whether another mod's key is on it too (0.4.200).
         struct NodeKeys
         {
@@ -4096,7 +4024,7 @@ namespace RaceSwitch
 
     void BeforePresetLoad(std::string_view a_path)
     {
-        if (RealMenu::IsTempLookFile(a_path) || !g_transform) {  // 0.4.261: own looks are SRMNPC_ too now
+        if (RealMenu::IsTempLookFile(a_path) || !g_transform) {  // own looks are SRMNPC_ too now
             return;  // this plugin's own loads put their bones back themselves
         }
         auto       actor = Target();
@@ -4136,7 +4064,7 @@ namespace RaceSwitch
                 auto       obj = root->GetObjectByName(node);
                 auto       old = drawn.find(node);
                 const auto it = after.find(node);
-                // 0.4.200: a bone another mod keys too (MuSE, SOFTBODY) before or after the load is left alone
+                // a bone another mod keys too (MuSE, SOFTBODY) before or after the load is left alone
                 if (!obj || old == drawn.end() || keys.other || (it != after.end() && it->second.other)) {
                     continue;
                 }
@@ -4226,7 +4154,7 @@ namespace RaceSwitch
     void ResetTng(RE::Actor* a_actor)
     {
         if (a_actor) {
-            ApplyTng(a_actor, TngLook{}, "Reset NPC: TNG's defaults");  // 0.4.202
+            ApplyTng(a_actor, TngLook{}, "Reset NPC: TNG's defaults");
         }
     }
 
@@ -4287,7 +4215,7 @@ namespace RaceSwitch
 
     namespace
     {
-        // 0.5.31: base NPC -> its own skin (WNAM), set aside for this game run while it is on another race.
+        // Base NPC -> its own skin (WNAM), set aside for this game run while it is on another race.
         std::mutex                                        g_skinLock;
         std::unordered_map<RE::FormID, RE::TESObjectARMO*> g_skinKept;
 
@@ -4350,7 +4278,7 @@ namespace RaceSwitch
         return SiblingWithSkin(PluginRace(a_npc), a_race, skin);
     }
 
-    // 0.5.31: its own skin off on a race it has no body for. 0.5.50 (user video 2026-12-10 09-54-43: Delphine's
+    // Its own skin off on a race it has no body for. 0.5.50 (user video 2026-12-10 09-54-43: Delphine's
     // Redguarddiaspora skin WNAM FE1A5E7A stayed on Breton DZ / Dark Elf DZ / Erin): its own skin is kept only on its plugin
     // race and a sibling race (IsSiblingRace); on any other race the race's own body.
     bool FitSkinToRace(RE::Actor* a_actor, std::string_view a_why)
@@ -4460,7 +4388,7 @@ namespace RaceSwitch
 
     void Install()
     {
-        if (!Addr::Supported()) {  // 0.4.169: was 1.6.1170 only
+        if (!Addr::Supported()) {  // was 1.6.1170 only
             logger::warn("RaceSwitch: this Skyrim version is not supported - race / sex looks are not kept");
             return;
         }

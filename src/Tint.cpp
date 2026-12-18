@@ -61,7 +61,7 @@ namespace Tint
             a_error = "no actor";
             return false;
         }
-        auto path = a_premade ? std::string() : LoadedTintPath(a_actor);  // 0.4.247: a_premade -> the FaceGen file below
+        auto path = a_premade ? std::string() : LoadedTintPath(a_actor);  // a_premade -> the FaceGen file below
         if (!path.empty()) {
             // Already our own file (an earlier session on this NPC): nothing to copy, it must not be truncated.
             std::string lowPath = path, lowFile = PathText(a_file.filename());

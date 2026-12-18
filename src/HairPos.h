@@ -14,7 +14,7 @@ namespace HairPos
     // kPreLoadGame / kNewGame: back to the real player, list of edited NPCs emptied (the script re-sends it).
     void Reset();
 
-    // 0.5.59 (user: no patched script needed - Docs/hairpos-hook-plan.md): co-save record of the player's real values when a
+    // co-save record of the player's real values when a
     // save happens while Hair Positioner is on an NPC (RaceSwitch's co-save calls OnSave / OnLoadRecord).
     constexpr std::uint32_t kRepairRecord = 'HPRS';
 

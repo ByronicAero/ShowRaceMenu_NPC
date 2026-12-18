@@ -2,9 +2,10 @@
 // sink next to the log file keeps every warning / error the plugin logs in memory, one row per distinct text (with a
 // count and the time of the first one). The Logging page shows them under "Plugin status". Nothing is written anywhere.
 // Mods(): the mods this plugin has its own handling for and whether each is installed (same page).
-// 0.4.233: ScanAddons - loaded SKSE DLLs that use RaceSexMenu and are not handled here are warned about.
 
 #include "Status.h"
+
+#include "SkseLog.h"
 
 #include <spdlog/sinks/base_sink.h>
 
@@ -21,23 +22,16 @@ namespace Status
         std::mutex       g_lock;
         std::vector<Row> g_rows;
 
-        std::mutex               g_addonLock;   // 0.4.233
+        std::mutex               g_addonLock;
         std::vector<std::string> g_addons;      // unknown RaceMenu add-on DLLs (file names)
 
-        // 0.4.233: DLLs that use RaceSexMenu and are handled (or checked and not needed for NPCs), lower case.
+        // DLLs that use RaceSexMenu and are handled (or checked and not needed for NPCs), lower case.
         constexpr std::array<std::string_view, 9> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
             "fuck-race.dll", "fuck.dll", "hairpositioner.dll", "lazyfollowersng.dll",
             "showracemenu-ng.dll",  // player-only race change fixes (skills / level), not needed for NPCs (handoff 2026-11-20)
             "skeecosaveloadcrashfix.dll" };
 
-        // Lower case copy.
-        std::string Lower(std::string a_text)
-        {
-            for (auto& c : a_text) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            }
-            return a_text;
-        }
+        using util::Lower;  // shared: include/Util.h
 
         // The sink: warnings and errors only.
         class WarningSink : public spdlog::sinks::base_sink<std::mutex>
@@ -108,7 +102,7 @@ namespace Status
                 if (bytes.find("RaceSexMenu") == std::string::npos) {
                     continue;
                 }
-                // 0.5.60 (user: Dynamic Helmet Hair flagged - it only watches the menu close to re-check the player's hair): a
+                // a
                 // real RaceMenu add-on also talks to RaceMenu itself - its movie (RSM_ callbacks), CharGen presets or skee's
                 // interfaces (NiOverride / BodyMorph / SKEE); a DLL that only names the menu is not one (no false alarm)
                 constexpr std::array<std::string_view, 5> kRaceMenuUse{ "RSM_", "CharGen", "NiOverride", "BodyMorph", "SKEE" };
@@ -124,6 +118,32 @@ namespace Status
             std::lock_guard lock(g_addonLock);
             g_addons = std::move(found);
         }).detach();
+    }
+
+    void ExplainSilentRaceMenu()
+    {
+        // skse64.log sits next to this plugin's own log (main.cpp SetupLog pins the same folder)
+        const auto dir = logger::log_directory();
+        if (!dir) {
+            return;
+        }
+        const auto     file = dir->parent_path().parent_path() / "Skyrim Special Edition" / "SKSE" / "skse64.log";
+        std::ifstream  in(file);
+        const auto     r = ReadSkseStart(in);
+        const char*    who = "RaceMenu (skee64.dll) didn't answer, so its parts of this mod are off";
+        if (!in.is_open() || !r.readable) {
+            logger::warn("{} - skse64.log (My Games\\Skyrim Special Edition\\SKSE) could not be read to tell why", who);  // no full path: it holds the Windows user name
+        } else if (!r.skeeListed) {
+            logger::warn("{}: skse64.log doesn't list skee64.dll - is RaceMenu installed and enabled?", who);
+        } else if (!r.skeeLoaded) {
+            logger::warn("{}: SKSE didn't load it - skse64.log says '{}'. Install the RaceMenu made for this Skyrim version.", who, r.skeeLine);
+        } else if (!r.skeeGotStart && !r.stoppedAt.empty()) {
+            logger::warn("{}: SKSE's start-up message stopped at {} and never reached RaceMenu. Update or remove {}, or set "
+                         "bEnableEarlyRegistration=1 under [Features] in skee64.ini, then restart the game.",
+                who, r.stoppedAt, r.stoppedAt);
+        } else {
+            logger::warn("{}: skse64.log shows RaceMenu loaded and started - reason unknown. Please send ShowRaceMenuNPC.log and skse64.log.", who);
+        }
     }
 
     std::vector<std::string> UnknownAddons()
@@ -148,9 +168,9 @@ namespace Status
             { { "High Poly Head", "head part swaps and preset head parts work with High Poly Head" }, nullptr, "High Poly Head.esm" },
             { { "Lazy Followers NG", "its Lazy Followers preset is saved and reset (Reset NPC)" }, L"LazyFollowersNG.dll", nullptr },
             { { "Mu Skeleton Editor", "MuSE bone settings are taken off and put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
-            // 0.5.38 (user 2026-12-05): Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
+            // Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons work on the NPC" }, L"FUCK.dll", nullptr },
-            // 0.5.30 (user: point 3): any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one
+            // Any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one
             { { "SkyPatcher", "looks SkyPatcher gives NPCs count as their original look" }, L"SkyPatcher.dll", nullptr },
         };
         std::vector<Mod> out;

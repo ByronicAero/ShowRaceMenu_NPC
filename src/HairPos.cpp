@@ -6,13 +6,6 @@
 // The script keeps every actor's values in that actor's RaceMenu store (body morph key "HairPositioner"), switches
 // the plugin to the NPC for a session / a re-apply and back to the player with the player's values. This file also
 // sends the script its events: session start / end (from RealMenu), an edited NPC's 3D loaded.
-// 0.4.118: also hooks HP's mesh write so face sliders keep moving its Facial Hair part (UBE lashes), see CommitThunk.
-// 0.5.59 (user: "why can't our mod just hook onto it?"; Docs/hairpos-hook-plan.md): WITHOUT the patched script (Hair
-// Positioner's own 2.5 script installed) this file does the patch's work: the script stays on the player (RealMenu
-// leaves it out of the session target), its value store ("the player's" body morphs, key "HairPositioner") holds the
-// NPC's values for the session (store swap), its own BuildTable / StoreAll / RestoreAll are called from here, and an
-// edited NPC (HPOS_Present on it) gets its values back when its 3D loads. A save inside a swap keeps the player's real
-// values in our co-save record and puts them back after that save is loaded. The patched script still works as before.
 
 #include "HairPos.h"
 
@@ -49,15 +42,7 @@ namespace HairPos
             return g_original();
         }
 
-        // Hex string -> bytes.
-        std::vector<std::uint8_t> Hex(std::string_view a_text)
-        {
-            std::vector<std::uint8_t> out;
-            for (std::size_t i = 0; i + 1 < a_text.size(); i += 2) {
-                out.push_back(static_cast<std::uint8_t>(std::stoul(std::string(a_text.substr(i, 2)), nullptr, 16)));
-            }
-            return out;
-        }
+        using util::Hex;  // shared: include/Util.h
 
         // Form ID from the script's hex text (0 for "" / not a number).
         RE::FormID ParseId(const RE::BSFixedString& a_text)
@@ -373,7 +358,7 @@ namespace HairPos
             }
         };
 
-        // 0.4.118: face sliders vs Hair Positioner's "beard" part (Facial Hair slot = UBE lashes). Its CommitDynamic
+        // Face sliders vs Hair Positioner's "beard" part (Facial Hair slot = UBE lashes). Its CommitDynamic
         // (+0x35470, Ghidra) writes rest position + offset into the part's FaceGen base ("FOD") every 33 ms in RaceMenu
         // and after a head rebuild (rest positions carried over) - so a face slider's morph on that part (Eye Height ->
         // lashes) was undone at once and stayed undone until a game load. Before each of its writes, what the game
@@ -392,9 +377,9 @@ namespace HairPos
         {
             std::vector<float> rest;
             std::vector<float> written;
-            RE::BSGeometry*    geom = nullptr;     // 0.4.205: the mesh of that write (compared only, never used)
+            RE::BSGeometry*    geom = nullptr;     // the mesh of that write (compared only, never used)
             bool               logged = false;
-            bool               freshLogged = false;  // 0.4.205
+            bool               freshLogged = false;
         };
         std::mutex                                        g_commitLock;
         std::unordered_map<std::string, LastCommit>       g_commits;
@@ -537,7 +522,7 @@ namespace HairPos
                 logger::error("HairPos: could not hook HairPositioner.dll's player lookup");
                 return false;
             }
-            HookCommit(module);  // 0.4.118
+            HookCommit(module);
             return true;
         }
     }
@@ -726,11 +711,11 @@ namespace HairPos
             std::lock_guard lock(g_lock);
             g_actor.reset();
             g_edited.clear();
-            g_swap = Swap{};  // 0.5.59: a loaded game's store is the save's (OnLoadRecord repairs a swapped one)
+            g_swap = Swap{};  // a loaded game's store is the save's (OnLoadRecord repairs a swapped one)
             g_queue.clear();
         }
         g_busy = false;
-        std::lock_guard lock(g_commitLock);  // 0.4.118: a loaded game's meshes are new
+        std::lock_guard lock(g_commitLock);  // a loaded game's meshes are new
         g_commits.clear();
     }
 
