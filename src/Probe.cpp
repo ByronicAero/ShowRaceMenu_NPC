@@ -11,9 +11,14 @@
 
 #include "Probe.h"
 
+#include "Addr.h"
 #include "Hotkey.h"
+#ifdef SRMNPC_LAG_RECORDER
+#    include "Profile.h"
+#endif
 #include "RaceSwitch.h"
 #include "RealMenu.h"
+#include "SculptLines.h"
 
 #include <MinHook.h>
 
@@ -349,6 +354,123 @@ namespace Probe
             }).detach();
         }
 
+#ifdef SRMNPC_LAG_RECORDER
+        // Which of the panel's own list functions run, how often and how long (Logging checkbox): counted per second while
+        // RaceMenu is open. Tells what keeps the panel busy when the lag recorder (Profile) shows time in the page's script.
+        struct PanelFn
+        {
+            const char*   object;  // "" = the slider list itself, else its member
+            const char*   name;
+            std::uint32_t calls = 0;
+            double        ms = 0.0;  // with everything it calls
+        };
+        PanelFn g_panelFns[] = {
+            { "", "UpdateList" }, { "", "InvalidateData" }, { "", "requestUpdate" }, { "", "requestInvalidate" },
+            { "", "onScroll" }, { "", "calculateMaxScrollPosition" }, { "", "doSetSelectedIndex" },
+            { "scrollbar", "draw" }, { "scrollbar", "updateThumb" }, { "scrollbar", "setScrollProperties" },
+        };  // UI thread
+
+        // Counts one panel function, then runs the panel's own.
+        class PanelCounter : public RE::GFxFunctionHandler
+        {
+        public:
+            explicit PanelCounter(PanelFn& a_fn) :
+                fn(a_fn), kept(std::format("SRMNPC_{}", a_fn.name))
+            {}
+            void Call(Params& a_params) override
+            {
+                if (!a_params.thisPtr) {
+                    return;
+                }
+                const auto start = std::chrono::steady_clock::now();
+                a_params.thisPtr->Invoke(kept.c_str(), a_params.retVal, a_params.args, a_params.argCount);
+                fn.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                ++fn.calls;
+            }
+
+        private:
+            PanelFn&    fn;
+            std::string kept;
+        };
+
+        // The slider list of the open RaceMenu. UI thread.
+        bool SliderList(RE::GPtr<RE::GFxMovieView>& a_movie, RE::GFxValue& a_list)
+        {
+            auto ui = RE::UI::GetSingleton();
+            auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+            a_movie = menu ? menu->uiMovie : nullptr;
+            RE::GFxValue panels;
+            return a_movie && a_movie->GetVariable(&panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") && panels.IsObject() &&
+                   panels.GetMember("itemList", &a_list) && a_list.IsObject();
+        }
+
+        // Puts the counters around the list's functions. UI thread.
+        void CountPanelCalls()
+        {
+            RE::GPtr<RE::GFxMovieView> movie;
+            RE::GFxValue               list;
+            if (!SliderList(movie, list)) {
+                return;
+            }
+            std::uint32_t placed = 0;
+            for (auto& fn : g_panelFns) {
+                fn.calls = 0;
+                fn.ms = 0.0;
+                RE::GFxValue object = list, original, counter;
+                const auto   kept = std::format("SRMNPC_{}", fn.name);
+                if ((*fn.object && (!list.GetMember(fn.object, &object) || !object.IsObject())) || object.HasMember(kept.c_str()) ||
+                    !object.GetMember(fn.name, &original) || original.IsUndefined()) {
+                    continue;
+                }
+                auto handler = RE::make_gptr<PanelCounter>(fn);
+                movie->CreateFunction(&counter, handler.get());
+                object.SetMember(kept.c_str(), original);
+                object.SetMember(fn.name, counter);
+                ++placed;
+            }
+            logger::info("Panel: {} of {} list functions counted", placed, std::size(g_panelFns));
+        }
+
+        // One line with the last second's calls (none = no line), then counts from 0. UI thread.
+        void LogPanelCalls()
+        {
+            std::string log;
+            for (auto& fn : g_panelFns) {
+                if (fn.calls) {
+                    log += std::format(" {}{}{} x{} {:.0f} ms", fn.object, *fn.object ? "." : "", fn.name, fn.calls, fn.ms);
+                }
+                fn.calls = 0;
+                fn.ms = 0.0;
+            }
+            RE::GPtr<RE::GFxMovieView> movie;
+            RE::GFxValue               list;
+            if (log.empty() || !SliderList(movie, list)) {
+                return;
+            }
+            for (const auto name : { "_scrollPosition", "_maxScrollPosition", "_selectedIndex" }) {
+                RE::GFxValue value;
+                if (list.GetMember(name, &value) && value.IsNumber()) {
+                    log += std::format(" | {} {}", name, value.GetNumber());
+                }
+            }
+            logger::info("Panel: 1 s:{}", log);
+        }
+
+        // Counts from 1 s after RaceMenu opened until it closes.
+        void WatchPanelCalls()
+        {
+            std::thread([]() {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                SKSE::GetTaskInterface()->AddUITask(CountPanelCalls);
+                while (g_raceSexOpen.load()) {
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    SKSE::GetTaskInterface()->AddUITask(LogPanelCalls);
+                }
+            }).detach();
+        }
+
+#endif  // SRMNPC_LAG_RECORDER
+
         // The player's head (parts + 3D + tint) a second from now, on the main thread.
         void DumpPlayerHeadLater(std::string a_why)
         {
@@ -458,6 +580,7 @@ namespace Probe
                     }
                 }
                 if (g_raceSexOpen.load() && a_method) {
+                    RealMenu::NoteHairCall(a_method);
                     RaceSwitch::NoteMenuCall(a_method, a_args, a_argCount);  // RaceMenu Undo (player + NPC)
                 }
                 if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeWeight") == 0) {
@@ -641,6 +764,7 @@ namespace Probe
                 if (HeadWatch()) {
                     logger::info("HEAD ChangeHeadPart({}, {}) from {}", FormText(a_this), FormText(a_part), CodeText(_ReturnAddress()));
                 }
+                RealMenu::PrepareHeadPart(a_part);
                 HeapCheck("before ChangeHeadPart");
                 Original(a_this, a_part);
                 RealMenu::HeadPartChanged(a_this, a_part);
@@ -648,6 +772,15 @@ namespace Probe
             }
             static inline Fn Original = nullptr;
         };
+
+        // The code address is in SKSE's own DLL: a script asked (Actor.QueueNiNodeUpdate).
+        bool FromSkse(const void* a_code)
+        {
+            HMODULE module = nullptr;
+            wchar_t name[MAX_PATH]{};
+            return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<const wchar_t*>(a_code), &module) &&
+                   GetModuleFileNameW(module, name, MAX_PATH) != 0 && std::filesystem::path(name).filename().wstring().starts_with(L"skse64_");
+        }
 
         // Actor::DoReset3D (SKSE's QueueNiNodeUpdate).
         struct DoReset3DHook
@@ -658,13 +791,14 @@ namespace Probe
                 if (HeadWatch()) {
                     logger::info("HEAD DoReset3D({}, {}) from {}", FormText(a_this), a_updateWeight, CodeText(_ReturnAddress()));
                 }
-                if (RealMenu::HoldPlayerReset3D(a_this, a_updateWeight)) {
+                if (RealMenu::HoldPlayerReset3D(a_this, a_updateWeight, FromSkse(_ReturnAddress()))) {
                     return;  // the player during a session (0.4.40): rebuilt at its end
                 }
                 HeapCheck("before DoReset3D");
                 Original(a_this, a_updateWeight);
                 HeapCheck("after DoReset3D");
                 RealMenu::AfterReset3D(a_this);
+                RaceSwitch::NewRace3D(a_this);
                 HeapCheck("after AfterReset3D");
             }
             static inline Fn Original = nullptr;
@@ -747,10 +881,14 @@ namespace Probe
             const bool d = Detour(RE::Offset::Actor::DoReset3D, &DoReset3DHook::Thunk, DoReset3DHook::Original, "Actor::DoReset3D");
             // (AIProcess::Update3DModel was hooked in 0.2.9 too: called every frame for every actor - log spam, removed.)
             logger::info("Head hooks: ChangeHeadPart {}, DoReset3D {}", c ? "ok" : "FAILED", d ? "ok" : "FAILED");
-            // AE 1.6.x only (ID 82640 = FBE900 on 1.6.1170; SE ID not looked up - this plugin runs on AE).
-            bool e = false;
-            if (REL::Module::IsAE()) {
-                const auto target = reinterpret_cast<void*>(REL::ID(82640).address());
+            // FxDelegate::Invoke: Address Library ID 82640 on 1.6 / 1.7 (FBE900 on 1.6.1170), ED6AC0 on 1.5.97. The function's
+            // first bytes are the same in both and are checked on 1.5.97 before the hook goes in.
+            constexpr std::uint8_t kInvokeStart[] = { 0x40, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE, 0xFF, 0xFF, 0xFF, 0x48,
+                0x89, 0x5C, 0x24, 0x50, 0x48, 0x89, 0x74, 0x24, 0x60, 0x48, 0x8B, 0xDA, 0x48, 0x8B, 0xF9 };
+            bool       e = false;
+            const auto invoke = Addr::IsSE() ? Addr::Here(0xED6AC0) : REL::Module::IsAE() ? REL::ID(82640).address() : 0;
+            if (invoke && (!Addr::IsSE() || std::memcmp(reinterpret_cast<const void*>(invoke), kInvokeStart, sizeof(kInvokeStart)) == 0)) {
+                const auto target = reinterpret_cast<void*>(invoke);
                 e = MH_CreateHook(target, reinterpret_cast<void*>(&FxInvokeHook::Thunk), reinterpret_cast<void**>(&FxInvokeHook::Original)) == MH_OK &&
                     MH_EnableHook(target) == MH_OK;
             }
@@ -811,15 +949,23 @@ namespace Probe
                 if (a_event->menuName == RE::RaceSexMenu::MENU_NAME) {
                     g_raceSexOpen = a_event->opening;
                     logger::info("===== RaceSex Menu {} =====", a_event->opening ? "opened" : "closed");
+                    if (auto ui = RE::UI::GetSingleton(); ui && a_event->opening) {
+                        SculptLines::Install(ui->GetMenu(a_event->menuName).get());
+                    }
                     if (!a_event->opening && g_weightSteps) {
                         logger::info("Probe: Weight slider ({}) - {} step(s), the game's ChangeWeight took {:.1f} ms each on average, longest {:.1f} ms",
                             g_weightNpc ? "NPC session" : "player's own RaceMenu", g_weightSteps, g_weightMs / g_weightSteps, g_weightMaxMs);
                     }
                     if (!a_event->opening) {
+                        RealMenu::PlayerMenuClosed();
                         g_weightSteps = 0;
                         g_weightMs = g_weightMaxMs = 0.0;
                     }
                     if (Dumps() && a_event->opening) {
+#ifdef SRMNPC_LAG_RECORDER
+                        Profile::Start([] { return g_raceSexOpen.load(); });
+                        WatchPanelCalls();
+#endif
                         DumpLater("1 s after open", 1000);
                         DumpPlayerHeadLater("1 s after open");
                     }

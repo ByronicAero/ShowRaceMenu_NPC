@@ -44,13 +44,14 @@ namespace Hotkey
             { Key::kFreeze, "freezeNpc", "Freeze NPC Toggle" },
             { Key::kOutfit, "raceMenuOutfit", "RaceMenu Outfit Toggle" },
             { Key::kHelmet, "raceMenuHelmet", "RaceMenu Helmet Toggle" },
+            { Key::kResetPlayer, "resetPlayer", "Reset Player" },
         };
 
         std::array<std::atomic<std::uint64_t>, 16> g_keys{};  // vk | mods << 32, per Key
-        std::array<std::atomic<bool>, 8>          g_options{};  // per Option, all off until the settings file says otherwise
-        constexpr const char*                     kOptionIds[8] = { "confirmPresets", "confirmSculpt", "keepLooksInNewGame",  // + 3rd
-            "fullInventoryPlayer", "fullInventoryNpc", "autoSave", "safetyMode", "detailedLog" };  // 0.4.279; 0.5.40 (0.5.8's key)
-        constexpr bool                            kOldDefaults[8] = { true, true, true, true, true, false, false, false };  // before 0.5.150
+        std::array<std::atomic<bool>, 7>          g_options{};  // per Option, all off until the settings file says otherwise
+        constexpr const char*                     kOptionIds[7] = { "confirmPresets", "keepLooksInNewGame",
+            "fullInventoryPlayer", "fullInventoryNpc", "safetyMode", "detailedLog", "presetRaceSex" };
+        constexpr bool                            kOldDefaults[7] = { true, true, true, true, false, false, false };  // before 0.5.150
         std::atomic<bool>                         g_capturing{ false };
         std::atomic<Key>                          g_captureFor{ Key::kPlayerMenu };
         std::atomic<bool>                         g_capturePrimed{ false };  // first read of a capture done
@@ -118,7 +119,7 @@ namespace Hotkey
                 }
                 const auto root = nlohmann::json::parse(in, nullptr, false);
                 // A settings file from an older version: an option it doesn't have yet keeps that version's default
-                // (all on but Auto Save and Logging) - only a fresh install starts with everything off.
+                // (all on but Logging) - only a fresh install starts with everything off.
                 for (std::size_t i = 0; i < g_options.size(); ++i) {
                     g_options[i] = kOldDefaults[i];
                 }
@@ -129,7 +130,11 @@ namespace Hotkey
                             g_options[i] = o[kOptionIds[i]].get<bool>();
                         }
                     }
-                    // 'Put Saved Looks on NPCs' (before 0.5.152) is Safety Mode the other way round
+                    // The Sculpt tab's own box is one with the Presets tab's now: on if either was
+                    if (o.contains("confirmSculpt") && o["confirmSculpt"].is_boolean() && o["confirmSculpt"].get<bool>()) {
+                        g_options[static_cast<std::size_t>(Option::kConfirmPresets)] = true;
+                    }
+                    // 'Put Saved Looks on NPCs' (before 0.5.152) is Safe Mode the other way round
                     if (!o.contains("safetyMode") && o.contains("putSavedLooksOn") && o["putSavedLooksOn"].is_boolean()) {
                         g_options[static_cast<std::size_t>(Option::kSafetyMode)] = !o["putSavedLooksOn"].get<bool>();
                     }
@@ -284,6 +289,10 @@ namespace Hotkey
                     logger::info("Hotkey: Reset NPC");
                     RealMenu::RestoreErinSkin(npc);
                 }
+                break;
+            case Key::kResetPlayer:
+                logger::info("Hotkey: Reset Player");
+                RealMenu::ResetPlayer();
                 break;
             case Key::kRaceReset:  // inside the menu only (Poll)
             case Key::kLeaveUndo:
@@ -467,11 +476,11 @@ namespace Hotkey
                 }
             }
         }).detach();
-        logger::info("Hotkey: Inventory Equip Toggle: {}", Name(Get(Key::kEquipKey)));
-        logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Current Look: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm boxes: presets {}, sculpt {}; full inventory: player {}, NPC {})",
+        logger::info("Hotkey: Inventory Equip Toggle: {}, Reset Player: {}", Name(Get(Key::kEquipKey)), Name(Get(Key::kResetPlayer)));
+        logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Current Look: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm presets and sculpts: {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
             Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
-            GetOption(Option::kConfirmSculpt) ? "on" : "off", GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
+            GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 
     // The key bound to a hotkey.

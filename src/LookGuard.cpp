@@ -4,6 +4,8 @@
 
 #include "LookGuard.h"
 
+#include "LookCache.h"
+
 #include "Hotkey.h"
 
 #include <map>
@@ -24,13 +26,12 @@ namespace LookGuard
         // A look's key: its name + the hash of its .jslot ("#0" when the file can't be read).
         std::string KeyOf(const std::string& a_look, const std::filesystem::path& a_jslot)
         {
-            std::ifstream in(a_jslot, std::ios::binary);
-            if (!in) {
-                return a_look + "#0";
-            }
-            const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            return std::format("{}#{:016X}", a_look, util::Fnv1a64(data));
+            const auto file = LookCache::Read(a_jslot);
+            return file->text.empty() ? a_look + "#0" : std::format("{}#{:016X}", a_look, util::Fnv1a64(file->text));
         }
+
+        // The key of the player's preset look: text in the save, not a file.
+        std::string PlayerKey(const std::string& a_data) { return std::format("{}#{:016X}", kPlayer, util::Fnv1a64(a_data)); }
 
         // A key as the Logging page shows it: the look's name without this mod's file prefix and the hash.
         std::string Shown(const std::string& a_key)
@@ -114,9 +115,14 @@ namespace LookGuard
             for (const auto& look : interrupted) {
                 if (g_caught.erase(look) > 0) {
                     g_held.insert(look);
-                    logger::warn("Saved look of {} held back: the game closed unexpectedly twice in a row while it was going on. The NPC "
-                                 "keeps its plugin look. Allow it again on the Logging page (Options).",
-                        Shown(look));
+                    if (Shown(look) == kPlayer) {
+                        logger::warn("The preset look of your character is held back: the game closed unexpectedly twice in a row while it was "
+                                     "going on. It stays in your save. Allow it again on the Logging page (Options), then load the save again.");
+                    } else {
+                        logger::warn("Saved look of {} held back: the game closed unexpectedly twice in a row while it was going on. The NPC "
+                                     "keeps its plugin look. Allow it again on the Logging page (Options).",
+                            Shown(look));
+                    }
                 } else if (!g_held.contains(look)) {
                     g_caught.insert(look);
                     logger::info("LookGuard: the game closed unexpectedly while the saved look of {} was going on - it goes on again; "
@@ -137,30 +143,41 @@ namespace LookGuard
         }
     }
 
-    bool MayPutOn(const std::string& a_look, const std::filesystem::path& a_jslot)
+    namespace
     {
-        if (Hotkey::GetOption(Hotkey::Option::kSafetyMode)) {
-            logger::info("LookGuard: {} not put on - Safety Mode is on", Shown(a_look));
-            return false;
+        // The look with this key may go on by itself.
+        bool MayGoOn(const std::string& a_key)
+        {
+            if (Hotkey::GetOption(Hotkey::Option::kSafetyMode)) {
+                logger::info("LookGuard: {} not put on - Safe Mode is on", Shown(a_key));
+                return false;
+            }
+            std::lock_guard lock(g_lock);
+            if (g_held.contains(a_key)) {
+                logger::info("LookGuard: {} not put on - held back after two unexpected game closes ({})", Shown(a_key), a_key);
+                return false;
+            }
+            return true;
         }
-        const auto      key = KeyOf(a_look, a_jslot);
-        std::lock_guard lock(g_lock);
-        if (g_held.contains(key)) {
-            logger::info("LookGuard: {} not put on - held back after two unexpected game closes ({})", Shown(key), key);
-            return false;
+
+        // The look with this key goes on from now.
+        void GoesOn(const std::string& a_look, const std::string& a_key)
+        {
+            std::lock_guard lock(g_lock);
+            if (auto [it, added] = g_goingOn.try_emplace(a_look, a_key); added || it->second != a_key) {
+                it->second = a_key;
+                WriteGoingOn();
+            }
         }
-        return true;
     }
 
-    void Begin(const std::string& a_look, const std::filesystem::path& a_jslot)
-    {
-        const auto      key = KeyOf(a_look, a_jslot);
-        std::lock_guard lock(g_lock);
-        if (auto [it, added] = g_goingOn.try_emplace(a_look, key); added || it->second != key) {
-            it->second = key;
-            WriteGoingOn();
-        }
-    }
+    bool MayPutOn(const std::string& a_look, const std::filesystem::path& a_jslot) { return MayGoOn(KeyOf(a_look, a_jslot)); }
+
+    void Begin(const std::string& a_look, const std::filesystem::path& a_jslot) { GoesOn(a_look, KeyOf(a_look, a_jslot)); }
+
+    bool PlayerMayPutOn(const std::string& a_data) { return MayGoOn(PlayerKey(a_data)); }
+
+    void PlayerBegin(const std::string& a_data) { GoesOn(kPlayer, PlayerKey(a_data)); }
 
     void Finished(const std::string& a_look, bool a_ok)
     {

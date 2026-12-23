@@ -25,21 +25,21 @@ namespace Hotkey
                          // in Poll, so it also works while RaceMenu is open
         kFreeze,         // "Freeze NPC Toggle" (0.5.39, user; 0.5.40 renamed): the NPC under the crosshair (else the nearest one in front) held on its spot
         kOutfit,         // "RaceMenu Outfit Toggle" (0.5.39, user; 0.5.40 renamed): while RaceMenu is open only - its actor's worn armor off / back on
-        kHelmet          // "RaceMenu Helmet Toggle" (0.5.45, user; 0.5.55 renamed): while RaceMenu is open only - its actor's helmet / hood / circlet off / back on
+        kHelmet,         // "RaceMenu Helmet Toggle" (0.5.45, user; 0.5.55 renamed): while RaceMenu is open only - its actor's helmet / hood / circlet off / back on
+        kResetPlayer     // "Reset Player": an NPC's preset off your own character, the own look back (RealMenu::ResetPlayer)
     };
 
     // On / off options kept in the same settings file (Logging page checkboxes). All off on a fresh install (user
     // 2026-12-17); a settings file keeps each one as the user set it.
     enum class Option
     {
-        kConfirmPresets,  // Yes / No box before a Presets-tab Load / Save Preset
-        kConfirmSculpt,   // Yes / No box before a Sculpt-tab Import / Export Head
+        kConfirmPresets,  // Yes / No box before a Presets-tab Load / Save Preset and a Sculpt-tab Import / Export Head
         kKeepLooksNewGame,  // edited NPCs' look files used in a new game (off: set aside at kNewGame)
         kFullInvPlayer,     // your inventory lists every item
         kFullInvNpc,        // the NPC's side of Open Inventory lists every item
-        kAutoSave,          // a game save after Done on an NPC with an edit (AutoSave.cpp); OFF by default
         kSafetyMode,        // on: saved NPC looks are NOT put on by themselves at 3D load / game load (LookGuard.cpp)
-        kDetailedLog        // the long diagnostic log lines (Skin / Skin3D / HEAD / HeadCheck / menu dumps)
+        kDetailedLog,       // the long diagnostic log lines (Skin / Skin3D / HEAD / HeadCheck / menu dumps)
+        kPresetRaceSex      // a preset loaded in RaceMenu (NPC or player): switched to the preset's race + sex first
     };
 
     // A key: Windows virtual key + Ctrl / Shift / Alt (kModCtrl...). vk 0 = none.

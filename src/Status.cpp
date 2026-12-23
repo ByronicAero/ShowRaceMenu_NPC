@@ -26,10 +26,11 @@ namespace Status
         std::vector<std::string> g_addons;      // unknown RaceMenu add-on DLLs (file names)
 
         // DLLs that use RaceSexMenu and are handled (or checked and not needed for NPCs), lower case.
-        constexpr std::array<std::string_view, 9> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
+        constexpr std::array<std::string_view, 10> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
             "fuck-race.dll", "fuck.dll", "hairpositioner.dll", "lazyfollowersng.dll",
             "showracemenu-ng.dll",  // player-only race change fixes (skills / level), not needed for NPCs (handoff 2026-11-20)
-            "skeecosaveloadcrashfix.dll" };
+            "skeecosaveloadcrashfix.dll",
+            "lifecast.dll" };  // paused during an NPC session (AddOns.cpp)
 
         using util::Lower;  // shared: include/Util.h
 
@@ -72,6 +73,12 @@ namespace Status
     {
         std::lock_guard lock(g_lock);
         return g_rows;
+    }
+
+    std::size_t Clear(std::string_view a_part)
+    {
+        std::lock_guard lock(g_lock);
+        return std::erase_if(g_rows, [a_part](const Row& a_row) { return a_row.text.find(a_part) != std::string::npos; });
     }
 
     void ScanAddons()
@@ -170,6 +177,7 @@ namespace Status
             { { "Mu Skeleton Editor", "MuSE bone settings are taken off and put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
             // Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons work on the NPC" }, L"FUCK.dll", nullptr },
+            { { "Lifecast", "stays closed while you edit an NPC (it can only edit you) - you get the normal RaceMenu there" }, L"Lifecast.dll", nullptr },
             // Any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one
             { { "SkyPatcher", "looks SkyPatcher gives NPCs count as their original look" }, L"SkyPatcher.dll", nullptr },
         };

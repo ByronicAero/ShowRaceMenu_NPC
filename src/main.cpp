@@ -1,7 +1,7 @@
 // main - ShowRaceMenu NPC's entry point and SKSE message handling.
 
 #include "Addr.h"
-#include "AutoSave.h"
+#include "CleanSave.h"
 #include "Edit.h"
 #include "HairPos.h"
 #include "Inventory.h"
@@ -9,6 +9,7 @@
 #include "Logging.h"
 #include "LookGuard.h"
 #include "Menu.h"
+#include "LookPack.h"
 #include "PluginLooks.h"
 #include "Probe.h"
 #include "RaceSwitch.h"
@@ -78,6 +79,7 @@ namespace
         case SKSE::MessagingInterface::kPostLoad:
             SafeStep("Menu::Register", [] { Menu::Register(); });
             SafeStep("Hotkey::Start", [] { Hotkey::Start(); });
+            SafeStep("RealMenu::ListenToLazyFollowers", [] { RealMenu::ListenToLazyFollowers(); });  // it asks for edited looks
             SafeStep("RealMenu::InstallMorphListHook", [] { RealMenu::InstallMorphListHook(); });  // before skee's LoadMods (kDataLoaded)
             SafeStep("Skee::InstallSculptSpeedup", [] { Skee::InstallSculptSpeedup(); });
             break;
@@ -92,12 +94,14 @@ namespace
             SafeStep("RealMenu::Install", [] { RealMenu::Install(); });
             SafeStep("RealMenu::FillMissingMorphs", [] { RealMenu::FillMissingMorphs(); });  // face sliders on replacer head parts without their .tri
             SafeStep("RealMenu::FillMissingMeshes", [] { RealMenu::FillMissingMeshes(); });  // head parts whose mesh is not installed (Chooey's Eudora)
+            SafeStep("RealMenu::FindPlayerMeshes", [] { RealMenu::FindPlayerMeshes(); });  // a replacer's preset on the player, after a save load
             SafeStep("Inventory::Install", [] { Inventory::Install(); });  // after RealMenu::Install (its trampoline)
             SafeStep("RaceSwitch::Install", [] { RaceSwitch::Install(); });  // each race + sex keeps its look while RaceMenu is open
             SafeStep("RaceSwitch::DeleteLeftoverFiles", [] { RaceSwitch::DeleteLeftoverFiles(); });  // temporary looks a game closed with RaceMenu open left behind
             SafeStep("SkinTrace::Install", [] { SkinTrace::Install(); });  // skin data log (her 3D loads after a session)
             SafeStep("HairPos::Install", [] { HairPos::Install(); });
             SafeStep("Logging::Install", [] { Logging::Install(); });  // scan on entering a cell
+            SafeStep("LookPack::Start", [] { LookPack::Start(); });  // smaller look / mesh files (background)
             SafeStep("PluginLooks::Start", [] { PluginLooks::Start(); });  // NPC Addon column (background read)
             break;
         case SKSE::MessagingInterface::kPreLoadGame:
@@ -107,17 +111,20 @@ namespace
         case SKSE::MessagingInterface::kNewGame:
             SafeStep("HairPos::Reset", [] { HairPos::Reset(); });
             SafeStep("RealMenu::OwnLooksGameLoading", [] { RealMenu::OwnLooksGameLoading(); });
+            SafeStep("RealMenu::GameIsLoaded", [] { RealMenu::GameIsLoaded(); });
             SafeStep("RaceSwitch::NewGame", [] { RaceSwitch::NewGame(); });  // option 'Keep Modified NPC into a New Save'
             break;
         case SKSE::MessagingInterface::kSaveGame:
             SafeStep("RealMenu::GuardTintTypes", [&] { RealMenu::GuardTintTypes("game saving"); });  // before the save is written (pale face after load)
+            SafeStep("RealMenu::LooksOutOfSave", [] { RealMenu::LooksOutOfSave(); });  // nothing of the NPCs' looks in the save
             SafeStep("SkinTrace::LogPlayer", [&] { SkinTrace::LogPlayer("game saving"); });  // what this save keeps of her colours
-            if (a_message->data && a_message->dataLen) {  // Auto Save's own saves (the save's file name)
+            if (a_message->data && a_message->dataLen) {  // Clean Everything's save (the save's file name)
                 const auto* name = static_cast<const char*>(a_message->data);
-                SafeStep("AutoSave::OnGameSaved", [&] { AutoSave::OnGameSaved(std::string(name, strnlen(name, a_message->dataLen))); });
+                SafeStep("CleanSave::OnGameSaved", [&] { CleanSave::OnGameSaved(std::string(name, strnlen(name, a_message->dataLen))); });
             }
             break;
         case SKSE::MessagingInterface::kPostLoadGame:
+            SafeStep("RealMenu::GameIsLoaded", [] { RealMenu::GameIsLoaded(); });
             // What the save brought. 0.5.61 (crash 2026-12-10 14:03:48 in this line's face-tint read): no 3D read here -
             // the player's face material still holds the previous game's freed tint texture
             SafeStep("SkinTrace::LogPlayer", [&] { SkinTrace::LogPlayer("at load (before RaceMenu's reload)", false); });
@@ -125,12 +132,10 @@ namespace
             SafeStep("SkinTrace::PlayerAfterLoad", [] { SkinTrace::PlayerAfterLoad(); });
             SafeStep("Logging::RescanSoon", [&] { Logging::RescanSoon(2000); });  // Logging page lists for this save
             SafeStep("RealMenu::OwnLooksAfterLoad", [] { RealMenu::OwnLooksAfterLoad(); });  // own looks the 3D-loaded event missed
+            SafeStep("RealMenu::PlayerLookAfterLoad", [] { RealMenu::PlayerLookAfterLoad(); });  // a replacer's preset on the player
             SafeStep("HairPos::AfterLoad", [] { HairPos::AfterLoad(); });  // a save made while Hair Positioner was on an NPC -> the player's values back
-            SafeStep("RealMenu::RescueOldSaveRaces", [] {  // a save from before 0.4.171 - followers' race back to their preset's
-                if (RaceSwitch::LoadedOldSave()) {
-                    RealMenu::RescueOldSaveRaces();
-                }
-            });
+            SafeStep("RealMenu::CleanOlderSave", [] { RealMenu::CleanOlderSave(); });  // edits a save of the normal version has in it
+            SafeStep("RealMenu::RescueOldSaveRaces", [] { RealMenu::RescueOldSaveRaces(); });  // followers' race as their preset has it now
             break;
         default:
             break;
@@ -150,6 +155,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
         return false;
     }
     SafeStep("RaceSwitch::InstallSave", [] { RaceSwitch::InstallSave(); });  // co-save (preset files; 0.5.14 no race / sex looks)
+    SafeStep("RealMenu::ReserveMeshFiles", [] { RealMenu::ReserveMeshFiles(); });
     SafeStep("RealMenu::CopyBsaMorphInis", [] { RealMenu::CopyBsaMorphInis(); });  // BSA-only morph lists -> Meshes\ShowRaceMenuNPC\morphs.ini before skee reads them
     return true;
 }

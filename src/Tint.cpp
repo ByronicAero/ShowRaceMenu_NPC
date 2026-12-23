@@ -31,6 +31,8 @@ namespace Tint
         }
     }
 
+    std::string FaceFileOf(RE::TESNPC* a_npc) { return FaceTintPath(a_npc && a_npc->faceNPC ? a_npc->faceNPC : a_npc); }
+
     // The tint texture file of the actor's loaded face, relative to Data ("" when there is none).
     std::string LoadedTintPath(RE::Actor* a_actor)
     {

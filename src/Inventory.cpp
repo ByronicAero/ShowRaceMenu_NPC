@@ -100,9 +100,9 @@ namespace Inventory
             if (!actor) {
                 why = "ShowRaceMenu NPC: look at an NPC first";
             } else if (actor->IsDead()) {
-                why = "ShowRaceMenu NPC: that NPC is dead - loot the body instead";
+                why = "ShowRaceMenu NPC: that NPC is dead. Loot the body instead";
             } else if (!actor->Is3DLoaded()) {
-                why = "ShowRaceMenu NPC: that NPC is not nearby";
+                why = "ShowRaceMenu NPC: that NPC isn't nearby";
             }
             if (why) {
                 RE::DebugNotification(why);

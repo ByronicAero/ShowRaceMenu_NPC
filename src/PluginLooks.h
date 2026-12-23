@@ -14,4 +14,8 @@ namespace PluginLooks
     // skin, height / weight, skin tone, face sliders / parts, tint layers, template) compared with the plugin before
     // it; "" = none, not read yet, or an NPC made while playing.
     std::string LookAddonOf(const RE::TESNPC* a_npc);
+
+    // Any thread: a_npc is a race's first preset and its plugin gives it no face sliders / shapes (UBE's presets): what the game
+    // has in memory for it is not a face to use. False also until the plugins are read.
+    bool PresetWithoutFace(const RE::TESNPC* a_npc);
 }

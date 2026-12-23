@@ -6,8 +6,9 @@
 #include "Logging.h"
 
 #include "Addr.h"
-#include "AutoSave.h"
+#include "CleanSave.h"
 #include "Hotkey.h"
+#include "LookPack.h"
 #include "PluginLooks.h"
 #include "RealMenu.h"
 
@@ -191,6 +192,7 @@ namespace Logging
         {
             auto base = a_actor->GetActorBase();
             Row  r;
+            r.record = a_actor->GetActorBase() ? a_actor->GetActorBase()->GetFormID() : 0;
             r.ref = a_actor->GetFormID();
             r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(no name)";
             r.sex = base && base->IsFemale() ? "Female" : "Male";
@@ -218,6 +220,7 @@ namespace Logging
         Row BaseRow(RE::TESNPC* a_npc, bool a_lf, RE::FormID a_ref)
         {
             Row r;
+            r.record = a_npc ? a_npc->GetFormID() : 0;
             r.ref = a_ref;
             r.loaded = false;
             r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(no name)";
@@ -342,6 +345,39 @@ namespace Logging
     void Rescan()
     {
         Scan(static_cast<Mode>(g_lastMode.load()), g_lastMeters.load());
+    }
+
+    std::vector<Row> RowsOf(const std::vector<RE::TESNPC*>& a_npcs)
+    {
+        std::vector<Row>                           rows;
+        const auto                                 loaded = LoadedByBase();
+        std::unordered_map<RE::FormID, RE::FormID> refs;  // base / face NPC -> a reference; made when the first one is needed
+        bool                                       refsMade = false;
+        for (auto npc : a_npcs) {
+            if (!npc) {
+                rows.emplace_back();
+                continue;
+            }
+            const auto it = loaded.find(npc->GetFormID());
+            if (auto actor = it != loaded.end() ? it->second : nullptr; actor && actor->Is3DLoaded() && !actor->IsDisabled()) {
+                rows.push_back(ActorRow(actor, "", false));
+                continue;
+            }
+            if (!refsMade) {
+                refsMade = true;
+                for (auto a : AllActors()) {
+                    if (auto b = a->GetActorBase()) {
+                        refs.emplace(b->GetFormID(), a->GetFormID());
+                        if (auto face = b->GetRootFaceNPC(); face && face != b) {
+                            refs.emplace(face->GetFormID(), a->GetFormID());
+                        }
+                    }
+                }
+            }
+            const auto ref = refs.find(npc->GetFormID());
+            rows.push_back(BaseRow(npc, false, ref != refs.end() ? ref->second : 0));
+        }
+        return rows;
     }
 
     void ScanModified()
@@ -655,18 +691,17 @@ namespace Logging
         std::atomic<Uninstall>   g_uninstall{ Uninstall::kNone };
         std::atomic<std::size_t> g_uninstallSkipped{ 0 };
         std::atomic<bool>        g_uninstallSaved{ false };  // its game save was made
-    }
+        std::atomic<std::size_t>    g_uninstallFiles{ 0 };    // files it deleted
+        std::atomic<std::uintmax_t> g_uninstallBytes{ 0 };
 
-    void UninstallAll()
-    {
-        auto expected = g_uninstall.load();
-        if (expected == Uninstall::kProcessing || !g_uninstall.compare_exchange_strong(expected, Uninstall::kProcessing)) {
-            return;
-        }
-        g_uninstallSkipped = 0;
-        g_uninstallSaved = false;
-        logger::info("Logging: Uninstall Mod - Modified list made again, then every Modified NPC reset");
-        std::thread([]() {
+        std::atomic<bool>        g_reverting{ false };       // Revert All runs
+        std::atomic<std::size_t> g_revertSkipped{ 0 };
+        std::atomic<std::size_t> g_revertUnplaced{ 0 };  // ... and NPCs with no actor in the world
+
+        // Worker thread: the Modified list made again, then every NPC on it reset. a_skipped (one of the statics above) counts
+        // the ones that can't be reset now. Returns {resets asked for, resets that ran}.
+        std::pair<std::size_t, std::size_t> ResetEveryModified(const char* a_what, std::atomic<std::size_t>& a_skipped, std::atomic<std::size_t>* a_unplaced = nullptr)
+        {
             // the list as it is now (a scan already running counts too)
             ScanModified();
             for (int i = 0; i < 600 && ScanningModified(); ++i) {
@@ -676,13 +711,14 @@ namespace Logging
             auto        ran = std::make_shared<std::atomic<std::size_t>>(0);
             auto        reset = std::make_shared<std::atomic<std::size_t>>(0);
             std::size_t queued = 0;
+            std::size_t noActor = 0;  // not placed anywhere: never can be reset, its look file just goes
             // Only a LOADED NPC's reset rebuilds its 3D, so only loaded
             // ones keep 2 s between them; a not-loaded one is data only (shown on its next load) - 0.1 s apart
             auto lastLoaded = std::chrono::steady_clock::time_point{};
             for (const auto& r : rows) {
                 if (r.ref == 0) {  // not placed anywhere: nothing to reset
-                    ++g_uninstallSkipped;
-                    logger::info("Logging: Uninstall Mod - {} skipped (no placed actor)", r.actor);
+                    ++noActor;
+                    logger::info("Logging: {} - {} skipped (no placed actor)", a_what, r.actor);
                     continue;
                 }
                 auto       ref = RE::TESForm::LookupByID<RE::Actor>(r.ref);
@@ -698,13 +734,13 @@ namespace Logging
                     lastLoaded = std::chrono::steady_clock::now();
                 }
                 ++queued;
-                SKSE::GetTaskInterface()->AddTask([id = r.ref, lf = r.lf, ran, reset]() {
+                SKSE::GetTaskInterface()->AddTask([id = r.ref, lf = r.lf, ran, reset, a_what, &a_skipped]() {
                     auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
                     if (!actor || RealMenu::Active()) {
-                        ++g_uninstallSkipped;
-                        logger::info("Logging: Uninstall Mod - Reset NPC on {:08X} skipped ({})", id, actor ? "RaceMenu is open" : "not in memory now");
+                        ++a_skipped;
+                        logger::info("Logging: {} - Reset NPC on {:08X} skipped ({})", a_what, id, actor ? "RaceMenu is open" : "not in memory now");
                     } else {
-                        logger::info("Logging: Uninstall Mod - Reset NPC on {:08X} ({}{})", id, lf ? "Lazy Follower" : "NPC", actor->Is3DLoaded() ? "" : ", not loaded");
+                        logger::info("Logging: {} - Reset NPC on {:08X} ({}{})", a_what, id, lf ? "Lazy Follower" : "NPC", actor->Is3DLoaded() ? "" : ", not loaded");
                         RealMenu::RestoreErinSkin(actor);
                         ++*reset;
                     }
@@ -716,15 +752,101 @@ namespace Logging
             }
             std::this_thread::sleep_for(std::chrono::seconds(2));  // the last one's rebuild
             RescanSoon(0);
-            logger::info("Logging: Uninstall Mod - done: {} reset, {} skipped", reset->load(), g_uninstallSkipped.load());
+            logger::info("Logging: {} - done: {} reset, {} skipped, {} with no placed actor", a_what, reset->load(), a_skipped.load(), noActor);
+            if (a_unplaced) {
+                *a_unplaced = noActor;
+            }
+            return { queued, ran->load() };
+        }
+    }
+
+    void UninstallAll()
+    {
+        auto expected = g_uninstall.load();
+        if (g_reverting || expected == Uninstall::kProcessing || !g_uninstall.compare_exchange_strong(expected, Uninstall::kProcessing)) {
+            return;
+        }
+        g_uninstallSkipped = 0;
+        g_uninstallSaved = false;
+        g_uninstallFiles = 0;
+        g_uninstallBytes = 0;
+        logger::info("Logging: Clean Everything - Modified list made again, then every Modified NPC reset");
+        std::thread([]() {
+            const auto before = RealMenu::MadeFiles();  // each NPC's reset deletes its own files already: they count too
+            const auto [queued, ran] = ResetEveryModified("Clean Everything", g_uninstallSkipped);
+            // The player's own character: a replacer's preset look + head off (before its mesh files are deleted)
+            auto player = std::make_shared<std::atomic<int>>(0);  // 1 = through, 2 = through + rebuilt, 3 = not now
+            auto npcLook = std::make_shared<std::atomic<bool>>(false);  // else a preset of the user's own is on: it stays
+            SKSE::GetTaskInterface()->AddTask([player, npcLook]() {
+                *npcLook = RealMenu::NpcLookOnPlayer();
+                const auto off = RealMenu::RemovePlayerLook("Clean Everything");
+                *player = !off ? 3 : *off ? 2 : 1;
+            });
+            for (int i = 0; i < 300 && *player == 0; ++i) {  // 30 s at most
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            if (*player == 2) {
+                std::this_thread::sleep_for(std::chrono::seconds(2));  // its rebuild
+            } else if (*player != 1) {
+                ++g_uninstallSkipped;
+                logger::info("Logging: Clean Everything - your character was not checked (RaceMenu is open)");
+            }
+            // Then the files this mod made - only when every NPC was reset (a skipped one still needs its look file), and
+            // before the save, which takes the look files along
+            if (g_uninstallSkipped == 0 && ran >= queued) {
+                RealMenu::DeleteMadeFiles();
+                std::size_t    files = 0;
+                std::uintmax_t bytes = 0;
+                for (const auto& [file, size] : before) {
+                    std::error_code ec;
+                    if (!std::filesystem::exists(file, ec) && !ec) {
+                        ++files;
+                        bytes += size;
+                    }
+                }
+                g_uninstallBytes = bytes;
+                g_uninstallFiles = files;  // last: the page shows both once this one is there
+                logger::info("Logging: Clean Everything - {} of {} file(s) of this mod gone, the resets' own included ({:.1f} MB on the drive)", files,
+                    before.size(), bytes / (1024.0 * 1024.0));
+                LookPack::CleanNow();  // other saves can still need some of the shared face colours: those stay
+            } else {
+                logger::info("Logging: Clean Everything - the mod's files are kept: not every NPC was reset");
+            }
+            if (!*npcLook) {
+                RealMenu::ForgetOwnFace();
+            } else if (*player == 1 || *player == 2) {
+                RealMenu::PutOwnFaceBack();  // the player's own look from before an NPC's preset, once this window is closed; the save waits
+            }
             g_uninstall = Uninstall::kDone;
-            AutoSave::SaveForUninstall();  // then a game save (once this window is closed)
+            CleanSave::Request();  // then a game save (once this window is closed)
         }).detach();
     }
+
+    void RevertAll()
+    {
+        if (g_uninstall == Uninstall::kProcessing || g_reverting.exchange(true)) {
+            return;
+        }
+        g_revertSkipped = 0;
+        g_revertUnplaced = 0;
+        logger::info("Logging: Revert All - Modified list made again, then every Modified NPC reset");
+        std::thread([]() {
+            ResetEveryModified("Revert All", g_revertSkipped, &g_revertUnplaced);
+            g_reverting = false;
+        }).detach();
+    }
+
+    bool Reverting() { return g_reverting.load(); }
+
+    std::size_t RevertSkipped() { return g_revertSkipped.load(); }
+
+    std::size_t RevertUnplaced() { return g_revertUnplaced.load(); }
 
     Uninstall UninstallState() { return g_uninstall.load(); }
 
     std::size_t UninstallSkipped() { return g_uninstallSkipped.load(); }
+
+    std::pair<std::size_t, std::uintmax_t> UninstallDeleted() { return { g_uninstallFiles.load(), g_uninstallBytes.load() }; }
 
     void NoteModified()
     {

@@ -20,6 +20,12 @@ namespace LookGuard
     void Begin(const std::string& a_look, const std::filesystem::path& a_jslot);
     void Finished(const std::string& a_look, bool a_ok = true);
 
+    // The same for what a replacer's preset gave the player (text in the save, RealMenu::PlayerLookFromSave); it is called
+    // kPlayer in the lists and for Finished.
+    inline constexpr const char* kPlayer = "Your character";
+    bool                         PlayerMayPutOn(const std::string& a_data);
+    void                         PlayerBegin(const std::string& a_data);
+
     // Logging page: the held-back looks, and allowing them all again.
     std::vector<std::string> HeldBack();
     void                     AllowAll();

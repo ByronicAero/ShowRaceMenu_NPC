@@ -3,8 +3,10 @@
 // TextUtil - text and file-name helpers with no game code, so the test program (tests\Tests.cpp) can check them.
 // Needs only the C++ standard library and the Windows API (<windows.h> or CommonLib, included before this file).
 
+#include <charconv>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -85,6 +87,34 @@ namespace util
         return a_text;
     }
 
+    // A texture path of one of OSkin NG's skin packs (textures\\OSkin\\<pack>\\...), in any spelling the game uses.
+    inline bool IsOSkinPath(std::string_view a_path)
+    {
+        auto path = Lower(std::string(a_path));
+        std::ranges::replace(path, '/', '\\');
+        for (const std::string_view start : { std::string_view("data\\"), std::string_view("textures\\") }) {
+            if (path.starts_with(start)) {
+                path.erase(0, start.size());
+            }
+        }
+        return path.starts_with("oskin\\");
+    }
+
+    // A bone every animation places itself, each frame (body, arms, legs, head; not breasts, weapons or RaceMenu's CME bones).
+    inline bool IsPosedBone(std::string_view a_name)
+    {
+        if (!a_name.starts_with("NPC ")) {
+            return false;
+        }
+        a_name.remove_prefix(4);
+        if (a_name.starts_with("L ") || a_name.starts_with("R ")) {
+            a_name.remove_prefix(2);
+        }
+        constexpr std::string_view kBones[] = { "Root", "COM", "Pelvis", "Spine", "Neck", "Head", "Clavicle", "UpperArm", "Forearm", "Hand", "Finger",
+            "Thigh", "Calf", "Foot", "Toe" };
+        return std::ranges::any_of(kBones, [a_name](std::string_view a_bone) { return a_name.starts_with(a_bone); });
+    }
+
     // Hex text "a1b2..." -> bytes (a last odd digit is ignored).
     inline std::vector<std::uint8_t> Hex(std::string_view a_text)
     {
@@ -103,6 +133,42 @@ namespace util
             h = (h ^ c) * 1099511628211ull;
         }
         return h;
+    }
+
+    // Numbers as one text: each x 10000, rounded, with a space between ("12345 -7 0"). Keeps a shape's vertices in a preset
+    // file small (one text instead of a line per number). 0 for a value that is not a number.
+    inline std::string PackNumbers(const std::vector<float>& a_values)
+    {
+        std::string out;
+        out.reserve(a_values.size() * 7);
+        char buf[24];
+        for (const float v : a_values) {
+            const auto n = std::isfinite(v) && std::fabs(v) < 1.0e6f ? std::llround(static_cast<double>(v) * 10000.0) : 0ll;
+            const auto end = std::to_chars(buf, buf + sizeof(buf), n).ptr;
+            if (!out.empty()) {
+                out += ' ';
+            }
+            out.append(buf, end);
+        }
+        return out;
+    }
+
+    // PackNumbers' text read back. Empty when anything else is in it.
+    inline std::vector<float> UnpackNumbers(std::string_view a_text)
+    {
+        std::vector<float> out;
+        const char*        at = a_text.data();
+        const char* const  end = at + a_text.size();
+        while (at != end) {
+            long long  n = 0;
+            const auto r = std::from_chars(at, end, n);
+            if (r.ec != std::errc() || (r.ptr != end && (*r.ptr != ' ' || r.ptr + 1 == end))) {
+                return {};
+            }
+            out.push_back(static_cast<float>(static_cast<double>(n) / 10000.0));
+            at = r.ptr == end ? end : r.ptr + 1;
+        }
+        return out;
     }
 
     // Now in steady_clock milliseconds.

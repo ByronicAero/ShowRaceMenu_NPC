@@ -29,6 +29,14 @@ namespace RaceSwitch
 
     // a_updateBody = also ErinRace.UpdateSkin (body follows the skin) - only when the actor stays Erin; after a
     // race change back to Erin, ErinRace's own setup does the body and an extra UpdateSkin left TWO Erin heads (Ciel).
+    // Main thread: the text of an Erin extra preset (.ini) put on a_actor; shows after its next rebuild. False: not loaded.
+    bool LoadErinText(RE::Actor* a_actor, const std::string& a_text, std::string_view a_why);
+
+    // The player's Erin extras now (skin texture, extra colours, eyes) as the text of an Erin extra preset; "" when not on an Erin race
+    // or with another ErinRace version. PutPlayerErinText: on the player again. Main / UI thread.
+    std::string PlayerErinText();
+    bool        PutPlayerErinText(const std::string& a_text);
+
     void LoadErinSkinLater(RE::Actor* a_actor, const std::string& a_preset, std::string_view a_why, bool a_updateBody = false);
 
     // An actor's (ref form ID) old kept races (KeptRacesOf) dropped - Reset NPC / Reset Lazy Follower. a_why: log.
@@ -40,11 +48,32 @@ namespace RaceSwitch
     void ResetRaceLook();
     // UI thread, RaceMenu open - the race + sex the actor is on now back to the race's defaults (hotkey).
     void DefaultRaceLook();  // no caller (its hotkey was removed, user 2026-12-17)
+    // A race / sex was changed since this RaceMenu opened (a look before it is saved).
+    bool ChangedThisMenu();
+    // Main thread, the actor's 3D was just built again: after a race / sex change the old race's bone sizes go off it at once.
+    void NewRace3D(RE::Actor* a_actor);
 
     // 0.4.167 (user: a hotkey to leave the menu and undo everything), UI thread, while RaceMenu is open (player or NPC):
     // sex and race back to the ones the menu opened on, their start look, then the menu closes like Done (no name box)
     // and this session's race / sex looks are not kept. Steps ~2.5 s apart.
     void LeaveAndUndo();
+
+    // How long SwitchThen waits after each change: kFull = as long as every step of it takes, kShort = without the start look,
+    // kFast = also the race change right after the sex change (the player).
+    enum class Pace
+    {
+        kFull,
+        kShort,
+        kFast
+    };
+
+    // UI thread, RaceMenu open: the menu's actor switched to a race + sex through the menu's own calls (sex, then race), then
+    // a_done(true) once the switch has settled; a_done(false) when it could not. Not called if the menu closes or another
+    // switch starts. Each change is an undo step like one made by hand.
+    void SwitchThen(RE::FormID a_race, bool a_female, std::function<void(bool)> a_done, Pace a_pace = Pace::kFull);
+
+    // UI thread: RaceMenu closed like Done, without the name box. a_what: log text.
+    void CloseMenu(std::string_view a_what);
 
     // Back to her look at the menu's open - sex, race, then that
     // race's start look; the menu stays open. UI thread.
@@ -75,9 +104,43 @@ namespace RaceSwitch
     bool TakeLeftByUndo();
 
     // Reset NPC - every skee body slider value and node transform on the actor taken off (a preset load in a
-    // session leaves them: RaceMenu, OBody, MuSE keys; mods that set their own put them back on her next 3D load).
-    // Main thread. Returns the number of body slider values taken off.
-    std::size_t ClearBody(RE::Actor* a_actor);
+    // session leaves them: RaceMenu, OBody keys; mods that set their own put them back on the next 3D load).
+    // a_sameSkeleton: the actor keeps its race + sex - Mu Skeleton Editor's bone positions stay (SOFTBODY's mouth / breast
+    // bones), else they go too. Main thread. Returns the number of body slider values taken off.
+    std::size_t ClearBody(RE::Actor* a_actor, bool a_sameSkeleton);
+
+    // The body sliders + RaceMenu's body scales of a look file (its .jslot) on the actor, instead of the ones the loaded save has.
+    // a_newSkeleton: its race / sex was just changed. Main thread, before skee loads the look.
+    void PutLookBody(RE::Actor* a_actor, const nlohmann::ordered_json& a_look, bool a_newSkeleton);
+
+    // What the look file a_look (.jslot) puts on a_actor in skee, remembered until ForgetLookBodies: BodiesOutOfSave takes it out.
+    // a_foreign: the look is on another race / sex than the plugin's. a_onlyInSave: an older save has it in its data, it is not on
+    // the NPC in this game yet. Main thread.
+    void NoteLookBody(RE::Actor* a_actor, const nlohmann::ordered_json& a_look, bool a_foreign, bool a_onlyInSave = false);
+    void ForgetLookBody(RE::FormID a_ref);
+    // The same for a Lazy Follower whose edit has its own file: its original preset's body sliders go into the save instead.
+    void NoteFollowerBody(RE::Actor* a_actor, const nlohmann::ordered_json& a_look, const nlohmann::ordered_json& a_original, bool a_foreign);
+    // Main thread, before the actor gets another race outside RaceMenu: Mu Skeleton Editor's bone keys of the old one off.
+    void TakeOffBoneKeys(RE::Actor* a_actor);
+    std::vector<RE::FormID> NotedLookBodies();
+    void NoteHairPos(RE::FormID a_ref);  // its Hair Positioner values are in the look file now
+
+    // After a load: the save goes with another version of the Lazy Followers preset a_preset than the one on the drive.
+    bool FollowerBehind(const std::string& a_preset, bool a_edited);
+
+    // Right before a save is written (kSaveGame): body sliders, body scales and paints of the noted looks leave skee's data (what
+    // is shown stays), the OBody body from before the first edit goes in. They come back once the save is written, a_after is
+    // run with them (main thread).
+    void BodiesOutOfSave(std::function<void()> a_after);
+    // The same at once, when a game load comes first. a_forget: the noted looks are forgotten too.
+    void BodiesBackNow(bool a_forget);
+
+    // Reset Lazy Follower - RaceMenu's own body scale keys (Body Scale tab) taken off the actor and its shown skeleton,
+    // before its preset is loaded again. Other mods' keys stay. Main thread.
+    void TakeOffBodyScales(RE::Actor* a_actor);
+
+    // RaceMenu 0.4.16 (Skyrim 1.5.97) only: every paint off the NPC, its textures too. False: another version, nothing done.
+    bool TakeOffPaints(RE::Actor* a_actor);
 
     // The actor's OBody body slider values (skee key "OBody",
     // with OBody's "obody_processed" marker) as [{ "name", "value" }], and putting such a list back (applied at once).
@@ -91,7 +154,42 @@ namespace RaceSwitch
     // skin (WNAM; Chooey's via SkyPatcher) with no body piece (armor addon) for its race now is set aside for the game run
     // (the race's skin is used); back on a race it fits it is put back. True if the skin changed (rebuild the body).
     // Its own skin is kept only on its plugin race and a sibling race, else the race's own body.
+    // A skin / pieces from a preset (SetPresetSkin) are fitted to the race too.
     bool FitSkinToRace(RE::Actor* a_actor, std::string_view a_why);
+
+    // What a preset brings for the body: the skin of the NPC it was saved from (body model + textures) and that skin's extra
+    // pieces (armor addons: horns...), which go on the NPC's own skin where the whole skin can't be used.
+    struct BodySkin
+    {
+        RE::TESObjectARMO*              skin = nullptr;    // the NPC's own skin (WNAM)
+        bool                            raceSkin = false;  // it had none: the race's skin
+        RE::FormID                      race = 0;          // the skin is used on this race only (0: the race it is set on)
+        std::vector<RE::TESObjectARMA*> pieces;
+
+        bool Empty() const { return !skin && !raceSkin && pieces.empty(); }
+    };
+
+    // What a_actor's body shows now - for a preset saved from it.
+    BodySkin ShownSkin(RE::Actor* a_actor);
+
+    // What a_npc got from a preset (on it or waiting for a race it fits).
+    BodySkin PresetSkin(RE::TESNPC* a_npc);
+
+    // Main thread: a_skin instead of what it got before (empty: its own skin). Only this NPC gets it. True if its skin
+    // changed (its 3D must be rebuilt).
+    bool SetPresetSkin(RE::TESNPC* a_npc, RE::TESRace* a_race, const BodySkin& a_skin, std::string_view a_why);
+
+    // A game load / new game: every NPC's own skin back (the looks of that game put their pieces on again).
+    void ForgetPresetSkins();
+
+    // The record height (NAM6, multiplied with the race's height) a_npc got from a preset, none if it has its own.
+    std::optional<float> PresetHeight(RE::TESNPC* a_npc);
+
+    // Main thread: that record height on the NPC, its loaded 3D resized (none: its own height back).
+    void SetPresetHeight(RE::Actor* a_actor, std::optional<float> a_height, std::string_view a_why);
+
+    // A game load / new game: every NPC's own height back (the looks of that game put theirs on again).
+    void ForgetHeights();
 
     // a_race is a sibling of a_npc's plugin race - its name
     // is the plugin race's name, alone or + more ("Breton" -> "Breton DZ"; vampire races share the name) and the NPC's own skin (WNAM) has a body piece for it.

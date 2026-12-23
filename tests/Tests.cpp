@@ -7,6 +7,20 @@
 
 #include "TextUtil.h"
 #include "SkseLog.h"
+#include "EyeMatch.h"
+#include "LookFiles.h"
+#include "MaskImage.h"
+
+#include <winioctl.h>
+
+#include "LookPackCore.h"
+#include "ColourStoreCore.h"
+#include "GlobalLooksCore.h"
+#include "SharePackCore.h"
+#include "LookCache.h"
+
+#include <cmath>
+#include <fstream>
 
 #include <sstream>
 
@@ -55,6 +69,22 @@ static const wchar_t kRussianWide[] = L"\u041B\u0438\u0434\u0438\u044F";
 
 int main()
 {
+    // util::IsPosedBone
+    CHECK(util::IsPosedBone("NPC COM [COM ]"));
+    CHECK(util::IsPosedBone("NPC L Calf [LClf]"));
+    CHECK(util::IsPosedBone("NPC Spine2 [Spn2]"));
+    CHECK(!util::IsPosedBone("CME Neck [Neck]"));
+    CHECK(!util::IsPosedBone("NPC L Breast"));
+    CHECK(!util::IsPosedBone("WeaponAxe"));
+
+    // util::IsOSkinPath
+    CHECK(util::IsOSkinPath("textures\\OSkin\\Pack A\\female\\femalehead.dds"));
+    CHECK(util::IsOSkinPath("Data/Textures/oskin/x/femalehead_msn.dds"));
+    CHECK(util::IsOSkinPath("OSkin\\x\\y.dds"));
+    CHECK(!util::IsOSkinPath("textures\\actors\\character\\female\\femalehead.dds"));
+    CHECK(!util::IsOSkinPath("textures\\actors\\character\\oskin\\femalehead.dds"));
+    CHECK(!util::IsOSkinPath("-"));
+
     // util::Lower / Hex
     CHECK(util::Lower("AbC_Nord") == "abc_nord");
     CHECK(util::Lower("") == "");
@@ -120,6 +150,632 @@ int main()
         CHECK(!ReadSkseStart(none).skeeListed);
         std::istringstream empty("");
         CHECK(!ReadSkseStart(empty).readable);
+    }
+
+    // PackNumbers / UnpackNumbers: a face shape in a preset file
+    {
+        const std::vector<float> shape{ 1.2345f, -120.33f, 0.0f, -0.00004f, 8.27f };
+        const auto               text = util::PackNumbers(shape);
+        CHECK(text == "12345 -1203300 0 0 82700");
+        const auto back = util::UnpackNumbers(text);
+        bool       same = back.size() == shape.size();
+        for (std::size_t i = 0; same && i < back.size(); ++i) {
+            same = std::fabs(back[i] - shape[i]) < 0.0001f;
+        }
+        CHECK(same);
+        CHECK(util::UnpackNumbers("").empty());
+        CHECK(util::UnpackNumbers("12 x 3").empty());
+        CHECK(util::UnpackNumbers("12  3").empty());
+        CHECK(util::UnpackNumbers("12 ").empty());
+    }
+
+    // EyeMatch: the same eye mesh moved / resized by face sliders is still found; another vertex order or count is not
+    {
+        std::vector<EyeMatch::Point> eyes, lower, bigger, mixed;
+        for (int i = 0; i < 176; ++i) {
+            const float side = i < 88 ? -2.6f : 2.6f, a = static_cast<float>(i % 88) * 0.7f, r = 0.4f + 0.01f * static_cast<float>(i % 88);
+            const EyeMatch::Point p{ side + r * std::cos(a), 8.0f + 0.3f * std::sin(a * 0.5f), 3.3f + r * std::sin(a) };
+            eyes.push_back(p);
+            lower.push_back({ p[0], p[1] + 0.1f, p[2] - 0.43f });
+            bigger.push_back({ side + (p[0] - side) * 1.3f, p[1], 3.3f + (p[2] - 3.3f) * 1.3f + 0.4f });
+        }
+        for (int i = 0; i < 176; ++i) {
+            mixed.push_back(eyes[static_cast<std::size_t>(i / 88 * 88 + (i % 88 * 37) % 88)]);
+        }
+        CHECK(EyeMatch::SameMesh(eyes, eyes) && EyeMatch::SameMesh(eyes, lower) && EyeMatch::SameMesh(eyes, bigger));
+        CHECK(!EyeMatch::SameMesh(eyes, mixed));
+        // another mesh: the smooth move is right where it was measured, and a shifted eye keeps its form
+        std::vector<EyeMatch::Point> moves;
+        for (const auto& p : eyes) {
+            const float in = p[0] < 0.0f ? 1.0f : -1.0f;
+            moves.push_back({ in * 0.2f, 0.1f + 0.05f * (p[2] - 3.3f), -0.4f + 0.1f * (p[2] - 3.3f) });
+        }
+        const auto  fields = EyeMatch::Fit(eyes, moves);
+        float       off = 0.0f, bend = 0.0f;
+        const auto  at0 = fields[0].At(eyes[0]), shifted0 = fields[0].At(lower[0]);
+        for (std::size_t i = 0; i < 176; ++i) {
+            const auto a = fields[i / 88].At(eyes[i]), b = fields[i / 88].At(lower[i]);
+            for (std::size_t k = 0; k < 3; ++k) {
+                off = std::max(off, std::abs(a[k] - moves[i][k]));
+                bend = i < 88 ? std::max(bend, std::abs((b[k] - a[k]) - (shifted0[k] - at0[k]))) : bend;
+            }
+        }
+        CHECK(off < 0.03f && bend < 0.001f);
+        const auto far0 = fields[0].At({ -2.6f, 8.0f, 40.0f });
+        CHECK(far0[0] == 0.0f && far0[2] == 0.0f && !EyeMatch::Fit({}, {})[0].set);
+        lower.pop_back();
+        CHECK(!EyeMatch::SameMesh(eyes, lower) && !EyeMatch::SameMesh({}, {}));
+    }
+
+    // LookFiles: names, paths, and the move of older look files into the own folders (in a temporary folder)
+    {
+        namespace fs = std::filesystem;
+        using namespace LookFiles;
+        const std::string cubbi = "SRMNPC_Cubbi~2_Cubbi Follower.esp_00080A", old = "SRMNPC_Sven_Skyrim.esm_013BB1", stuck = "SRMNPC_Aela_Skyrim.esm_01A696";
+        CHECK(IsOwn(cubbi) && !IsOwn("Ciel") && !IsOwn("SRMNPC_Switch_00000014_00013746_M") && !IsOwn("SRMNPC_Undo_FE18F80C_3") && !IsOwn("SRMNPC_Cubbi FE18F80A Clean"));
+        CHECK(Jslot(cubbi) == fs::path("Data/SKSE/Plugins/CharGen/Exported/SRMNPC_Cubbi~2_Cubbi Follower.esp_00080A.jslot"));
+        CHECK(SkeeName(cubbi) == cubbi);
+        CHECK(HasOwnSuffix(cubbi) && HasOwnSuffix(old) && !HasOwnSuffix("Ciel_Erin _CBBE 3BA") && !HasOwnSuffix("Vicky_Nord_UBE 2.0"));
+        std::error_code ec;
+        const auto      before = fs::current_path();
+        const auto      root = fs::temp_directory_path() / ("srmnpc_test_" + std::to_string(::GetCurrentProcessId()));
+        auto            put = [](const fs::path& a_file, const char* a_text) {
+            fs::create_directories(a_file.parent_path());
+            std::ofstream(a_file, std::ios::binary) << a_text;
+        };
+        auto get = [](const fs::path& a_file) {
+            std::ifstream in(a_file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        fs::create_directories(root);
+        fs::current_path(root);
+        for (const auto& n : { cubbi, old, stuck, std::string("Ciel"), std::string("SRMNPC_Switch_00000014_00013746_M") }) {
+            put(fs::path(kOldLooks) / (n + ".jslot"), ("look " + n).c_str());
+            put(fs::path(kOldColours) / (n + ".dds"), ("colours " + n).c_str());
+        }
+        put(fs::path(kOldLooks) / "SRMNPC_Ciel.race.bak", "bak");
+        put(fs::path(kOldCopies) / "SRMNPC_Cubbi_5.dds", "copy");
+        put(fs::path(kNewLooks) / "Aela_Skyrim.esm_01A696.jslot", "another file");  // in the way: that look stays
+        put(fs::path(kOldLooks) / "SRMNPC_Ciel.jslot.bak", "original look");
+        put(fs::path(kOldColours) / "SRMNPC_Ciel.dds.bak", "original colours");
+        put(fs::path(kErinPresets) / "Ciel_Erin.ini", "erin");
+        put(fs::path(kErinPresets) / "SRMNPC_Ciel_Erin.ini.bak", "original erin");
+        put(fs::path(kOldLooks) / (old + ".jslot.bak"), "own leftover");  // of an own look: no original of a preset
+        CHECK(BackedUp().size() == 3 && Backup(fs::path(kOldLooks) / "Ciel.race") == fs::path(kOldLooks) / "SRMNPC_Ciel.race.bak");
+        CHECK(Names().size() == 3);
+        int moved = 0, stayed = 0;
+        UseOwnFolders([&](const std::string&, bool a_ok) { ++(a_ok ? moved : stayed); });
+        CHECK(moved == 2 + 4 && stayed == 1);
+        CHECK(get(Backup(fs::path(kOldLooks) / "Ciel.race")) == "bak" && Backup(fs::path(kOldLooks) / "Ciel.race") == fs::path(kBackups) / "Ciel.race.bak");
+        CHECK(get(Backup(fs::path(kOldLooks) / "Ciel.jslot")) == "original look" && get(Backup(fs::path(kOldColours) / "Ciel.dds")) == "original colours");
+        CHECK(get(Backup(fs::path(kErinPresets) / "Ciel_Erin.ini")) == "original erin" && !fs::exists(fs::path(kErinPresets) / "SRMNPC_Ciel_Erin.ini.bak"));
+        CHECK((BackedUp() == std::vector<std::string>{ std::string(kOldLooks) + "/Ciel.jslot", std::string(kErinPresets) + "/Ciel_Erin.ini",
+                                 std::string(kOldColours) + "/Ciel.dds" }));
+        CHECK(get(fs::path(kNewLooks) / "Cubbi~2_Cubbi Follower.esp_00080A.jslot") == "look " + cubbi);
+        CHECK(get(Dds(cubbi)) == "colours " + cubbi && Dds(cubbi) == fs::path(kNewColours) / "Cubbi~2_Cubbi Follower.esp_00080A.dds");
+        CHECK(!fs::exists(fs::path(kOldLooks) / (cubbi + ".jslot")) && !fs::exists(fs::path(kOldColours) / (old + ".dds")));
+        CHECK(get(Jslot(stuck)) == "look " + stuck && get(Dds(stuck)) == "colours " + stuck && SkeeName(stuck) == stuck);  // both files still together
+        CHECK(get(fs::path(kNewLooks) / "Aela_Skyrim.esm_01A696.jslot") == "another file");
+        CHECK(get(Jslot("Ciel")) == "look Ciel" && !fs::exists(fs::path(kOldLooks) / "SRMNPC_Ciel.race.bak"));  // a follower's preset is not touched
+        CHECK(fs::exists(fs::path(kOldLooks) / "SRMNPC_Switch_00000014_00013746_M.jslot") && !fs::exists(kOldCopies));
+        const auto names = Names();
+        CHECK(names.size() == 3 && std::ranges::find(names, cubbi) != names.end() && std::ranges::find(names, stuck) != names.end());
+        CHECK(Names(true).size() == 3);
+        CHECK(SkeeName(cubbi) == "..\\ShowRaceMenuNPC\\Cubbi~2_Cubbi Follower.esp_00080A");
+        CHECK(GameDds(cubbi) == "Textures\\CharGen\\Exported\\..\\ShowRaceMenuNPC\\Cubbi~2_Cubbi Follower.esp_00080A.dds");
+        CHECK(!IsCopy(util::Lower(GameDds(cubbi))) && IsCopy("textures\\chargen\\showracemenunpc\\temp\\cubbi_1.dds"));
+        // a save from before the move, one from after it, and files that are no looks of this mod
+        CHECK(Current("Data/Textures/CharGen/Exported/" + cubbi + ".dds") == "Data/Textures/CharGen/ShowRaceMenuNPC/Cubbi~2_Cubbi Follower.esp_00080A.dds");
+        CHECK(Current(Text(Jslot(cubbi))) == Text(Jslot(cubbi)));
+        CHECK(Current("Data/SKSE/Plugins/CharGen/Exported/ShowRaceMenu_Sven_Skyrim.esm_013BB1.jslot") == Text(Jslot(old)));
+        CHECK(Current("Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot") == "Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot");
+        put(fs::path(kNewLooks) / "SRMNPC_Cubbi~1_Cubbi Follower.esp_00080A.jslot.later", "x");
+        CHECK(SetAside().size() == 1 && Names().size() == 3);
+        moved = 0;
+        fs::remove(fs::path(kNewLooks) / "Aela_Skyrim.esm_01A696.jslot", ec);
+        UseOwnFolders([&](const std::string&, bool a_ok) { moved += a_ok; });  // the next game start: only the one left
+        CHECK(moved == 1 && Names().size() == 3 && InOwnFolder(stuck));
+        // looks an older save takes away: a copy each, the same one only once, the newest kKeepRemoved stay
+        auto count = [] { return std::distance(fs::directory_iterator(kRemoved), fs::directory_iterator()); };
+        put("tmp/new.jslot", "look A");
+        CHECK(KeepRemoved("tmp/new.jslot", "SRMNPC_Cubbi~3_Cubbi Follower.esp_00080A.jslot.later") && count() == 1);
+        CHECK(!KeepRemoved("tmp/new.jslot", "Cubbi~3_Cubbi Follower.esp_00080A.jslot") && count() == 1);
+        CHECK(get(fs::directory_iterator(kRemoved)->path()) == "look A");
+        CHECK(PathText(fs::directory_iterator(kRemoved)->path().filename()).starts_with("Cubbi~3_Cubbi Follower.esp_00080A 2"));
+        CHECK(!KeepRemoved("tmp/new.jslot", "SRMNPC_Cubbi~3_Cubbi Follower.esp_00080A.dds.later") && !KeepRemoved("not there", "x.jslot"));
+        for (int i = 0; i < 30; ++i) {
+            put("tmp/new.jslot", ("look " + std::to_string(i)).c_str());
+            CHECK(KeepRemoved("tmp/new.jslot", "Cubbi~3_Cubbi Follower.esp_00080A.jslot"));
+        }
+        CHECK(count() == static_cast<std::ptrdiff_t>(kKeepRemoved) && !KeepRemoved("tmp/new.jslot", "Cubbi~3_Cubbi Follower.esp_00080A.jslot"));
+        CHECK(Names().size() == 3 && BackedUp().size() == 3);  // the copies are no looks in use and no originals
+        // short names: the .jslot tells the plugin
+        const std::string made = "{\"a\":1,\"srmnpcMadeFor\":{\"file\":\"Cubbi Follower.esp\",\"id\":2058,\"winner\":\"abcd_cubbi.esp\"}}";
+        const std::string owned = "{ \"srmnpcOwner\" : \"Skyrim.esm|013BB1\" }";
+        CHECK(OwnerSuffix(made) == "_Cubbi Follower.esp_00080A" && OwnerSuffix(owned) == "_Skyrim.esm_013BB1" && OwnerSuffix("{}").empty() && OwnerSuffix("").empty());
+        const fs::path looks = kNewLooks, tints = kNewColours;
+        put(looks / "Cubbi~2_Cubbi Follower.esp_00080A.jslot", made.c_str());
+        put(looks / "Sven_Skyrim.esm_013BB1.jslot", owned.c_str());
+        put(looks / "Cubbi~2_Other_Mod.esp_00080A.jslot", "{\"srmnpcOwner\":\"Other_Mod.esp|00080A\"}");  // same name + ID, another plugin
+        UseOwnFolders([](const std::string&, bool) {});
+        const std::string twin = "SRMNPC_Cubbi~2_Other_Mod.esp_00080A";
+        CHECK(Jslot(old) == looks / "Sven_013BB1.jslot" && Dds(old) == tints / "Sven_013BB1.dds" && get(Jslot(old)) == owned && get(Dds(old)) == "colours " + old);
+        CHECK((Stem(cubbi) == "Cubbi~2_00080A") != (Stem(twin) == "Cubbi~2_00080A"));  // one of them keeps the plugin
+        CHECK(get(Jslot(cubbi)) == made && get(Dds(cubbi)) == "colours " + cubbi && fs::exists(Jslot(twin)) && !fs::exists(looks / "Sven_Skyrim.esm_013BB1.jslot"));
+        CHECK(Stem(stuck) == "Aela_Skyrim.esm_01A696" && get(Jslot(stuck)) == "look " + stuck);  // no owner in it: long name
+        fs::remove(Jslot(twin), ec);
+        UseOwnFolders([](const std::string&, bool) {});  // the next game starts
+        UseOwnFolders([](const std::string&, bool) {});
+        CHECK(Stem(cubbi) == "Cubbi~2_00080A" && get(Jslot(cubbi)) == made && get(Dds(cubbi)) == "colours " + cubbi && Names().size() == 3 && Names(true).size() == 3);
+        CHECK(SkeeName(cubbi) == "..\\ShowRaceMenuNPC\\Cubbi~2_00080A");
+        // saves: always the long name; a look put back from one gets its short name, also when its file is gone
+        const auto inSave = "Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Cubbi~2_Cubbi Follower.esp_00080A.jslot";
+        CHECK(InSave(Text(Jslot(cubbi))) == inSave && InSave("Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot") == "Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot");
+        fs::remove(Jslot(cubbi), ec);
+        fs::remove(Dds(cubbi), ec);
+        UseOwnFolders([](const std::string&, bool) {});
+        const auto back = FromSave({ { "Data/Textures/CharGen/Exported/" + cubbi + ".dds", "c" }, { inSave, made }, { "Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot", "x" },
+            { "Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Lydia_Skyrim.esm_0A2C8E.jslot", "{}" }, { "Data/SKSE/Plugins/CharGen/Exported/ShowRaceMenu_Sven_Skyrim.esm_013BB1.jslot", owned } });
+        CHECK(back.size() == 5 && back.contains("Data/Textures/CharGen/ShowRaceMenuNPC/Cubbi~2_00080A.dds") && back.contains("Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Cubbi~2_00080A.jslot"));
+        CHECK(back.contains("Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Lydia_Skyrim.esm_0A2C8E.jslot") && back.contains("Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Sven_013BB1.jslot") &&
+              back.contains("Data/SKSE/Plugins/CharGen/Exported/Ciel.jslot"));
+        put(looks / "Nobody_00080A.jslot", "{}");  // not known whose: never used
+        std::string any;
+        CHECK(NameOf(Text(looks / "Nobody_00080A.jslot"), any).empty());
+        g_own = false;
+        CHECK(Current("Data/SKSE/Plugins/CharGen/ShowRaceMenuNPC/Cubbi~2_Cubbi Follower.esp_00080A.jslot") == "Data/SKSE/Plugins/CharGen/Exported/" + cubbi + ".jslot");
+        fs::current_path(before);
+        fs::remove_all(root, ec);
+    }
+
+    // MaskImage: a mask from a .dds, and a part drawn again gives the same image as everything drawn again
+    {
+        using namespace MaskImage;
+        constexpr std::size_t kSize = 200;  // not a multiple of the 64-row strips
+        std::uint32_t         seed = 12345;
+        const auto            random = [&seed](std::uint32_t a_below) { return (seed = seed * 1664525u + 1013904223u) / 65536u % a_below; };
+        DirectX::ScratchImage image;
+        CHECK(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, kSize, kSize, 1, 1)));
+        const auto* im = image.GetImage(0, 0, 0);
+        std::memset(im->pixels, 0, im->slicePitch);
+        for (std::size_t y = 70; y < 150; ++y) {
+            for (std::size_t x = 30; x < 90; ++x) {
+                im->pixels[y * im->rowPitch + x * 4] = static_cast<std::uint8_t>(1 + random(255));
+            }
+        }
+        DirectX::Blob file;
+        CHECK(SUCCEEDED(DirectX::SaveToDDSMemory(*im, DirectX::DDS_FLAGS_NONE, file)));
+        const auto* bytes = static_cast<const std::uint8_t*>(file.GetBufferPointer());
+        const auto  mask = FromDds(bytes, file.GetBufferSize(), kSize, kSize);
+        bool        same = mask && mask->red.size() == kSize * kSize;
+        for (std::size_t i = 0; same && i < kSize * kSize; ++i) {
+            same = mask->red[i] == im->pixels[i / kSize * im->rowPitch + i % kSize * 4];
+        }
+        CHECK(same);
+        CHECK(mask && mask->used.x0 == 30 && mask->used.x1 == 90 && mask->used.y0 == 70 && mask->used.y1 == 150);
+        const auto larger = FromDds(bytes, file.GetBufferSize(), kSize * 2, kSize * 2);
+        CHECK(larger && larger->red.size() == kSize * kSize * 4 && larger->used.x0 >= 58 && larger->used.x1 <= 182 && larger->used.y0 >= 138 && larger->used.y1 <= 302);
+        CHECK(!FromDds(bytes, 60, kSize, kSize));  // a broken file
+
+        std::vector<float> base(kSize * kSize * 3);
+        for (auto& v : base) {
+            v = static_cast<float>(random(256)) / 255.0f;
+        }
+        std::vector<std::shared_ptr<const Mask>> masks;
+        for (int n = 0; n < 6; ++n) {
+            auto       m = std::make_shared<Mask>();
+            const auto x0 = random(150), y0 = random(150);
+            m->red.assign(kSize * kSize, 0);
+            for (std::size_t y = y0; n && y < y0 + 40; ++y) {  // the first one is empty
+                for (std::size_t x = x0; x < x0 + 40; ++x) {
+                    m->red[y * kSize + x] = static_cast<std::uint8_t>(random(256));
+                }
+            }
+            m->used = UsedRect(m->red, kSize, kSize);
+            masks.push_back(m);
+        }
+        CHECK(masks[0]->used.Empty());
+        std::vector<Op>           ops, before;
+        std::vector<std::uint8_t> part(kSize * kSize * 4), full(kSize * kSize * 4);
+        Draw(base, ops, kSize, { 0, 0, kSize, kSize }, false, part);
+        bool equal = true;
+        for (int step = 0; step < 300; ++step) {  // layers added, taken off, changed in random order
+            before = ops;
+            const auto what = random(3);
+            const Op   op{ masks[random(6)], random(4) == 0, { random(256) / 255.0f, random(256) / 255.0f, random(256) / 255.0f },
+                { random(256) / 255.0f, 0.0f, 0.5f }, random(256) / 255.0f };
+            if (what == 0 || ops.empty()) {
+                ops.insert(ops.begin() + random(static_cast<std::uint32_t>(ops.size()) + 1), op);
+            } else if (what == 1) {
+                ops.erase(ops.begin() + random(static_cast<std::uint32_t>(ops.size())));
+            } else {
+                ops[random(static_cast<std::uint32_t>(ops.size()))] = op;
+            }
+            Draw(base, ops, kSize, ChangedRect(before, ops), false, part);
+            Draw(base, ops, kSize, { 0, 0, kSize, kSize }, false, full);
+            equal = equal && part == full;
+        }
+        CHECK(equal);
+        CHECK(ChangedRect(ops, ops).Empty());
+    }
+
+    // LookPackCore: face colours smaller, Windows' file compression
+    {
+        using namespace DirectX;
+        const auto dds = [](std::size_t a_size, auto&& a_color) {
+            ScratchImage image;
+            image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, a_size, a_size, 1, 1);
+            for (std::size_t y = 0; y < a_size; ++y) {
+                auto row = image.GetPixels() + y * image.GetImage(0, 0, 0)->rowPitch;
+                for (std::size_t x = 0; x < a_size * 4; ++x) {
+                    row[x] = a_color(x / 4, y);
+                }
+            }
+            return image;
+        };
+        const auto file = [](const ScratchImage& a_image) {
+            Blob blob;
+            SaveToDDSMemory(*a_image.GetImage(0, 0, 0), DDS_FLAGS_NONE, blob);
+            const auto bytes = static_cast<const char*>(blob.GetBufferPointer());
+            return std::vector<char>(bytes, bytes + blob.GetBufferSize());
+        };
+        // soft colours: half as wide, noted, not done twice
+        const auto        soft = file(dds(4096, [](std::size_t a_x, std::size_t a_y) { return static_cast<std::uint8_t>((a_x + a_y) / 33); }));
+        std::vector<char> packed, again;
+        std::string       why;
+        CHECK(LookPack::ToBC7(soft, 8, packed, why));
+        TexMetadata meta{};
+        CHECK(SUCCEEDED(GetMetadataFromDDSMemory(reinterpret_cast<const std::uint8_t*>(packed.data()), packed.size(), DDS_FLAGS_NONE, meta)));
+        CHECK(meta.width == 2048 && meta.height == 2048 && meta.format == DXGI_FORMAT_BC7_UNORM);
+        CHECK(LookPack::MadeFrom(packed.data(), packed.size()) == LookPack::FileId(soft.data(), soft.size()));
+        CHECK(LookPack::MadeFrom(soft.data(), soft.size()) == 0);
+        CHECK(!LookPack::ToBC7(packed, 8, again, why));
+        // thin lines (lashes) in one spot: a visible loss
+        const auto   lashes = dds(4096, [](std::size_t a_x, std::size_t a_y) {
+            return static_cast<std::uint8_t>(a_x > 1300 && a_x < 1400 && a_y > 1500 && a_y < 1540 && a_x % 2 ? 0 : 200);
+        });
+        ScratchImage half;
+        CHECK(LookPack::Halve(*lashes.GetImage(0, 0, 0), half));
+        CHECK(!LookPack::LossOf(*lashes.GetImage(0, 0, 0), *half.GetImage(0, 0, 0)).Small());
+        // compressed on the drive: the same bytes, and it can be written again
+        const auto path = std::filesystem::temp_directory_path() / "ShowRaceMenuNPC_test.dds";
+        const auto write = [&](const std::vector<char>& a_data) {
+            std::ofstream s(path, std::ios::binary | std::ios::trunc);
+            s.write(a_data.data(), static_cast<std::streamsize>(a_data.size()));
+        };
+        const auto read = [&]() {
+            std::ifstream s(path, std::ios::binary);
+            return std::vector<char>(std::istreambuf_iterator<char>(s), {});
+        };
+        write(packed);
+        bool done = false;
+        LookPack::CompressStrong(path.c_str(), done);  // may be off on this drive: the contents count
+        CHECK(read() == packed);
+        LookPack::CompressStrong(path.c_str(), done);
+        CHECK(!done || read() == packed);
+        packed.resize(packed.size() / 2);
+        write(packed);
+        CHECK(read() == packed);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // ColourStoreCore: numbers of contents, a save's names, what may be deleted
+    {
+        namespace fs = std::filesystem;
+        std::string a(100003, 'x'), b = a;
+        b[99999] = 'y';
+        const auto id = ColourStore::ContentId(a.data(), a.size());
+        CHECK(id == ColourStore::ContentId(std::string(a).data(), a.size()));
+        CHECK(id != ColourStore::ContentId(b.data(), b.size()));
+        CHECK(id != ColourStore::ContentId(a.data(), a.size() - 1));
+        std::set<std::uint64_t> ids;
+        for (std::size_t i = 0; i < 4000; ++i) {  // one byte different each time
+            auto one = a;
+            one[i * 25] = 'z';
+            ids.insert(ColourStore::ContentId(one.data(), one.size()));
+        }
+        CHECK(ids.size() == 4000);
+        CHECK(ColourStore::IdOfName(ColourStore::FileName(id)) == id);
+        CHECK(ColourStore::IdOfName("Cubbi_00080A.dds") == 0);
+        CHECK(ColourStore::IdOfName("saves.json") == 0);
+        const auto key = ColourStore::FolderKey("c:\\users\\somebody\\documents\\my games\\skyrim special edition\\saves");
+        CHECK(key.size() == 16 && key.find_first_not_of("0123456789abcdef") == std::string::npos);
+        CHECK(ColourStore::FolderKey(key) == key);
+        CHECK(key != ColourStore::FolderKey("c:\\users\\somebody\\documents\\my games\\skyrim special edition\\__mo_saves"));
+
+        const auto folder = fs::temp_directory_path() / "ShowRaceMenuNPC_test_saves";
+        fs::remove_all(folder);
+        fs::create_directories(folder / "store");
+        // a .skse as SKSE writes it: another plugin's part, then ours with a normal record and a face colour record
+        const auto skse = [&](const char* a_name, std::uint64_t a_id, std::size_t a_cut) {
+            std::string out;
+            const auto  u32 = [&out](std::uint32_t a_v) { out.append(reinterpret_cast<const char*>(&a_v), 4); };
+            const std::string path = "Data/Textures/x.dds";
+            const auto        record = static_cast<std::uint32_t>(4 + path.size() + 16);
+            out += "SKSE";
+            for (const std::uint32_t v : { 1u, 2u, 3u, 2u, 0x41414141u, 1u, 17u, 7u, 1u, 5u }) {
+                u32(v);
+            }
+            out += "PREFx";
+            for (const std::uint32_t v : { std::uint32_t('SRMN'), 2u, 12u + 3u + 12u + record, std::uint32_t('PFIL'), 1u, 3u }) {
+                u32(v);
+            }
+            out += "abc";
+            for (const std::uint32_t v : { ColourStore::kReferenceRecord, 1u, record, static_cast<std::uint32_t>(path.size()) }) {
+                u32(v);
+            }
+            out += path;
+            const std::uint64_t size = 16;
+            out.append(reinterpret_cast<const char*>(&a_id), 8).append(reinterpret_cast<const char*>(&size), 8);
+            out.resize(out.size() - a_cut);
+            std::ofstream(folder / a_name, std::ios::binary) << out;
+        };
+        const auto stored = [&](std::uint64_t a_id, int a_daysOld) {
+            const auto file = folder / "store" / ColourStore::FileName(a_id);
+            std::ofstream(file) << "x";
+            fs::last_write_time(file, fs::file_time_type::clock::now() - std::chrono::hours(24 * a_daysOld));
+        };
+        skse("a.skse", 11, 0);
+        skse("b.skse", 22, 0);
+        std::set<std::uint64_t> used;
+        std::size_t             saves = 0;
+        CHECK(ColourStore::IdsInFolder(folder, 'SRMN', used, saves) && saves == 2);
+        CHECK(used == (std::set<std::uint64_t>{ 11, 22 }));
+        stored(11, 100);
+        stored(33, 100);
+        stored(44, 5);
+        std::ofstream(folder / "store" / "saves.json") << "{}";
+        CHECK(ColourStore::DeleteUnused(folder / "store", used, std::chrono::hours(24 * 30)) == 1);
+        CHECK(fs::exists(folder / "store" / ColourStore::FileName(11)) && !fs::exists(folder / "store" / ColourStore::FileName(33)));
+        CHECK(fs::exists(folder / "store" / ColourStore::FileName(44)) && fs::exists(folder / "store" / "saves.json"));
+        CHECK(ColourStore::DeleteUnused(folder / "store", used, std::chrono::hours(0)) == 1);
+        skse("c.skse", 55, 9);  // cut off: nothing may be deleted
+        CHECK(!ColourStore::IdsInFolder(folder, 'SRMN', used, saves));
+        fs::remove_all(folder);
+    }
+
+    // GlobalLooksCore: which looks of a save are used
+    {
+        using namespace GlobalLooks;
+        const bool own = LookFiles::g_own;
+        LookFiles::g_own = true;
+        const auto look = [](const char* a_owner, int a_n) {
+            return std::format("{{\"headParts\":[{}],\"bodyMorphs\":[],\"srmnpcOwner\":\"{}\"}}", a_n, a_owner);
+        };
+        const auto jslot = [](const std::string& a_name) { return std::string(LookFiles::kNewLooks) + "/" + a_name.substr(7) + ".jslot"; };
+        const auto dds = [](const std::string& a_name) { return std::string(LookFiles::kNewColours) + "/" + a_name.substr(7) + ".dds"; };
+        const std::string angi3 = "SRMNPC_Angi~3_Skyrim.esm_0CAB2F", angi5 = "SRMNPC_Angi~5_Skyrim.esm_0CAB2F";
+        const std::string cubbi = "SRMNPC_Cubbi_My_Cubbi.esp_00080A", cubbi2 = "SRMNPC_Cubbi~2_My_Cubbi.esp_00080A";
+        const auto        angi = look("Skyrim.esm|0CAB2F", 3), cub = look("My_Cubbi.esp|00080A", 1);
+        CHECK(OwnerOf(angi3, "") == "_skyrim.esm_0cab2f");
+        CHECK(OwnerOf(cubbi, "").empty() && OwnerOf(cubbi, cub) == "_my_cubbi.esp_00080a");
+        CHECK(SameNpc(cubbi, "", cubbi2, OwnerOf(cubbi2, "")) && !SameNpc(cubbi2, OwnerOf(cubbi2, ""), angi3, OwnerOf(angi3, "")));
+
+        const std::map<std::string, std::string> save{ { jslot(angi3), angi }, { "Data/SKSE/Plugins/CharGen/Exported/Vicky.jslot", "{}" } };
+        const std::vector<std::string>           named{ dds(angi3) };
+        // a newer look on the drive: the save's is not used, its body has to come from the file
+        auto plan = MakePlan(save, named, { { angi5, look("Skyrim.esm|0CAB2F", 5), true } }, {});
+        CHECK(plan.skip == (std::set<std::string>{ jslot(angi3), dds(angi3) }) && plan.aside.empty() && plan.other == std::set<std::string>{ angi5 });
+        // the same one: nothing to do for its body, also when a note was added to the file since
+        plan = MakePlan(save, named, { { angi3, angi, true } }, {});
+        CHECK(plan.skip.size() == 2 && plan.other.empty());
+        plan = MakePlan(save, named, { { angi3, angi.substr(0, angi.size() - 1) + ",\"srmnpcMadeFor\":1}", true } }, {});
+        CHECK(plan.other.empty());
+        // same name, another look (the NPC was reset and edited again)
+        plan = MakePlan(save, named, { { angi3, look("Skyrim.esm|0CAB2F", 9), true } }, {});
+        CHECK(plan.skip.size() == 2 && plan.other == std::set<std::string>{ angi3 });
+        // none on the drive, or only another NPC's: the save's comes back, the other NPC's stays
+        plan = MakePlan(save, named, {}, {});
+        CHECK(plan.skip.empty() && plan.aside.empty() && plan.other.empty());
+        plan = MakePlan(save, named, { { cubbi, cub, true } }, {});
+        CHECK(plan.skip.empty() && plan.aside.empty() && plan.other == std::set<std::string>{ cubbi });
+        // half a look on the drive: the save's whole one instead
+        plan = MakePlan(save, named, { { angi5, angi, false } }, {});
+        CHECK(plan.skip.empty() && plan.aside == std::set<std::string>{ angi5 } && plan.other.empty());
+        // reset since: the save's file comes back (Reset NPC needs it), a leftover the save does not have goes
+        const std::set<std::string> resets{ "_skyrim.esm_0cab2f" };
+        CHECK(WasReset(angi5, resets) && !WasReset(cubbi, resets) && !WasReset("", resets));
+        plan = MakePlan(save, named, {}, resets);
+        CHECK(plan.skip.empty() && plan.aside.empty());
+        plan = MakePlan(save, named, { { angi5, angi, true } }, resets);
+        CHECK(plan.skip.empty() && plan.aside == std::set<std::string>{ angi5 } && plan.other.empty());
+        plan = MakePlan({}, {}, { { angi3, angi, true }, { cubbi, cub, true } }, resets);
+        CHECK(plan.aside == std::set<std::string>{ angi3 } && plan.other == std::set<std::string>{ cubbi });
+        // the oldest saves' names
+        std::string ext;
+        CHECK(NameInSave("Data/SKSE/Plugins/CharGen/Exported/ShowRaceMenu_Angi_Skyrim.esm_0CAB2F.jslot", ext) == "SRMNPC_Angi_Skyrim.esm_0CAB2F");
+        CHECK(NameInSave("Data/SKSE/Plugins/CharGen/Exported/Vicky.jslot", ext).empty());
+        LookFiles::g_own = own;
+
+        // what of an edited NPC's record stays out of a save
+        using P = std::pair<std::uint32_t, bool>;
+        const P nord{ 0x13746, true }, argonian{ 0x13740, true }, argonianMale{ 0x13740, false }, wolf{ 0xCDD84, true };
+        CHECK(CleanFor(argonian, argonian, nord).dropRace && !CleanFor(argonian, argonian, nord).flipSex);
+        CHECK(CleanFor(argonianMale, argonianMale, nord).dropRace && CleanFor(argonianMale, argonianMale, nord).flipSex);
+        CHECK(CleanFor(nord, argonian, nord).dropRace);   // its look is not on yet
+        CHECK(!CleanFor(wolf, argonian, nord).dropRace);  // the game's own change
+        // Erin 1, High Elf 2, Nord 3
+        CHECK(RaceFor(1, 2, 1).race == 2 && RaceFor(1, 2, 1).original == 0);
+        CHECK(RaceFor(2, 2, 1).race == 2 && RaceFor(2, 2, 1).original == 1);  // the slot had the edited race
+        CHECK(RaceFor(3, 2, 1).race == 0 && RaceFor(3, 2, 1).original == 0);  // another race picked in Lazy Followers NG
+        CHECK(RaceFor(1, 1, 1).race == 1 && RaceFor(1, 1, 1).original == 0 && RaceFor(1, 0, 1).race == 0 && RaceFor(1, 2, 0).race == 2);
+        CHECK(!FollowerBehind(5, 5, true) && FollowerBehind(5, 6, true) && FollowerBehind(5, 6, false));  // same, edited since, reset since
+        CHECK(FollowerBehind(std::nullopt, 6, true) && !FollowerBehind(std::nullopt, 6, false));
+        CHECK(FormOfOwner("_my_cubbi.esp_00080a") == (std::pair<std::string, std::uint32_t>{ "my_cubbi.esp", 0x80A }));
+        CHECK(FormOfOwner("_skyrim.esm_0cab2f").second == 0xCAB2F && FormOfOwner("nothing").first.empty() && FormOfOwner("").first.empty());
+    }
+
+    // LookFiles: edits of Lazy Followers presets in their own files, originals untouched
+    {
+        namespace fs = std::filesystem;
+        const auto before = fs::current_path();
+        const auto root = fs::temp_directory_path() / "ShowRaceMenuNPC_test_followers";
+        fs::remove_all(root);
+        fs::create_directories(root);
+        fs::current_path(root);
+        const auto write = [](const fs::path& a_path, const std::string& a_text) {
+            fs::create_directories(a_path.parent_path());
+            std::ofstream(a_path, std::ios::binary) << a_text;
+        };
+        const auto read = [](const fs::path& a_path) {
+            std::ifstream in(a_path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const bool own = LookFiles::g_own;
+        LookFiles::g_own = true;
+        const fs::path looks = LookFiles::kOldLooks, colours = LookFiles::kOldColours, erins = LookFiles::kErinPresets, backups = LookFiles::kBackups;
+        // an earlier version wrote over Ciel's preset, face colours and Erin preset; Vicky was never edited
+        write(looks / "Ciel.jslot", "edited");
+        write(colours / "Ciel.dds", "edited colours");
+        write(erins / "Ciel.ini", "edited erin");
+        write(backups / "Ciel.jslot.bak", "original");
+        write(backups / "Ciel.dds.bak", "original colours");
+        write(backups / "Ciel.ini.bak", "original erin");
+        write(backups / "Ciel.race.bak", "ErinRace.esm|1000");
+        write(looks / "Vicky.jslot", "vicky");
+        int moved = 0, failed = 0;
+        const auto log = [&](const std::string&, bool a_ok) { ++(a_ok ? moved : failed); };
+        LookFiles::UseFollowerFolder(log);
+        CHECK(moved == 3 && failed == 0);
+        CHECK(read(looks / "Ciel.jslot") == "original" && read(colours / "Ciel.dds") == "original colours" && read(erins / "Ciel.ini") == "original erin");
+        CHECK(read(LookFiles::Jslot("Ciel")) == "edited" && read(LookFiles::Dds("Ciel")) == "edited colours" && read(LookFiles::ErinPreset("Ciel.ini")) == "edited erin");
+        CHECK(!fs::exists(backups / "Ciel.jslot.bak") && fs::exists(backups / "Ciel.race.bak"));
+        CHECK(LookFiles::IsFollower("ciel") && !LookFiles::IsFollower("Vicky"));
+        CHECK(LookFiles::SkeeName("Ciel") == "..\\ShowRaceMenuNPC\\Followers\\Ciel" && LookFiles::SkeeName("Vicky") == "Vicky");
+        // An edited follower: its new colours file and the old one RaceMenu still puts on, not another preset's or a one-off copy
+        CHECK(LookFiles::IsColoursOf("textures\\chargen\\showracemenunpc\\followers\\ciel.dds", "Ciel"));
+        CHECK(LookFiles::IsColoursOf("textures\\chargen\\exported\\ciel.dds", "Ciel") && LookFiles::IsColoursOf("textures\\chargen\\exported\\vicky.dds", "Vicky"));
+        CHECK(!LookFiles::IsColoursOf("textures\\chargen\\exported\\vicky.dds", "Ciel") && !LookFiles::IsColoursOf("textures\\chargen\\showracemenunpc\\temp\\ciel_1.dds", "Ciel"));
+        CHECK(read(LookFiles::Backup(LookFiles::Jslot("Ciel"))) == "original" && !fs::exists(LookFiles::Backup(LookFiles::Jslot("Vicky"))));
+        CHECK(LookFiles::Names().empty());  // not an NPC's look
+        // the next start: nothing to do; a first edit; a reset
+        moved = 0;
+        LookFiles::UseFollowerFolder(log);
+        CHECK(moved == 0 && LookFiles::IsFollower("Ciel") && read(LookFiles::Jslot("Ciel")) == "edited");
+        CHECK(LookFiles::BeginFollower("Vicky") && read(LookFiles::Jslot("Vicky")) == "vicky" && LookFiles::Jslot("Vicky") != looks / "Vicky.jslot");
+        write(LookFiles::Jslot("Vicky"), "vicky edited");
+        CHECK(read(looks / "Vicky.jslot") == "vicky");
+        CHECK(LookFiles::EndFollower("Ciel", "Ciel.ini") && !LookFiles::EndFollower("Ciel", "Ciel.ini"));
+        CHECK(read(LookFiles::Jslot("Ciel")) == "original" && read(LookFiles::ErinPreset("Ciel.ini")) == "original erin");
+        // stopped half way last time: the original is back already, the edit must not be written over with it
+        write(LookFiles::FollowerFile("Mia.jslot"), "mia edited");
+        write(looks / "Mia.jslot", "mia");
+        write(backups / "Mia.jslot.bak", "mia");
+        LookFiles::UseFollowerFolder(log);
+        CHECK(read(LookFiles::Jslot("Mia")) == "mia edited" && read(looks / "Mia.jslot") == "mia" && !fs::exists(backups / "Mia.jslot.bak"));
+        LookFiles::g_apart = false;
+        CHECK(LookFiles::Jslot("Mia") == looks / "Mia.jslot" && !LookFiles::BeginFollower("Ciel"));
+        LookFiles::g_own = own;
+        fs::current_path(before);
+        fs::remove_all(root);
+    }
+
+    // Export / Import: the pack's list
+    {
+        namespace fs = std::filesystem;
+        using namespace SharePack;
+        CHECK(SafeName("My NPCs: v1.0 / test..") == "My NPCs v1.0  test" && SafeName("..") == "" && SafeName("NUL.txt") == "" && SafeName("com1") == "");
+        CHECK(FileOk("01_002B6C.jslot", ".jslot") && !FileOk("..\\x.jslot", ".jslot") && !FileOk("a/b.jslot", ".jslot") && !FileOk("a.dll", ".jslot") &&
+              !FileOk("C:x.jslot", ".jslot") && !FileOk("a..jslot", ".jslot"));
+        Pack pack{ "Test", { { "Serana", "_Dawnguard.esm_002B6C", "01_002B6C.jslot", "", "Replacer.esp", Colours::kDraw },
+                               { "Angi \xE9", "_Skyrim.esm_0CAB2F", "02_0CAB2F.jslot", "02_0CAB2F.dds", "", Colours::kFile } } };
+        const auto back = ReadList(ListText(pack));
+        CHECK(back && back->name == "Test" && back->npcs.size() == 2 && back->npcs[0].colours == Colours::kDraw && back->npcs[0].dds.empty() &&
+              back->npcs[0].owner == "_Dawnguard.esm_002B6C" && back->npcs[1].dds == "02_0CAB2F.dds" && back->npcs[0].madeWith == "Replacer.esp");
+        CHECK(!ReadList("") && !ReadList("[]") && !ReadList("{\"format\":2,\"npcs\":[]}") && !ReadList("{\"format\":1}"));
+        pack.npcs[0].look = "..\\..\\evil.jslot";
+        pack.npcs[1].owner = "nobody";
+        CHECK(ReadList(ListText(pack))->npcs.empty());
+        const auto look = nlohmann::ordered_json::parse(R"({"headParts":[{"formIdentifier":"Skyrim.esm|05150F"},{"formIdentifier":"Hair.esp|0001"},
+            {"formIdentifier":"HAIR.esp|0002"}],"actor":{"headTexture":"Skin.esl|01"},"srmnpcSexRace":{"race":"Race.esm|7"}})");
+        CHECK((NeededMods(look, "_Follower.esp_000800", "Replacer.esp") ==
+               std::set<std::string>{ "Hair.esp", "Skin.esl", "Race.esm", "Follower.esp", "Replacer.esp" }));
+        CHECK(NeededMods(nlohmann::ordered_json(), "_Skyrim.esm_013478", "").empty());
+
+        const auto root = fs::temp_directory_path() / "srmnpc_share_test";
+        fs::remove_all(root);
+        fs::create_directories(root);
+        std::ofstream(root / kList, std::ios::binary) << "{list}";
+        CHECK(Read(root, kList) == "{list}" && Read(root, "none.jslot").empty() && Read(root / "none", kList).empty());
+
+        // imported looks follow their pack
+        const auto before = fs::current_path();
+        fs::current_path(root);
+        const fs::path looks = LookFiles::kNewLooks, colours = LookFiles::kNewColours, off = kOff, shared = kShared;
+        const auto     put = [](const fs::path& a_file, const std::string& a_text) {
+            fs::create_directories(a_file.parent_path());
+            std::ofstream(a_file, std::ios::binary) << a_text;
+        };
+        const auto look2 = [&](const std::string& a_stem, const std::string& a_owner, const std::string& a_pack) {
+            put(looks / (a_stem + ".jslot"), "{\"srmnpcOwner\":\"" + a_owner + "\"" + (a_pack.empty() ? "" : ",\"srmnpcFromPack\":\"" + a_pack + "\"") + "}");
+            put(colours / (a_stem + ".dds"), a_stem);
+        };
+        const auto in = [&](const std::string& a_stem) { return fs::exists(looks / (a_stem + ".jslot")) && fs::exists(colours / (a_stem + ".dds")); };
+        const auto aside = [&](const std::string& a_stem) { return fs::exists(off / (a_stem + ".jslot")) && fs::exists(off / (a_stem + ".dds")); };
+        int        on = 0, gone = 0;
+        bool       reset = false;
+        const auto follow = [&] {
+            on = gone = 0;
+            FollowPacks([&](const std::string& a_owner) { return reset && a_owner == "_dawnguard.esm_002b6c"; }, [&](const std::string&, bool a_on) { ++(a_on ? on : gone); });
+        };
+        look2("Serana_002B6C", "Dawnguard.esm|002B6C", "Mine");
+        look2("Angi_0CAB2F", "Skyrim.esm|0CAB2F", "");  // edited here
+        put(shared / "Mine" / kList, "{}");
+        follow();
+        CHECK(on == 0 && gone == 0 && in("Serana_002B6C") && in("Angi_0CAB2F"));
+        fs::remove_all(shared / "Mine");  // the pack's mod turned off
+        follow();
+        CHECK(gone == 1 && !in("Serana_002B6C") && aside("Serana_002B6C") && in("Angi_0CAB2F"));
+        follow();
+        CHECK(on == 0 && gone == 0 && aside("Serana_002B6C"));
+        put(shared / "Mine" / kList, "{}");  // and on again
+        follow();
+        CHECK(on == 1 && in("Serana_002B6C") && !aside("Serana_002B6C") && !fs::exists(off / "Serana_002B6C.jslot"));
+        fs::remove_all(shared / "Mine");
+        follow();
+        look2("Serana~1_002B6C", "Dawnguard.esm|002B6C", "");  // edited here meanwhile: that one stays
+        put(shared / "Mine" / kList, "{}");
+        follow();
+        CHECK(on == 0 && in("Serana~1_002B6C") && aside("Serana_002B6C") && !in("Serana_002B6C"));
+        fs::remove(looks / "Serana~1_002B6C.jslot");
+        reset = true;  // reset while the pack was off: it does not come back
+        follow();
+        CHECK(on == 0 && !in("Serana_002B6C") && !fs::exists(off / "Serana_002B6C.jslot") && !fs::exists(off / "Serana_002B6C.dds"));
+        look2("Eve_000001", "A.esp|000001", "..\\\\x");  // not a name of a pack
+        follow();
+        CHECK(gone == 1 && aside("Eve_000001"));
+        fs::current_path(before);
+        fs::remove_all(root);
+    }
+
+    // LookCache: a look file is read once, and again after it was written
+    {
+        namespace fs = std::filesystem;
+        const auto file = fs::temp_directory_path() / "srmnpc_look_cache.jslot";
+        const auto put = [&](const std::string& a_text) { std::ofstream(file, std::ios::binary) << a_text; };
+        fs::remove(file);
+        CHECK(LookCache::Read(file)->text.empty() && LookCache::Read(file)->root.is_null());
+        put("{\"a\":1}");
+        const auto first = LookCache::Read(file);
+        CHECK(first->root.value("a", 0) == 1 && LookCache::Read(file) == first);
+        put("{\"a\":2, \"b\":3}");
+        CHECK(LookCache::Read(file)->root.value("b", 0) == 3 && first->root.value("a", 0) == 1);
+        const auto time = fs::last_write_time(file);
+        put("{\"a\":4, \"b\":5}");  // the same size
+        fs::last_write_time(file, time + std::chrono::milliseconds(5));
+        CHECK(LookCache::Read(file)->root.value("b", 0) == 5);
+        put("not json");
+        CHECK(!LookCache::Read(file)->root.is_object() && LookCache::Read(file)->text == "not json");
+        for (int i = 0; i < 12; ++i) {  // only the last few are kept
+            const auto other = fs::temp_directory_path() / std::format("srmnpc_look_cache{}.jslot", i);
+            std::ofstream(other, std::ios::binary) << "{}";
+            CHECK(LookCache::Read(other)->root.is_object());
+            fs::remove(other);
+        }
+        CHECK(LookCache::g_kept.size() == LookCache::kKeep);
+        fs::remove(file);
+        CHECK(LookCache::Read(file)->text.empty());
     }
 
     // AnsiExact: the log file check

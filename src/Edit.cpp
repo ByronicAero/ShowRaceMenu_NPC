@@ -81,7 +81,7 @@ namespace Edit
             }
             if (a_actor->IsPlayerRef()) {
                 logger::info("Target ({}): the player - use RaceMenu itself", a_from);
-                RE::DebugNotification("ShowRaceMenu NPC: that is you - use RaceMenu itself");
+                RE::DebugNotification("ShowRaceMenu NPC: that's you. Use the ShowRaceMenu Player hotkey");
                 return false;
             }
             std::lock_guard lock(g_lock);
@@ -116,8 +116,8 @@ namespace Edit
                     continue;
                 }
                 logger::info("RaceMenu queue: opening on {} ({} more waiting)", next.second, left);
-                const auto note = left ? std::format("ShowRaceMenu NPC: RaceMenu on {} ({} more queued - open this mod's window to stop)", next.second, left) :
-                                         std::format("ShowRaceMenu NPC: RaceMenu on {} (last in the queue)", next.second);
+                const auto note = left ? std::format("ShowRaceMenu NPC: opening on {}, {} more to go", next.second, left) :
+                                         std::format("ShowRaceMenu NPC: opening on {}, the last one", next.second);
                 RE::DebugNotification(note.c_str());
                 RealMenu::Open(actor);
                 return true;

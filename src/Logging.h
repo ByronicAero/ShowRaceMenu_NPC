@@ -19,6 +19,7 @@ namespace Logging
     {
         RE::FormID  ref = 0;        // her reference (0.4.212: also when not loaded, for Teleport); 0 = none known
         RE::FormID  base = 0;       // her NPC record (a 'not placed' Find row: Teleport to Me places one)
+        RE::FormID  record = 0;     // its NPC record, every row (Export)
         bool        loaded = true;  // 3D loaded - only then target / reset from the row
         std::string actor;
         std::string sex;
@@ -37,6 +38,9 @@ namespace Logging
         std::vector<std::string> missing;  // Modified - what its saved look names that is not installed (RealMenu::MissingParts)
         std::string unsupported;  // the plugin whose head parts RaceMenu can't edit (RealMenu::UnsupportedLook), "" = none
     };
+
+    // Main thread: a row for each NPC record, as the Modified list has it (an empty one for null).
+    std::vector<Row> RowsOf(const std::vector<RE::TESNPC*>& a_npcs);
 
     // Starts a scan on the main thread (any thread). a_meters: radius for kArea. Ignored while one runs. The mode and
     // radius are kept for the automatic scans (0.4.91).
@@ -87,7 +91,7 @@ namespace Logging
     // kDataLoaded (0.4.91): the player entering a cell starts a scan.
     void Install();
 
-    // Logging > Options "Uninstall Mod" state.
+    // Logging > Options "Clean Everything" state.
     enum class Uninstall
     {
         kNone,
@@ -99,14 +103,23 @@ namespace Logging
     // Ignored while one runs.
     void UninstallAll();
 
+    // Any thread: Reset NPC on every Modified NPC (the list is made again first); nothing else is deleted, no game save.
+    // Ignored while it or Clean Everything runs. RevertSkipped: NPCs of the last run that could not be reset.
+    void        RevertAll();
+    bool        Reverting();
+    std::size_t RevertSkipped();
+    std::size_t RevertUnplaced();  // ... and NPCs that are not placed in the world
+
     // Any thread: the state and how many Modified rows could not be reset (not in memory now / RaceMenu was open).
     Uninstall    UninstallState();
     std::size_t  UninstallSkipped();
+    // The files of this mod it deleted (number, bytes); 0 = none / kept because an NPC was skipped.
+    std::pair<std::size_t, std::uintmax_t> UninstallDeleted();
 
-    // Any thread (0.5.11): an NPC was edited and saved with Done - the "Done" of Uninstall Mod goes away.
+    // Any thread (0.5.11): an NPC was edited and saved with Done - the "Done" of Clean Everything goes away.
     void NoteModified();
 
-    // Any thread (0.5.11, user: save after Done): Uninstall Mod's game save was made / it is made.
+    // Any thread (0.5.11, user: save after Done): Clean Everything's game save was made / it is made.
     void NoteUninstallSaved();
     bool UninstallSaved();
 }

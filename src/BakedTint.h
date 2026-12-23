@@ -17,6 +17,9 @@ namespace BakedTint
     // The mode is on for this session.
     bool Active();
 
+    // Goes up with every Begin / End: another number = what was begun before is gone.
+    std::uint32_t Ticket();
+
     // The size its colour edits are drawn at (its colours file's own size, game size .. 4096) - false when there is
     // no baseline for a_race / a_female (the game's render and size are used).
     bool DrawSizeFor(RE::TESRace* a_race, bool a_female, std::uint32_t& a_w, std::uint32_t& a_h);
@@ -28,6 +31,10 @@ namespace BakedTint
     // back on the baseline's race / sex it is on again.
     bool Render(void* a_list, RE::NiSourceTexture* a_target, RE::TESRace* a_race, bool a_female);
 
+    // A picked Makeup texture: its mask is read in the background and a_ready runs on the main thread when a render can
+    // use it (only for the newest pick). False: nothing to wait for (mode off, or already in memory) - render at once.
+    bool LoadSoon(RE::TESTexture* a_texture, std::function<void()> a_ready);
+
     // The body colour that matches its colours
     // file - the file's neck skin (bottom middle of the face tint, median) times the Skin Tone change since the open (the
     // face's new / old ratio). False (the Skin Tone stays the body colour): another actor, no baseline on a_race / a_female,
@@ -37,6 +44,13 @@ namespace BakedTint
 
     // The baseline for its look file ('srmnpcBakedTint'), null if none. Kept after End (Done writes it later).
     nlohmann::ordered_json Saved();
+
+    // No baseline any more: the game's own render from now on (a preset without baked colours was loaded).
+    void Drop();
+
+    // Without a session, any thread: a look file's face colours as a whole .dds file. a_file = the colours file its edits belong on
+    // ("" or not readable: the look's colour layers drawn the game's way). "" when it can't be made.
+    std::string DrawLook(const nlohmann::ordered_json& a_look, const std::string& a_file);
 
     // Session end.
     void End();

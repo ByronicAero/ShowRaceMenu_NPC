@@ -12,6 +12,10 @@ namespace Papyrus
     // True when a game is loaded and no loading screen / main menu is up (calling the VM then is unsafe).
     bool GameReady();
 
+    // The C++ function behind a global native script function of an SKSE plugin (called directly, at once), null if it is not
+    // there or not inside a_module.
+    void* NativeFunction(std::string_view a_class, std::string_view a_fn, const wchar_t* a_module);
+
     // Does the script a_class exist (installed .pex) and have the function a_fn (global or member, also
     // in its parents)? Calling a missing function crashes the VM, so every call checks this first.
     bool HasFunction(std::string_view a_class, std::string_view a_fn);

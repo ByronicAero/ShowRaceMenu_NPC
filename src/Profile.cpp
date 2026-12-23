@@ -1,7 +1,8 @@
-// Profile - diagnostic sampler, made for the colour slider lag on NPCs (0.4.72 - 0.4.76; the cause was our own Makeup
-// list padding, see RealMenu.cpp 0.4.76). Kept for later use (user); started only when RealMenu.cpp's kProfileFreezes
-// is true. During a session a thread of ours looks every 5 ms whether the game is stuck in a long frame (a heartbeat
-// task queued with SKSE's task interface has not run for 40 ms). If so it samples every thread of the game: one thread
+// Profile - diagnostic sampler: which code runs in the game's long frames. Only in builds with SRMNPC_LAG_RECORDER
+// (CMakeLists.txt), never in a released one. Runs while a RaceMenu is open, only with the
+// Logging page's "Logging" checkbox on. A thread of ours looks every 5 ms whether the game is in a long frame (a heartbeat
+// task queued with SKSE's task interface has not run for 25 ms; a frame longer than 100 ms is not looked at further: one
+// big load would hide the rest). If so it samples every thread of the game: one thread
 // at a time is suspended, its instruction pointer and a copy of its stack are read into buffers made beforehand, and it
 // is resumed at once. Nothing is allocated, locked or logged while a thread is suspended (a Frida sampler that did
 // froze the game). After the resume the copy is searched for return addresses (a value inside a loaded module that
@@ -12,8 +13,6 @@
 
 #include "Profile.h"
 
-#include "RealMenu.h"
-
 #include <Psapi.h>
 #include <TlHelp32.h>
 
@@ -22,7 +21,8 @@ namespace Profile
     namespace
     {
         constexpr std::size_t kStackBytes = 32 * 1024;  // copied per sample
-        constexpr auto        kStale = std::chrono::milliseconds(40);
+        constexpr auto        kStale = std::chrono::milliseconds(25);
+        constexpr auto        kLoad = std::chrono::milliseconds(100);
 
         // A loaded module's address range.
         struct Mod
@@ -127,7 +127,7 @@ namespace Profile
         }
 
         // The sampler thread of one session. a_taskTid: the thread the session was opened on.
-        void Run(DWORD a_taskTid)
+        void Run(DWORD a_taskTid, std::function<bool()> a_open)
         {
             const auto mods = Modules();
             auto       stack = std::make_unique<std::uint8_t[]>(kStackBytes);
@@ -151,7 +151,7 @@ namespace Profile
             OpenThreads(threads, GetCurrentThreadId());
             auto opened = std::chrono::steady_clock::now();
 
-            while (RealMenu::Active()) {
+            while (a_open()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 if (!g_beatQueued.exchange(true)) {
                     SKSE::GetTaskInterface()->AddTask([clock]() {
@@ -173,6 +173,9 @@ namespace Profile
                     ++freezes;
                 }
                 longest = std::max(longest, std::chrono::duration<double, std::milli>(stale).count());
+                if (stale > kLoad) {
+                    continue;
+                }
                 ++rounds;
 
                 for (auto& [tid, seen] : threads) {
@@ -257,7 +260,7 @@ namespace Profile
             }
             std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.second->stacks.size() > b.second->stacks.size(); });
             std::vector<std::string> lines;
-            lines.push_back(std::format("Profile: session had {} long frame(s) (no SKSE task ran for > 40 ms, longest {:.0f} ms), {} sample round(s) over {} thread(s)",
+            lines.push_back(std::format("Profile: session had {} long frame(s) (no SKSE task ran for > 25 ms, longest {:.0f} ms), {} sample round(s) over {} thread(s)",
                 freezes, longest, rounds, order.size()));
             for (std::size_t t = 0; t < order.size() && t < 6; ++t) {
                 const auto& [tid, seen] = order[t];
@@ -285,12 +288,12 @@ namespace Profile
         }
     }
 
-    void Start()
+    void Start(std::function<bool()> a_open)
     {
         if (g_running.exchange(true)) {
             return;
         }
         g_beatQueued = false;
-        std::thread(Run, GetCurrentThreadId()).detach();
+        std::thread(Run, GetCurrentThreadId(), std::move(a_open)).detach();
     }
 }

@@ -345,8 +345,80 @@ namespace Teleport
             chain->Run();
         }
 
+        // How high the actor's head is above its feet, for its size (standing: about 120). None without a loaded head bone.
+        std::optional<float> HeadHeight(RE::Actor* a_actor)
+        {
+            auto root = a_actor->Get3D(false);
+            auto head = root ? root->GetObjectByName("NPC Head [Head]") : nullptr;
+            if (!head || root->world.scale <= 0.0f) {
+                return std::nullopt;
+            }
+            return (head->world.translate.z - a_actor->GetPosition().z) / root->world.scale;
+        }
+
+        // Main thread, after a move to the player: a person who arrives asleep, in furniture or fallen over (an actor moved while not
+        // loaded keeps that) is stood up - out of the furniture, else 3D and physics made new (disabled + enabled once).
+        void StandAfterMove(RE::ActorHandle a_handle, int a_tries, bool a_renewed)
+        {
+            Later(0.5f, [a_handle, a_tries, a_renewed]() {
+                auto p = a_handle.get();
+                auto actor = p.get();
+                if (!actor || RealMenu::Active()) {
+                    return;
+                }
+                if (!actor->Is3DLoaded() || actor->IsDisabled()) {
+                    if (a_tries > 0) {
+                        StandAfterMove(a_handle, a_tries - 1, a_renewed);
+                    }
+                    return;
+                }
+                auto state = actor->AsActorState();
+                if (actor->IsDead() || state->GetLifeState() != RE::ACTOR_LIFE_STATE::kAlive || !actor->HasKeywordString("ActorTypeNPC") ||
+                    RealMenu::IsFrozen(actor->GetFormID())) {
+                    return;  // dead, bleeding out, unconscious, an animal, frozen by the user: as it is
+                }
+                constexpr float kLying = 50.0f;
+                const auto      height = HeadHeight(actor);
+                const auto      sits = state->GetSitSleepState();
+                const auto      knock = state->GetKnockState();
+                const bool      used = sits != RE::SIT_SLEEP_STATE::kNormal;
+                const bool      down = (height && *height < kLying) || knock != RE::KNOCK_STATE_ENUM::kNormal;
+                if (!used && !down) {
+                    if (a_renewed) {
+                        logger::info("Teleport: {} stands now", Name(actor));
+                    }
+                    return;
+                }
+                logger::info("Teleport: {} arrived {} (sit / sleep state {}, knock state {}, head {:.0f} above the feet){}", Name(actor),
+                    down ? "lying down" : "in furniture", static_cast<int>(sits), static_cast<int>(knock), height.value_or(-1.0f),
+                    a_renewed ? " - still, left as it is" : " - stood up");
+                if (a_renewed) {
+                    return;
+                }
+                if (used) {
+                    actor->StopInteractingQuick(true);
+                }
+                if (down) {
+                    auto chain = Papyrus::Chain::Make();
+                    auto worn = WornIds(actor);
+                    AddBlinkMove(*chain, actor, true, [](Papyrus::Done d) {
+                        d(Papyrus::Variable{});
+                        return true;
+                    });
+                    chain->ThenDo([a_handle, worn = std::move(worn)]() {
+                        SKSE::GetTaskInterface()->AddTask([a_handle, worn]() {
+                            Redress(a_handle, worn, 40);
+                            StandAfterMove(a_handle, 20, true);
+                        });
+                    });
+                    chain->Run();
+                }
+            });
+        }
+
         // Main thread: one actor to the player (LF NG SummonTo). a_worn: what she wore before the first try (kept over retries).
-        void Summon(RE::ActorHandle a_handle, int a_tries, std::vector<RE::FormID> a_worn)
+        // a_stand: StandAfterMove once it is there (not when something else is done with it right after).
+        void Summon(RE::ActorHandle a_handle, int a_tries, std::vector<RE::FormID> a_worn, bool a_stand)
         {
             auto ptr = a_handle.get();
             auto actor = ptr.get();
@@ -386,8 +458,8 @@ namespace Teleport
             AddBlinkMove(*chain, actor, blink, [actor, player, dx, dy](Papyrus::Done d) {
                 return Papyrus::CallMethod(actor, "ObjectReference", "MoveTo", d, static_cast<RE::TESObjectREFR*>(player), dx, dy, 0.0f, true);
             });
-            chain->ThenDo([a_handle, a_tries, worn = std::move(a_worn), blink, before, dx, dy]() {
-                SKSE::GetTaskInterface()->AddTask([a_handle, a_tries, worn, blink, before, dx, dy]() {
+            chain->ThenDo([a_handle, a_tries, worn = std::move(a_worn), blink, before, dx, dy, a_stand]() {
+                SKSE::GetTaskInterface()->AddTask([a_handle, a_tries, worn, blink, before, dx, dy, a_stand]() {
                     auto p = a_handle.get();
                     auto a = p.get();
                     if (!a) {
@@ -401,7 +473,7 @@ namespace Teleport
                         if (a_tries > 0) {
                             logger::info("Teleport: {} is not next to you yet - moving again{}", Name(a),
                                 a_tries == kTries ? " - " + StateText(a) : std::string());  // state after the first move
-                            Later(0.25f, [a_handle, a_tries, worn]() { Summon(a_handle, a_tries - 1, worn); });
+                            Later(0.25f, [a_handle, a_tries, worn, a_stand]() { Summon(a_handle, a_tries - 1, worn, a_stand); });
                         } else {
                             logger::warn("Teleport: {} could not be brought to you - {}", Name(a), StateText(a));
                         }
@@ -411,6 +483,9 @@ namespace Teleport
                     logger::info("Teleport to Me: {} - {:.0f} units from you{}", Name(a), pl ? a->GetPosition().GetDistance(pl->GetPosition()) : 0.0f,
                         blink ? " (disabled for the move)" : "");
                     Redress(a_handle, worn, 40);
+                    if (a_stand) {
+                        StandAfterMove(a_handle, 40, false);
+                    }
                 });
             });
             chain->Run();
@@ -440,12 +515,12 @@ namespace Teleport
         });
     }
 
-    void ToPlayer(std::vector<RE::FormID> a_refs)
+    void ToPlayer(std::vector<RE::FormID> a_refs, bool a_stand)
     {
-        SKSE::GetTaskInterface()->AddTask([refs = std::move(a_refs)]() {
+        SKSE::GetTaskInterface()->AddTask([refs = std::move(a_refs), a_stand]() {
             for (auto id : refs) {
                 if (auto actor = RE::TESForm::LookupByID<RE::Actor>(id)) {
-                    Summon(actor->GetHandle(), kTries, {});
+                    Summon(actor->GetHandle(), kTries, {}, a_stand);
                 }
             }
             Logging::RescanSoon(2000);
@@ -488,7 +563,7 @@ namespace Teleport
     void BringThen(RE::FormID a_ref, std::function<void(RE::Actor*)> a_then, int a_sendBackSeconds, std::string a_what)
     {
         logger::info("Teleport: {:08X} not near you - brought here for {}", a_ref, a_what);
-        ToPlayer({ a_ref });
+        ToPlayer({ a_ref }, false);  // RaceMenu stands it up itself
         std::thread([a_ref, a_then = std::move(a_then), a_sendBackSeconds, a_what]() {
             for (int i = 0; i < 60; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -536,7 +611,7 @@ namespace Teleport
                 return;
             }
             logger::warn("Teleport: {:08X} could not be brought here within 15 s - {} not done", a_ref, a_what);
-            SKSE::GetTaskInterface()->AddTask([]() { RE::DebugNotification("ShowRaceMenu NPC: the NPC could not be brought here - nothing done"); });
+            SKSE::GetTaskInterface()->AddTask([]() { RE::DebugNotification("ShowRaceMenu NPC: couldn't bring that NPC here"); });
         }).detach();
     }
 }

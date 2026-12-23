@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 1.0.0 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 2.0.0 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,13 +42,14 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 1.0.0
+    VERSION 2.0.0
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
         src/Papyrus.cpp
         src/Edit.cpp
         src/Probe.cpp
+        src/SculptLines.cpp
         src/Tint.cpp
         src/Menu.cpp
         src/Logging.cpp
@@ -56,7 +57,6 @@ add_commonlibsse_plugin(
         src/HairPos.cpp
         src/Anims.cpp
         src/Hotkey.cpp
-        src/Profile.cpp
         src/SkinTrace.cpp
         src/RaceSwitch.cpp
         src/Status.cpp
@@ -65,9 +65,14 @@ add_commonlibsse_plugin(
         src/Teleport.cpp
         src/Inventory.cpp
         src/BakedTint.cpp
-        src/AutoSave.cpp
+        src/CleanSave.cpp
         src/PluginLooks.cpp
         src/LookGuard.cpp
+        src/LookPack.cpp
+        src/ColourStore.cpp
+        src/GlobalLooks.cpp
+        src/AddOns.cpp
+        src/SharePack.cpp
 )
 
 # 0.5.115 (Skyrim 1.7.104): SKSE 2.3.1 loads a plugin on 1.7 only with versionIndependenceEx bit 1 (AddressLibraryV5);
@@ -87,11 +92,20 @@ find_package(directxtex CONFIG REQUIRED)  # 0.5.19 (0.5.22 back): BakedTint deco
 find_package(ZLIB REQUIRED)  # 0.5.102: PluginLooks reads compressed NPC_ records
 target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json minhook::minhook Microsoft::DirectXTex ZLIB::ZLIB)
 target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+
+# The lag recorder (Profile.cpp, Probe.cpp's panel counters) pauses threads and reads their stacks: virus scanners can take that
+# for malware. Only for finding a lag: -DSRMNPC_LAG_RECORDER=ON, never in a build that is uploaded.
+option(SRMNPC_LAG_RECORDER "Build with the lag recorder (not for release)" OFF)
+if(SRMNPC_LAG_RECORDER)
+    target_sources(${PROJECT_NAME} PRIVATE src/Profile.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE SRMNPC_LAG_RECORDER)
+endif()
 target_compile_options(${PROJECT_NAME} PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4 /wd4100)
 
 # 0.5.132: test program for the plain helpers (include/TextUtil.h), no game code; build.bat runs it after the build
 add_executable(ShowRaceMenuNPCTests tests/Tests.cpp)
 target_include_directories(ShowRaceMenuNPCTests PRIVATE include)
+target_link_libraries(ShowRaceMenuNPCTests PRIVATE Microsoft::DirectXTex nlohmann_json::nlohmann_json)  # MaskImage.h, GlobalLooksCore.h
 target_compile_definitions(ShowRaceMenuNPCTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(ShowRaceMenuNPCTests PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4)
 

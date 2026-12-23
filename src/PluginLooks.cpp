@@ -18,6 +18,7 @@ namespace PluginLooks
     {
         std::atomic<bool>                           g_ready{ false };
         std::unordered_map<RE::FormID, std::string> g_addon;  // NPC record -> plugin; written only before g_ready
+        std::unordered_set<RE::FormID>              g_noFace;  // race presets without a face in their plugin; the same
 
         using util::Lower;  // shared: include/Util.h
 
@@ -206,6 +207,7 @@ namespace PluginLooks
             RE::FormID               id = 0;
             std::string              key;
             std::vector<std::string> files;
+            bool                     preset = false;  // a race's first preset
         };
 
         // Background thread: reads every plugin of the jobs once and fills g_addon.
@@ -244,15 +246,18 @@ namespace PluginLooks
                     }
                     before = &it->second;
                 }
+                if (job.preset && before && before->find("NAM9=") == std::string::npos && before->find("NAMA=") == std::string::npos) {
+                    g_noFace.insert(job.id);
+                }
                 if (!addon.empty()) {
                     g_addon.emplace(job.id, std::move(addon));
                     ++changed;
                 }
             }
             g_ready.store(true, std::memory_order_release);
-            logger::info("PluginLooks: {} NPC record(s) in more than one plugin, {} plugin(s) read - {} with a look changed by a later "
-                         "plugin (NPC Addon column) ({:.0f} ms)",
-                a_jobs.size(), wanted.size(), changed,
+            logger::info("PluginLooks: {} NPC record(s) compared (in more than one plugin, race presets), {} plugin(s) read - {} with a look changed by a later "
+                         "plugin (NPC Addon column), {} race preset(s) without a face of their own ({:.0f} ms)",
+                a_jobs.size(), wanted.size(), changed, g_noFace.size(),
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
             if (!failed.empty()) {
                 std::string names;
@@ -271,18 +276,28 @@ namespace PluginLooks
         if (!dh) {
             return;
         }
+        std::unordered_set<const RE::TESNPC*> presets;
+        for (auto race : dh->GetFormArray<RE::TESRace>()) {
+            for (std::size_t sex = 0; race && sex < RE::SEXES::kTotal; ++sex) {
+                const auto related = race->faceRelatedData[sex];
+                if (related && related->presetNPCs && !related->presetNPCs->empty()) {
+                    presets.insert(related->presetNPCs->front());
+                }
+            }
+        }
         std::vector<Job> jobs;
         for (auto npc : dh->GetFormArray<RE::TESNPC>()) {
             if (!npc || npc->GetFormID() >= 0xFF000000) {
                 continue;
             }
             const auto files = npc->sourceFiles.array;
-            if (!files || files->size() < 2 || !(*files)[0]) {
+            const bool preset = presets.contains(npc);
+            if (!files || files->empty() || (files->size() < 2 && !preset) || !(*files)[0]) {
                 continue;
             }
             const auto origin = (*files)[0];
             const auto local = origin->IsLight() ? npc->GetFormID() & 0xFFF : npc->GetFormID() & 0xFFFFFF;
-            Job        job{ npc->GetFormID(), std::format("{}:{:06X}", Lower(std::string(origin->GetFilename())), local), {} };
+            Job        job{ npc->GetFormID(), std::format("{}:{:06X}", Lower(std::string(origin->GetFilename())), local), {}, preset };
             for (auto file : *files) {
                 if (file) {
                     job.files.emplace_back(file->GetFilename());
@@ -299,6 +314,11 @@ namespace PluginLooks
                 logger::error("PluginLooks: NPC looks not compared - unknown error");
             }
         }).detach();
+    }
+
+    bool PresetWithoutFace(const RE::TESNPC* a_npc)
+    {
+        return a_npc && g_ready.load(std::memory_order_acquire) && g_noFace.contains(a_npc->GetFormID());
     }
 
     std::string LookAddonOf(const RE::TESNPC* a_npc)

@@ -1,11 +1,10 @@
 #pragma once
 
-// Profile - diagnostic (0.4.72): finds what the game's threads run during the long frames ("freezes") of an NPC session.
-// Kept for later use (user, 2026-11-15); off unless RealMenu.cpp's kProfileFreezes is set to true.
+// Profile - diagnostic: what the game's threads run during the long frames while a RaceMenu is open (Logging checkbox on).
 
 namespace Profile
 {
-    // Main thread, right after a session became active: starts the sampler thread for this session. It ends by itself
-    // when the session ends and writes its result to the log.
-    void Start();
+    // Main thread, a RaceMenu opened: starts the sampler thread. It ends by itself when a_open says no and writes its result
+    // to the log. a_open: any thread.
+    void Start(std::function<bool()> a_open);
 }

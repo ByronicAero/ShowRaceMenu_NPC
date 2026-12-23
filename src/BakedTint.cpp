@@ -16,6 +16,8 @@
 #include "BakedTint.h"
 
 #include "Addr.h"
+#include "LookFiles.h"
+#include "MaskImage.h"
 #include "Tint.h"
 
 #include <d3d11.h>
@@ -66,7 +68,32 @@ namespace BakedTint
         constexpr std::uint32_t                        kMaxSize = 4096;           // largest colours size drawn here (user: 4096; 8k = ~2 GB per edit)
         std::vector<float>                             g_base;   // the file, RGB per pixel (0..1)
         std::vector<Layer>                             g_orig;   // the list at the open
-        std::unordered_map<std::string, std::vector<float>> g_masks;  // mask path -> red channel (0..1), g_w x g_h
+
+        // A mask read in this session: its red channel at g_w x g_h (null: not readable) and when it was last asked for.
+        struct KeptMask
+        {
+            std::shared_ptr<const MaskImage::Mask> mask;
+            std::uint64_t                          used = 0;
+        };
+        constexpr std::size_t                     kMaskBytes = std::size_t(256) << 20;  // masks kept in memory (4096 x 4096 = 16 MB each)
+        std::unordered_map<std::string, KeptMask> g_masks;                              // mask path -> mask
+        std::uint64_t                             g_maskUse = 0;
+        std::uint32_t                             g_maskRun = 0;  // goes up when g_masks is emptied: a mask still being read is not for it
+
+        // The mask the menu waits for (LoadSoon) - read on a thread of its own, one at a time, the newest pick next.
+        struct WantedMask
+        {
+            std::string           path;
+            std::function<void()> ready;
+        };
+        std::optional<WantedMask> g_wanted;
+        bool                      g_reading = false;
+
+        // The last image drawn (8 bits per pixel) and the layers in it: the next render draws only what they change.
+        std::vector<std::uint8_t>  g_image;
+        std::vector<MaskImage::Op> g_imageOps;
+        bool                       g_imageBgr = false;
+        bool                       g_imageOk = false;
 
         // a layer of the baseline, by mask path (lower case).
         struct SavedLayer
@@ -83,10 +110,12 @@ namespace BakedTint
             bool                    female = false;
             std::vector<SavedLayer> layers;
         };
+        std::uint32_t           g_ticket = 0;  // Ticket()
         std::optional<Baseline> g_baseline;
         nlohmann::ordered_json  g_saved;  // the baseline as written to the look file (kept after End)
         std::string             g_who;    // the actor's name (log)
         RE::FormID              g_whoId = 0;  // the actor of the baseline (BodyColor)
+        std::optional<std::array<float, 3>> g_neck;  // the skin colour in the baseline's file (BodyColor), once read
         float                   g_bodyOpen[3] = { -1.0f, -1.0f, -1.0f };  // its body colour (record QNAM) at the open, 0..1
 
         // The list's entries (null entries skipped).
@@ -106,6 +135,11 @@ namespace BakedTint
         // A texture path for the game's file system ("Textures\..." added when missing).
         std::string TexturePath(std::string a_path)
         {
+            // a look's own .dds kept as a baseline before the looks got their own folders
+            if (const auto now = LookFiles::Current("Data/" + LookFiles::Text(PathOf(a_path))); LookFiles::IsOwnPath(now)) {
+                a_path = now.substr(5);
+                std::ranges::replace(a_path, '/', '\\');
+            }
             std::string low = a_path;
             std::ranges::transform(low, low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             if (low.starts_with("data\\") || low.starts_with("data/")) {
@@ -134,6 +168,13 @@ namespace BakedTint
             const DirectX::Image* src = file.GetImage(0, 0, 0);
             if (!src) {
                 return false;
+            }
+            for (std::size_t m = 1; m < file.GetMetadata().mipLevels; ++m) {  // the file's own smaller copy, when it is big enough
+                const auto* mip = file.GetImage(m, 0, 0);
+                if (!mip || mip->width < a_w || mip->height < a_h) {
+                    break;
+                }
+                src = mip;
             }
             DirectX::ScratchImage flat;
             const HRESULT hr = DirectX::IsCompressed(src->format) ?
@@ -177,30 +218,105 @@ namespace BakedTint
             return reinterpret_cast<const float*>(a_img.pixels + a_y * a_img.rowPitch) + a_x * 4;
         }
 
-        // The red channel of a mask (decoded once per session), null if it can't be read.
-        const std::vector<float>* Mask(RE::TESTexture* a_texture)
+        // All masks out of memory (session end, another drawing size).
+        void ClearMasks()
         {
-            if (!a_texture || !a_texture->textureName.c_str() || !*a_texture->textureName.c_str()) {
-                return nullptr;
-            }
-            const std::string path = TexturePath(a_texture->textureName.c_str());
-            if (auto it = g_masks.find(path); it != g_masks.end()) {
-                return it->second.empty() ? nullptr : &it->second;
-            }
-            auto&                 red = g_masks[path];
-            DirectX::ScratchImage img;
-            if (!Decode(path, g_w, g_h, img)) {
-                logger::info("BakedTint: mask {} not readable - left out", path);
-                return nullptr;
-            }
-            const auto* im = img.GetImage(0, 0, 0);
-            red.resize(static_cast<std::size_t>(g_w) * g_h);
-            for (std::size_t y = 0; y < g_h; ++y) {
-                for (std::size_t x = 0; x < g_w; ++x) {
-                    red[y * g_w + x] = Pixel(*im, x, y)[0];
+            g_masks.clear();
+            ++g_maskRun;
+        }
+
+        // A mask file read through the game's file system and unpacked, null if it can't be. Any thread.
+        std::shared_ptr<const MaskImage::Mask> ReadMask(const std::string& a_path, std::uint32_t a_w, std::uint32_t a_h)
+        {
+            std::vector<std::uint8_t> bytes;
+            {
+                GameFile inFile(a_path);
+                auto&    in = *inFile;
+                if (!in.good() || !in.stream || in.stream->totalSize == 0) {
+                    return nullptr;
+                }
+                bytes.resize(in.stream->totalSize);
+                if (!in.read(bytes.data(), static_cast<std::uint32_t>(bytes.size()))) {
+                    return nullptr;
                 }
             }
-            return &red;
+            return MaskImage::FromDds(bytes.data(), bytes.size(), a_w, a_h);
+        }
+
+        // Keeps a read mask. Over kMaskBytes the ones not asked for the longest go, never one that is on the face now.
+        void KeepMask(const std::string& a_path, std::shared_ptr<const MaskImage::Mask> a_mask)
+        {
+            if (!a_mask) {
+                logger::info("BakedTint: mask {} not readable - left out", a_path);
+            }
+            g_masks[a_path] = { std::move(a_mask), ++g_maskUse };
+            std::size_t bytes = 0;
+            for (const auto& [path, kept] : g_masks) {
+                bytes += kept.mask ? kept.mask->red.size() : 0;
+            }
+            while (bytes > kMaskBytes) {
+                auto oldest = g_masks.end();
+                for (auto it = g_masks.begin(); it != g_masks.end(); ++it) {
+                    if (it->second.mask && it->second.mask.use_count() == 1 && it->first != a_path &&
+                        (oldest == g_masks.end() || it->second.used < oldest->second.used)) {
+                        oldest = it;
+                    }
+                }
+                if (oldest == g_masks.end()) {
+                    return;
+                }
+                bytes -= oldest->second.mask->red.size();
+                g_masks.erase(oldest);
+            }
+        }
+
+        // The file path of a mask ("" if it has none).
+        std::string MaskPath(RE::TESTexture* a_texture)
+        {
+            const char* name = a_texture ? a_texture->textureName.c_str() : nullptr;
+            return name && *name ? TexturePath(name) : std::string();
+        }
+
+        // A mask (read now if it is not in memory), null if it can't be read.
+        std::shared_ptr<const MaskImage::Mask> Mask(RE::TESTexture* a_texture)
+        {
+            const auto path = MaskPath(a_texture);
+            if (path.empty()) {
+                return nullptr;
+            }
+            if (auto it = g_masks.find(path); it != g_masks.end()) {
+                it->second.used = ++g_maskUse;
+                return it->second.mask;
+            }
+            auto mask = ReadMask(path, g_w, g_h);
+            KeepMask(path, mask);
+            return mask;
+        }
+
+        // Main thread: reads g_wanted's mask on a thread of its own, then calls its 'ready' on the main thread. A newer
+        // pick made meanwhile is read next instead.
+        void ReadWanted()
+        {
+            if (g_reading || !g_wanted) {
+                return;
+            }
+            g_reading = true;
+            std::thread([path = g_wanted->path, run = g_maskRun, w = g_w, h = g_h]() {
+                auto mask = ReadMask(path, w, h);
+                SKSE::GetTaskInterface()->AddTask([path, run, mask]() {
+                    g_reading = false;
+                    if (run == g_maskRun && !g_masks.contains(path)) {
+                        KeepMask(path, mask);
+                    }
+                    if (run == g_maskRun && g_wanted && g_wanted->path == path) {
+                        const auto ready = std::move(g_wanted->ready);
+                        g_wanted.reset();
+                        ready();
+                        return;
+                    }
+                    ReadWanted();
+                });
+            }).detach();
         }
 
         // The game's render of the list (ISAlphaBlend): first 16 visible layers, mid grey under the first.
@@ -212,14 +328,14 @@ namespace BakedTint
                 if (!e || e->alpha <= 0.0f || drawn >= 16) {
                     continue;
                 }
-                const auto* m = Mask(e->texture);
+                const auto m = Mask(e->texture);
                 if (!m) {
                     continue;
                 }
                 ++drawn;
                 const float c[3] = { e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f };
-                for (std::size_t i = 0; i < m->size(); ++i) {
-                    const float w = (*m)[i] * e->alpha;
+                for (std::size_t i = 0; i < m->red.size(); ++i) {
+                    const float w = m->red[i] / 255.0f * e->alpha;
                     for (int k = 0; k < 3; ++k) {
                         auto& v = out[i * 3 + k];
                         v = v * (1.0f - w) + c[k] * w;  // the first layer: 0.5 * (1 - w) + c * w, the same lerp from 0.5
@@ -471,6 +587,40 @@ namespace BakedTint
             return b;
         }
 
+        // The skin colour in g_base: the neck strip at the bottom middle of the face tint (rows 88-97 %, columns 35-65 %), median.
+        std::optional<std::array<float, 3>> NeckOf()
+        {
+            std::array<std::vector<float>, 3> ch;
+            for (std::size_t y = g_h * 88 / 100; y < g_h * 97 / 100; ++y) {
+                for (std::size_t x = g_w * 35 / 100; x < g_w * 65 / 100; ++x) {
+                    const auto i = (y * g_w + x) * 3;
+                    for (int k = 0; k < 3; ++k) {
+                        ch[k].push_back(g_base[i + k]);
+                    }
+                }
+            }
+            if (ch[0].empty()) {
+                return std::nullopt;
+            }
+            std::array<float, 3> neck{};
+            for (int k = 0; k < 3; ++k) {
+                auto mid = ch[k].begin() + static_cast<std::ptrdiff_t>(ch[k].size() / 2);
+                std::nth_element(ch[k].begin(), mid, ch[k].end());
+                neck[k] = *mid;
+            }
+            return neck;
+        }
+
+        // What Begin found out about a plugin's own colours file: those files don't change while the game runs, and comparing one
+        // with its layers takes a noticeable moment.
+        struct Compared
+        {
+            bool                                on = false;  // does not match its layers
+            std::uint32_t                       w = 0, h = 0;  // the size edits are drawn at
+            std::optional<std::array<float, 3>> neck;
+        };
+        std::unordered_map<std::string, Compared> g_compared;  // main thread: file + race + sex + layers -> result
+
         // On the baseline's race / sex.
         bool OnBaseline(RE::TESRace* a_race, bool a_female)
         {
@@ -488,6 +638,7 @@ namespace BakedTint
                     logger::info("BakedTint: {} - its baked colours file {} not readable - the game's render is used", g_who, g_baseline->file);
                     return false;
                 }
+                g_imageOk = false;  // another file under the layers
                 const auto* im = img.GetImage(0, 0, 0);
                 g_base.resize(static_cast<std::size_t>(g_w) * g_h * 3);
                 for (std::size_t y = 0; y < g_h; ++y) {
@@ -578,6 +729,28 @@ namespace BakedTint
             logger::info("BakedTint: {} - its face shows no colours file ('{}') - the game's render is used", g_who, file);
             return;
         }
+        auto fresh = MakeBaseline(file, entries, race, female);  // kept for a race / sex round trip and Done
+        std::string key;
+        if (low.find("facegendata\\facetint\\") != std::string::npos) {
+            key = low + '|' + ToJson(fresh).dump();
+        }
+        if (const auto it = g_compared.find(key); !key.empty() && it != g_compared.end()) {
+            if (!it->second.on) {
+                End();
+                return;
+            }
+            for (auto e : entries) {
+                g_orig.push_back(e ? Layer{ e->texture, e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f, e->alpha, e->type } : Layer{});
+            }
+            g_w = it->second.w;
+            g_h = it->second.h;
+            g_neck = it->second.neck;
+            g_baseline = std::move(fresh);
+            g_saved = ToJson(*g_baseline);
+            g_on = true;
+            logger::info("BakedTint: {} - colour edits are drawn on top of its colours file (as compared before)", g_who);
+            return;  // the file itself is read at the first edit (Render)
+        }
         const auto            start = std::chrono::steady_clock::now();
         DirectX::ScratchImage img;
         if (!Decode(TexturePath(file), g_w, g_h, img)) {
@@ -638,23 +811,24 @@ namespace BakedTint
             g_on ? "the file does NOT match its layers: colour edits are drawn on top of the file" : "matches: the game's render is used", g_masks.size(), g_w,
             g_h, ms);
         if (!g_on) {
+            if (!key.empty()) {
+                g_compared[key] = {};
+            }
             End();
             return;
         }
-        g_baseline = MakeBaseline(file, entries, race, female);  // kept for a race / sex round trip and Done
+        g_baseline = std::move(fresh);
         g_saved = ToJson(*g_baseline);
+        g_neck = NeckOf();
         // Compared at the game's size; edits are drawn at the file's own size (Mjoll 1024 x 1024)
         if (const auto size = DrawSize(TexturePath(file)); size.first != g_w || size.second != g_h) {
             std::tie(g_w, g_h) = size;
-            g_base.clear();
-            g_masks.clear();
-            if (!UseBaseline(entries)) {
-                g_baseline.reset();
-                g_saved = nullptr;
-                End();
-                return;
-            }
+            g_base.clear();  // read again at that size at the first edit (Render)
+            ClearMasks();
             logger::info("BakedTint: {} - colour edits drawn at its colours file's own size {} x {}", g_who, g_w, g_h);
+        }
+        if (!key.empty()) {
+            g_compared[key] = { true, g_w, g_h, g_neck };
         }
     }
 
@@ -669,6 +843,8 @@ namespace BakedTint
     }
 
     bool Active() { return g_on; }
+
+    std::uint32_t Ticket() { return g_ticket; }
 
     bool Render(void* a_list, RE::NiSourceTexture* a_target, RE::TESRace* a_race, bool a_female)
     {
@@ -685,7 +861,7 @@ namespace BakedTint
             }
             return false;
         }
-        if (!g_on || entries.size() != g_orig.size()) {
+        if (!g_on || g_base.empty() || entries.size() != g_orig.size()) {
             if (!UseBaseline(entries)) {
                 g_baseline.reset();
                 End();
@@ -697,20 +873,11 @@ namespace BakedTint
             }
             g_on = true;
         }
-        // The changed layers are
-        // collected first, then ONE pass on all cores takes each pixel of the file, puts every changed layer on it and writes the
-        // final bytes (was: copy the file, one full pass per layer, then a conversion pass - each 200 MB at 4096)
-        struct Op
-        {
-            const std::vector<float>* mask;
-            bool                      skin;   // Skin Tone: the file re-tinted by new / old colour (its other layers kept)
-            float                     c[3];   // new colour
-            float                     oc[3];  // Skin Tone: old colour
-            float                     a;      // alpha
-        };
-        std::vector<Op> ops;
-        int             changed = 0;
-        std::string     names;  // which layers count as changed (first log)
+        // The changed layers are collected first, then every pixel they can change gets the file's colour with all of
+        // them on it, in one pass on all cores
+        std::vector<MaskImage::Op> ops;
+        int                        changed = 0;
+        std::string                names;  // which layers count as changed (first log)
         for (std::size_t n = 0; n < entries.size(); ++n) {
             auto e = entries[n];
             if (!e || !Changed(e, g_orig[n])) {
@@ -722,63 +889,38 @@ namespace BakedTint
                 names += std::format(" {} {:02X}{:02X}{:02X}@{:.2f} (was {:.2f})", path.substr(path.find_last_of("\\/") + 1), e->red, e->green, e->blue,
                     e->alpha, g_orig[n].alpha);
             }
-            const auto* m = Mask(e->texture);
-            if (!m || m->size() * 3 != g_base.size()) {
+            const auto m = Mask(e->texture);
+            if (!m || m->red.size() * 3 != g_base.size()) {
                 continue;
             }
             const auto& o = g_orig[n];
-            Op op{ m, e->type == kSkinTone && e->texture == o.texture && o.alpha > 0.0f, { e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f },
+            MaskImage::Op op{ m, e->type == kSkinTone && e->texture == o.texture && o.alpha > 0.0f, { e->red / 255.0f, e->green / 255.0f, e->blue / 255.0f },
                 { o.r, o.g, o.b }, e->alpha };
             if (op.skin) {
                 op.a = std::max(e->alpha, o.alpha);
             }
             ops.push_back(op);
         }
-        // one pixel: the file's colour with every changed layer on it
-        auto pixel = [&](std::size_t a_i, float (&a_v)[3]) {
-            a_v[0] = g_base[a_i * 3 + 0];
-            a_v[1] = g_base[a_i * 3 + 1];
-            a_v[2] = g_base[a_i * 3 + 2];
-            for (const auto& op : ops) {
-                const float w = (*op.mask)[a_i] * op.a;
-                if (w <= 0.0f) {
-                    continue;
-                }
-                for (int k = 0; k < 3; ++k) {
-                    auto& v = a_v[k];
-                    const float to = op.skin ? (op.oc[k] > 0.02f ? v * (op.c[k] / op.oc[k]) : v + (op.c[k] - op.oc[k])) : op.c[k];
-                    v = v * (1.0f - w) + to * w;
-                }
-            }
-        };
         const std::size_t pixels = g_base.size() / 3;
         bool              bgr = false;
         bool              uploaded = false;
         if (auto tex = ByteTarget(a_target, bgr)) {
-            static std::vector<std::uint8_t> bytes;  // kept between renders
-            bytes.resize(pixels * 4);
-            InParts(pixels, [&](std::size_t a_from, std::size_t a_to) {
-                float v[3];
-                for (std::size_t i = a_from; i < a_to; ++i) {
-                    pixel(i, v);
-                    auto*      px = bytes.data() + i * 4;
-                    const auto r = static_cast<std::uint8_t>(std::clamp(v[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-                    const auto g = static_cast<std::uint8_t>(std::clamp(v[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-                    const auto b = static_cast<std::uint8_t>(std::clamp(v[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-                    px[0] = bgr ? b : r;
-                    px[1] = g;
-                    px[2] = bgr ? r : b;
-                    px[3] = 255;
-                }
-            });
-            uploaded = UploadBytes(tex, bytes);
+            // the image of the last render is kept here: only the part where the layers differ from it is drawn again (the
+            // whole image goes to the texture - the game may have drawn into it meanwhile)
+            const bool keep = g_imageOk && g_imageBgr == bgr && g_image.size() == pixels * 4;
+            g_image.resize(pixels * 4);
+            MaskImage::Draw(g_base, ops, g_w, keep ? MaskImage::ChangedRect(g_imageOps, ops) : MaskImage::Rect{ 0, 0, g_w, g_h }, bgr, g_image);
+            g_imageOps = ops;
+            g_imageBgr = bgr;
+            g_imageOk = true;
+            uploaded = UploadBytes(tex, g_image);
         } else {
             static std::vector<float> img;  // other formats: the float image + Upload's conversion, as before
             img.resize(g_base.size());
             InParts(pixels, [&](std::size_t a_from, std::size_t a_to) {
                 float v[3];
                 for (std::size_t i = a_from; i < a_to; ++i) {
-                    pixel(i, v);
+                    MaskImage::Pixel(g_base, ops, i, v);
                     img[i * 3 + 0] = v[0];
                     img[i * 3 + 1] = v[1];
                     img[i * 3 + 2] = v[2];
@@ -804,28 +946,16 @@ namespace BakedTint
             return false;
         }
         const auto entries = Entries(a_list);
-        if (g_base.empty() && !UseBaseline(entries)) {
-            return false;
-        }
-        // its skin in the file: the neck strip at the bottom middle of the face tint (rows 88-97 %, columns 35-65 %), median
-        std::array<std::vector<float>, 3> ch;
-        for (std::size_t y = g_h * 88 / 100; y < g_h * 97 / 100; ++y) {
-            for (std::size_t x = g_w * 35 / 100; x < g_w * 65 / 100; ++x) {
-                const auto i = (y * g_w + x) * 3;
-                for (int k = 0; k < 3; ++k) {
-                    ch[k].push_back(g_base[i + k]);
-                }
+        if (!g_neck) {
+            if (g_base.empty() && !UseBaseline(entries)) {
+                return false;
             }
+            g_neck = NeckOf();
         }
-        if (ch[0].empty()) {
+        if (!g_neck) {
             return false;
         }
-        float neck[3]{};
-        for (int k = 0; k < 3; ++k) {
-            auto mid = ch[k].begin() + static_cast<std::ptrdiff_t>(ch[k].size() / 2);
-            std::nth_element(ch[k].begin(), mid, ch[k].end());
-            neck[k] = *mid;
-        }
+        const auto& neck = *g_neck;
         // its Skin Tone at the open vs now (the same new / old ratio the face gets)
         float was[3] = { -1.0f, -1.0f, -1.0f }, now[3] = { -1.0f, -1.0f, -1.0f };
         for (std::size_t n = 0; n < entries.size() && n < g_orig.size(); ++n) {
@@ -872,13 +1002,123 @@ namespace BakedTint
 
     nlohmann::ordered_json Saved() { return g_saved; }
 
+    std::string DrawLook(const nlohmann::ordered_json& a_look, const std::string& a_file)
+    {
+        if (!a_look.is_object() || !a_look.contains("tintInfo") || !a_look["tintInfo"].is_array()) {
+            return {};
+        }
+        std::uint32_t         w = 1024, h = 1024;
+        DirectX::ScratchImage face;
+        const auto            baseline = a_file.empty() || !a_look.contains("srmnpcBakedTint") ? std::nullopt : FromJson(a_look["srmnpcBakedTint"]);
+        bool                  onFile = false;
+        if (baseline) {
+            const auto   path = TexturePath(a_file);
+            GameFile     inFile(path);
+            auto&        in = *inFile;
+            std::uint8_t head[20]{};
+            if (in.good() && in.read(head, sizeof(head)) && std::memcmp(head, "DDS ", 4) == 0) {
+                std::uint32_t fh = 0, fw = 0;
+                std::memcpy(&fh, head + 12, 4);
+                std::memcpy(&fw, head + 16, 4);
+                w = std::clamp<std::uint32_t>(fw, 512, kMaxSize);
+                h = std::clamp<std::uint32_t>(fh, 512, kMaxSize);
+                onFile = Decode(path, w, h, face);
+            }
+            if (!onFile) {
+                w = h = 1024;
+                logger::info("BakedTint: {} not readable - an imported look's face colours are drawn from its layers alone", a_file);
+            }
+        }
+        const std::size_t  pixels = static_cast<std::size_t>(w) * h;
+        std::vector<float> base(pixels * 3, 0.5f);
+        if (onFile) {
+            const auto* im = face.GetImage(0, 0, 0);
+            for (std::size_t y = 0; y < h; ++y) {
+                for (std::size_t x = 0; x < w; ++x) {
+                    std::memcpy(&base[(y * w + x) * 3], Pixel(*im, x, y), 3 * sizeof(float));
+                }
+            }
+        }
+        // The layers that differ from the file's own (all of them without a file)
+        std::vector<MaskImage::Op> ops;
+        std::vector<bool>          used(baseline ? baseline->layers.size() : 0, false);
+        for (const auto& tint : a_look["tintInfo"]) {
+            if (!tint.is_object() || !tint.contains("texture") || !tint["texture"].is_string() || !tint.contains("color") || !tint["color"].is_number()) {
+                continue;
+            }
+            const auto  texture = tint["texture"].get<std::string>();
+            const auto  argb = static_cast<std::uint32_t>(tint["color"].get<std::int64_t>());
+            const float a = static_cast<float>(argb >> 24) / 255.0f;
+            const float c[3] = { ((argb >> 16) & 0xFF) / 255.0f, ((argb >> 8) & 0xFF) / 255.0f, (argb & 0xFF) / 255.0f };
+            std::string low = texture;
+            std::ranges::transform(low, low.begin(), [](unsigned char l) { return static_cast<char>(std::tolower(l)); });
+            const SavedLayer* was = nullptr;
+            for (std::size_t i = 0; onFile && i < used.size() && !was; ++i) {
+                if (!used[i] && baseline->layers[i].path == low) {
+                    used[i] = true;
+                    was = &baseline->layers[i];
+                }
+            }
+            constexpr float kSame = 2.5f / 255.0f;  // as Changed()
+            if (onFile && was && std::fabs(a - was->alpha) <= kSame && std::fabs(c[0] - was->r) <= kSame && std::fabs(c[1] - was->g) <= kSame &&
+                std::fabs(c[2] - was->b) <= kSame) {
+                continue;
+            }
+            const bool skin = was && was->alpha > 0.0f && low.find("skintone") != std::string::npos;
+            if ((a <= 0.0f && !skin) || (!onFile && ops.size() >= 16)) {  // the game draws 16
+                continue;
+            }
+            const auto mask = ReadMask(TexturePath(texture), w, h);
+            if (!mask || mask->red.size() != pixels) {
+                logger::info("BakedTint: mask {} of an imported look not readable - left out", texture);
+                continue;
+            }
+            ops.push_back({ mask, skin, { c[0], c[1], c[2] }, { was ? was->r : 0.0f, was ? was->g : 0.0f, was ? was->b : 0.0f },
+                skin ? (std::max)(a, was->alpha) : a });
+        }
+        std::vector<std::uint8_t> bytes(pixels * 4);
+        MaskImage::Draw(base, ops, w, MaskImage::Rect{ 0, 0, w, h }, false, bytes);
+        const DirectX::Image image{ w, h, DXGI_FORMAT_R8G8B8A8_UNORM, std::size_t(w) * 4, bytes.size(), bytes.data() };
+        DirectX::Blob        file;
+        if (FAILED(DirectX::SaveToDDSMemory(image, DirectX::DDS_FLAGS_NONE, file))) {
+            return {};
+        }
+        logger::info("BakedTint: an imported look's face colours made ({} x {}, {} layer(s) drawn {})", w, h, ops.size(), onFile ? "on its face file" : "alone");
+        return std::string(static_cast<const char*>(file.GetBufferPointer()), file.GetBufferSize());
+    }
+
+    void Drop()
+    {
+        End();
+        g_baseline.reset();
+        g_saved = nullptr;
+    }
+
     void End()
     {
+        ++g_ticket;
         g_on = false;
         g_logged = false;
-        g_base.clear();
+        g_base = {};  // 200 MB at 4096 x 4096
         g_orig.clear();
-        g_masks.clear();
+        g_neck.reset();
+        ClearMasks();
+        g_wanted.reset();
+        g_imageOk = false;
+        g_imageOps.clear();
+        g_image = {};  // 64 MB at 4096 x 4096
+    }
+
+    bool LoadSoon(RE::TESTexture* a_texture, std::function<void()> a_ready)
+    {
+        g_wanted.reset();  // an older pick is not shown any more
+        const auto path = g_on ? MaskPath(a_texture) : std::string();
+        if (path.empty() || g_masks.contains(path)) {
+            return false;
+        }
+        g_wanted = WantedMask{ path, std::move(a_ready) };
+        ReadWanted();
+        return true;
     }
 
     // Read back like skee 0.4.20's export (DirectXTex CaptureTexture on the game's device, renderer locked), written

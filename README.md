@@ -7,7 +7,7 @@ RaceMenu add-ons all work on the NPC just like they do on your character, and yo
 There's no stand-in and nothing gets copied onto the player. While the menu is open, everything RaceMenu reads about
 "the player" is pointed at the NPC, and it all goes back to normal when you close it.
 
-Version 1.0. One DLL works on Skyrim SE 1.5.97, AE 1.6.1170 and 1.7.104. I've tested it with my own load orders on
+Version 2.0. One DLL works on Skyrim SE 1.5.97, AE 1.6.1170 and 1.7.104. I've tested it with my own load orders on
 those three, so if something acts up in yours, please let me know (see Reporting a problem below). Other 1.6 builds
 should load it too through Address Library, but I haven't tested them. If some part of the game code doesn't match
 what the plugin expects, that part just switches itself off and you'll see it listed under Plugin status.
@@ -32,6 +32,17 @@ You also need these on every version:
 Only the RaceMenu versions above are supported. The plugin checks RaceMenu's code before touching it, so with any
 other version the parts that depend on it stay off, and Plugin status tells you which.
 
+## Updating from 1.0
+
+Back up your saves, then replace the old version. You don't need a new game, and your NPC edits stay.
+
+- Before you update, load the save with the NPC edits you like most and save it once. From 2.0 on, every save shows the
+  same edits.
+- If you use Lazy Followers NG, update it to 1.5.9 too.
+- Your edits also show up in new games now, so the option "Keep Modified NPC into a New Save" is gone. Auto Save after
+  Done is gone too, because the edits aren't in your saves anymore.
+- Don't go back to 1.0 after saving with 2.0, or your NPC edits won't show.
+
 ## RaceMenu 0.5.0 has a few bugs of its own
 
 RaceMenu 0.5.0 is still a beta. Paints don't show up and Export Head doesn't save anything. This happens on your own
@@ -44,11 +55,14 @@ You don't need any of these. If you have them, the plugin handles them, and Plug
 
 | Mod | Version I tested | What the plugin does for it |
 |---|---|---|
-| Lazy Followers NG | 1.5.5 | edits go into the follower's preset, Reset Lazy Follower, original look back on its own race, shared inventory hooks |
+| Lazy Followers NG | 1.5.9 | edits are kept in their own files and the follower's preset stays original, Reset Lazy Follower, original look back on its own race, shared inventory hooks. Older versions work, but there an edit goes into the follower's preset |
 | UBE 2.0 | U.0.7 | keeps UBE's face textures right after race changes and resets |
 | Erin Race | 1.4.28 | Erin skin, eyes and parts when you switch to Erin, Erin's positioner sliders work on the NPC |
 | High Poly Head | 1.4 | head part swaps work properly, its extra sliders show up in RaceMenu |
 | RaceMenu Enhancer (needs FLICK) | 3.0.2 | camera and idle buttons work on the NPC (the pause button still pauses you) |
+| Lifecast | 1.8.1 | stays closed while you edit an NPC, because it can only edit your own character. NPCs open in the normal RaceMenu |
+| EVG Conditional Idles | 1.51 | its NPC idles (hands covering, cold, tired and so on) pause while RaceMenu is open on an NPC, so nothing hides what you edit |
+| OSkin NG | not tested in game yet | skins it gives to you or an NPC are left alone and don't end up in a saved look |
 | The New Gentleman | 4.2.7 | size and addon per NPC, kept per race and sex |
 | Expressive Facegen Morphs | 1.0 | edited NPC heads keep the vanilla head shape, so vanilla hair still fits |
 
@@ -65,32 +79,62 @@ hotkey.
 
 ### Logging page
 
-The Actors list has four tabs:
+The NPC list has five tabs:
 
 - Scan: NPCs near you
 - Find: every actor and NPC record
 - Recent: the last 30 you edited or picked
-- Modified: the NPCs you edited and saved with Done
+- Modified: the NPCs you edited and saved with Done. You can export them or reset them all (Revert All) here
+- Import: packs with edited NPCs, from you or from other people
 
 Each tab has a search box. You can filter by sex, race (including just the races RaceMenu lists), relationship,
 location and mod. Ctrl or Shift + click picks several values, right-click excludes one, and the filters are remembered
 between games. Each value shows how many NPCs match, and clicking a column header sorts by it (click again to reverse).
 "Hide Generic Names" hides the guards, bandits and so on that share a name.
 
-A red "Mis." in the State column means an edited look uses something from a mod you no longer have. The NPC Addon
-column shows which plugin actually changed that NPC's look, and the Frozen column shows who's frozen in place.
+A red "Modified" in the State column means an edited look uses something from a mod you no longer have. Hover over it to
+see what. The NPC Addon column shows which plugin actually changed that NPC's look, and the Frozen column shows who's
+frozen in place.
 
-Right-click an NPC to open RaceMenu on it (pick several and they open one after another), reset it, teleport it to you
-or yourself to it, or find out which part of its saved look is missing.
+Right-click an NPC to open RaceMenu on it (pick several and they open one after another), reset it, freeze it, teleport it
+to you or yourself to it, or find out which part of its saved look is missing.
+
+### Your edits and your saves
+
+An edited NPC has the same look in all your saves and in new games, always the newest one. The edits are not stored in your
+saves. If you take the mod out, your NPCs are back to normal in every save you made with version 2.0. Older saves are
+cleaned the next time you load and save them.
+
+Lazy Followers have their newest look in every save too. With Lazy Followers NG 1.5.9 or newer their own presets are never
+changed, so without this mod they look like they did before.
+
+Your own character is saved as always. If you loaded an NPC's preset on yourself, use Reset Player before you turn the mod
+off, or your face will look wrong.
+
+### Sharing your NPCs
+
+Export on the Modified tab saves your edited NPCs as a pack. The pack is a folder in
+`SKSE\Plugins\ShowRaceMenuNPC\Shared`, and you can turn it into a normal mod. It comes with a list of the mods the looks
+need. It never contains files from other mods, so whoever uses the pack needs those mods too.
+
+The Import tab lists every pack you have installed and tells you if something is missing. An imported look belongs to its
+pack: turn the pack off and the look is gone, turn it back on and it returns. Lazy Followers can't be exported.
+
+### Clean Everything and Reset Player
+
+Clean Everything resets every NPC you edited, takes an NPC's preset off your own character and deletes the files the mod
+made. Presets you saved yourself are kept. It can't be undone, so save a look as a preset first if you want to keep it.
+
+Reset Player gives your own character the look from before the last preset or race change.
 
 Options (all of them start off, tick the ones you want):
 
-- Ask before loading or saving a preset, and before importing or exporting a head in the Sculpt tab
-- Keep Modified NPC into a New Save: your edited NPCs keep their look when you start a new game
+- Confirm Presets and Sculpts: asks before loading a preset or importing a head, and before a save or export replaces a file
+- Auto Correct Apply Preset: loading a preset on an NPC or yourself first switches to the preset's race and sex
 - Full Inventory Player / NPC: inventory lists show everything, including hidden items
-- Auto Save after Done: the game saves after you finish editing an NPC. Only the mod's last 3 auto saves are kept.
-- Safety Mode Toggle: while it's on, edited NPCs show their normal look. Your edits are kept. Use it if the game keeps
-  crashing right after loading a save, to check if a saved look is the cause.
+- Safe Mode: while it's on, edited NPCs show their normal look, and an NPC's look you loaded on your own
+  character stays off after a load. Your edits are kept. Use it if the game keeps crashing right after loading a save, to
+  check if a saved look is the cause.
 - Logging: writes extra detail to the log. Turn it on before you report a problem.
 
 There's also some crash protection built in. If the game crashes twice in a row while a saved look is being put on an
@@ -113,9 +157,10 @@ Every hotkey has a Clear button.
 - Open NPC Inventory: the inventory of the NPC under your crosshair
 - Inventory Equip Toggle
 - Reset NPC
+- Reset Player: your own character gets its look back from before the last preset or race change
 - Stop RaceMenu Queue
-- Freeze NPC Toggle: the NPC in front of you stands still so it's easier to target. It's let go when you go through a
-  door, a load screen or into another worldspace.
+- Freeze NPC Toggle: stops the NPC in front of you, animations too, so it's easier to target. It's let go when you go
+  through a door, a load screen or into another worldspace.
 
 And while RaceMenu is open (on you or an NPC):
 
@@ -133,16 +178,19 @@ And while RaceMenu is open (on you or an NPC):
 - Change race or sex and each one keeps its own look while the menu is open, so you can switch away and come back to
   your edits and colours. When an NPC goes back to its own race and sex it gets its own look back. A new race starts
   with whatever face and parts the game gives that race.
-- Presets load onto the NPC.
+- Presets load onto the NPC. A preset you save from an NPC replacer also keeps its face shape, textures, body skin, hair
+  meshes and height, and you can load it on another NPC or on your own character.
+- Ears of NPC replacers are in the Facial Hair slider, so you can change them or take them off.
+- The NPC doesn't blink while you edit it.
 - NPC replacers keep their face, skin, colours and textures (I tested Northbourne NPCs, Bijin NPCs SE, Chooey's Choice
   Eudora and Nyrified Riverwood Delphine). Parts that only exist inside a replacer's baked head get pulled out of it,
   RaceMenu's extra sliders (High Poly Head, ECE, Expressions) work on its head, and a new eye pick sits where the
   replacer's own eyes were.
-- Done saves the look. A regular NPC gets its own look files (`SRMNPC_<name>_<plugin>_<id>.jslot` and `.dds` in
-  `CharGen\Exported`), and a Lazy Follower's look goes into its Lazy Followers preset. Reset NPC brings back the
-  original look.
-- Each save has its own copy of your NPC edits, so save after Done (or turn on Auto Save after Done). A hair colour you
-  pick stays after loading, even on NPCs whose hair colour normally comes from their original head.
+- Done saves the look. A regular NPC gets its own look files (`<name>_<id>.jslot` and `.dds` in the
+  `CharGen\ShowRaceMenuNPC` folders), and a Lazy Follower's look goes in the `Followers` folder there. Reset NPC brings back
+  the original look.
+- You don't have to save the game after Done, the look is already in its files. A hair colour you pick stays after loading,
+  even on NPCs whose hair colour normally comes from their original head.
 - Your saves stay with your character in the Load menu. Opening RaceMenu on an NPC doesn't turn you into a new
   character.
 
@@ -151,10 +199,16 @@ And while RaceMenu is open (on you or an NPC):
 | Path (in Data) | What it is | Safe to delete? |
 |---|---|---|
 | `meshes\ShowRaceMenuNPC\morphs.ini`, `expressions.ini` | slider lists for RaceMenu | yes, they get made again next start |
-| `meshes\ShowRaceMenuNPC\Extracted\` | head part meshes pulled out of replacers' baked heads | yes, made again next start |
+| `meshes\ShowRaceMenuNPC\Extracted\`, `Parts\`, `Spare\` | head part meshes pulled out of replacers' baked heads, and small spare files for new ones | yes, made again when they're needed |
 | `meshes\actors\character\facegenmorphs\morphs\ShowRaceMenuNPC\` | Expressions files for replacer heads | yes, made again next start |
-| `SKSE\Plugins\CharGen\Exported\SRMNPC_*.jslot`, `Textures\CharGen\Exported\SRMNPC_*.dds` | your NPC edits | no, use Reset NPC to remove one |
-| `Textures\CharGen\Exported\ShowRaceMenuNPC\` | temporary copies of face colour files, cleaned up on their own | yes |
+| `SKSE\Plugins\CharGen\ShowRaceMenuNPC\*.jslot`, `Textures\CharGen\ShowRaceMenuNPC\*.dds` (before 2.0: `SRMNPC_*` in the `Exported` folders, moved at the next game start) | your NPC edits, Lazy Followers in `Followers` | no, use Reset NPC to remove one |
+| `Textures\CharGen\ShowRaceMenuNPC\Saved` | face colours that saves from test versions before 2.0 still use. Nothing new is added, and files no save uses are deleted at the next start | only if you don't need those saves |
+| `SKSE\Plugins\CharGen\ShowRaceMenuNPC\Backup\` | original presets of Lazy Followers edited with an older version (Reset Lazy Follower puts them back) | no |
+| `SKSE\Plugins\CharGen\ShowRaceMenuNPC\Backup\Packs off\` | imported looks whose pack is turned off | yes, but then import them again |
+| `SKSE\Plugins\ShowRaceMenuNPC\Shared\` | the packs you exported | only if you don't need the pack |
+| `SKSE\Plugins\ShowRaceMenuNPC\ResetNPCs.txt` | which NPCs you reset, so an older save doesn't bring the edit back | no |
+| `SKSE\Plugins\CharGen\ShowRaceMenuNPC\Backup\Looks\` | the last 20 NPC looks that went away because you loaded an older save. To use one, copy it to `CharGen\Presets` and load it in RaceMenu's Presets tab | yes |
+| `Textures\CharGen\ShowRaceMenuNPC\Temp\` | temporary copies of face colour files, cleaned up on their own | yes |
 | `SKSE\Plugins\ShowRaceMenuNPC\ShowRaceMenuNPC.json` | your hotkeys, options and filters | no |
 
 The log is at `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log`. The one from your previous run is
@@ -200,8 +254,8 @@ small text and file name helpers and doesn't need the game.
 
 | Folder | What's in it |
 |---|---|
-| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the RaceMenu session itself: player reads, RaceMenu's skee64, colours, Done, resets), `RaceSwitch.cpp` (race and sex looks, Reset Look, Leave, Undo), `Edit.cpp` (picking the NPC, the queue), `Menu.cpp` and `Logging.cpp` (the pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp`, `BakedTint.cpp` (replacer colours), `AutoSave.cpp`, `Addr.cpp` with `AddrTable*.inl` / `SiteTable*.inl` (game addresses per Skyrim version), `Skee.cpp` (RaceMenu versions, Sculpt tab fixes), `LookGuard.cpp` (crash protection, Safety Mode), `PluginLooks.cpp` (NPC Addon column), `Papyrus.cpp`, `Profile.cpp` (lag sampler, off) |
-| `include` | precompiled header, shared helpers (`Util.h`, `TextUtil.h`), `SkseLog.h`, the SKSE Menu Framework header |
+| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the RaceMenu session itself: player reads, RaceMenu's skee64, colours, Done, resets), `RaceSwitch.cpp` (race and sex looks, Reset Look, Leave, Undo), `Edit.cpp` (picking the NPC, the queue), `Menu.cpp` and `Logging.cpp` (the pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp`, `BakedTint.cpp` (replacer colours), `GlobalLooks.cpp` (edits the same in every save), `SharePack.cpp` (Export and Import), `CleanSave.cpp` (the save after Clean Everything), `LookPack.cpp` and `ColourStore.cpp` (smaller colour files), `SculptLines.cpp` (Sculpt preview lines), `Addr.cpp` with `AddrTable*.inl` / `SiteTable*.inl` (game addresses per Skyrim version), `Skee.cpp` (RaceMenu versions, Sculpt tab fixes), `LookGuard.cpp` (crash protection, Safe Mode), `AddOns.cpp` (add-ons paused during an NPC edit), `PluginLooks.cpp` (NPC Addon column), `Papyrus.cpp`, `Profile.cpp` (lag sampler, not in the normal build) |
+| `include` | precompiled header, shared helpers (`Util.h`, `TextUtil.h`), `SkseLog.h`, the parts of `src` that need no game code (`*Core.h`, `LookFiles.h`, `LookCache.h`, `EyeMatch.h`, `MaskImage.h`), the SKSE Menu Framework header |
 | `tests` | `Tests.cpp` |
 | `cmake` | `PatchCommonLib.cmake` (Skyrim 1.7 support for CommonLib 3.7) |
 
@@ -220,6 +274,9 @@ under the same license, and keep the credits. The libraries it's built with keep
 - meh321 for Address Library for SKSE Plugins
 - Thiago099 for SKSE Menu Framework
 - CharmedBaryon and contributors for CommonLibSSE-NG
+- Acro for Erin Race
+- Aietos and the OSkin contributors for OSkin NG
+- qtuna for Hair Positioner
 - Ghidra and Frida, which I used for the reverse engineering
 - The authors of all the mods mentioned above
 - The libraries compiled into the DLL (MinHook, nlohmann/json, spdlog / {fmt}, DirectXTex, zlib), see

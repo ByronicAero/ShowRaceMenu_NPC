@@ -65,7 +65,13 @@ namespace RealMenu
     // In the player's own RaceMenu the player's colours / makeup go back to her race's defaults.
     // In a session her list gets the race's default colours (her record's own tint layers left out); also
     // called on an NPC's first visit to a race + sex.
-    void TintsToRaceDefaults(std::string_view a_why);
+    // a_bodyBuiltNext: the player's body is about to be built new - its colour is only stored, not put on the old body.
+    void TintsToRaceDefaults(std::string_view a_why, bool a_bodyBuiltNext = false);
+    // UI thread, right after the game's race / sex change: the new race + sex's colours at once, not with its look 0.3 s
+    // later (the race's default skin / makeup showed until then). a_look: its saved look file's name, "" = first visit
+    // (the race's defaults). The player: put on in the slider reload that follows (the game resets the colours there),
+    // before the new head and body are built. An NPC in a session: on its colour list now.
+    void ColoursForNewRace(const std::string& a_look);
     // 0.5.15, in an NPC session: her tint list built again from her RECORD colour layers (her plugin's - this mod never
     // writes them), as at a session start on her own race. For a first visit back to her plugin race + sex. a_why: log text.
     void TintsFromRecord(std::string_view a_why);
@@ -88,8 +94,12 @@ namespace RealMenu
     // sex's look was just put back; the menu's reload 0.5 s later reset it to race defaults). 0 = off. Any thread.
     void GuardPlayerReloads(int a_ms);
 
-    // For a_ms RaceMenu's own camera move after a sex / race change is dropped
-    // (it zoomed the camera out on NPCs). Any thread.
+    // The panel calls the game (UI thread, before the game handles it): a race / sex change or the Hair Color slider ends the
+    // hold on the player's hair colour.
+    void NoteHairCall(std::string_view a_method);
+
+    // For a_ms RaceMenu's own camera move after a sex / race change keeps the zoom the camera has
+    // (after a sex change it zoomed out on NPCs). Any thread.
     void HoldMenuCamera(int a_ms);
 
     // Main thread (0.4.87): RaceMenu.psc's script object (quest RaceMenu.esp 0x800, script "RaceMenu"); empty if not found.
@@ -99,8 +109,55 @@ namespace RealMenu
     // next OnGameReload -> LoadDefaults doesn't save the just-loaded race defaults over its colour copy. a_moment: log text.
     void GuardTintTypes(std::string_view a_moment);
 
+    // What a replacer's preset gave the player (eyes, face textures, face colours, body skin) as text for the save, "" = none;
+    // read back from it ("" = none in this save); put on again after the load. Main thread.
+    std::string PlayerLookForSave();
+    void PlayerLookFromSave(const std::string& a_text);
+    void PlayerLookAfterLoad();
+
+    // Clean Everything / Reset Player: that look and the head parts it came with off the player, the race's own parts instead. Main thread.
+    // True = taken off, false = the player has none, no value = not now (RaceMenu is open).
+    std::optional<bool> RemovePlayerLook(std::string_view a_why);
+
+    // Reset Player (hotkey, Logging page): an NPC's preset off the player and the own look from before it back on.
+    // Main thread, RaceMenu closed.
+    void ResetPlayer();
+    // What it would do now: nothing, a normal head of the race (no own look kept), the own look. Any thread.
+    enum class PlayerReset
+    {
+        kNothing,
+        kRaceHead,
+        kOwnFace
+    };
+    PlayerReset PlayerResetState();
+    // A record's own ID in a_plugin from the ID in a preset. RaceMenu 0.4.16 writes a light plugin's place in the load order into it
+    // ("KSHairdosSMP.esp|00F8A7" = record 8A7). Any thread.
+    RE::FormID LocalIdIn(std::string_view a_plugin, RE::FormID a_id);
+    // An NPC's look is on the player (Clean Everything takes only that off). Any thread.
+    bool NpcLookOnPlayer();
+    // The kept own look is not needed any more (Clean Everything, a preset of the user is on). Any thread.
+    void ForgetOwnFace();
+    // UI thread: the player's race / sex is about to be changed in RaceMenu - the look now is kept for Reset Player.
+    void KeepOwnFaceForChange();
+    // The kept own look on again through the player's RaceMenu, which opens and closes by itself once this mod's window is
+    // closed. False: none kept. PlayerResetting: that runs or waits. Any thread.
+    bool PutOwnFaceBack();
+    bool PlayerResetting();
+    // The kept own look as text for the save ("" = none) / back from it.
+    std::string OwnFaceForSave();
+    // Empty entries out of the head part list the game keeps for a race-changed NPC (ErinRace crashes on them on 1.7.104).
+    // Main thread. Returns how many there were.
+    std::size_t CleanOverlayParts(RE::TESNPC* a_npc);
+    void        OwnFaceFromSave(const std::string& a_text);
+
+    // The player's own RaceMenu closed (nothing in an NPC session).
+    void PlayerMenuClosed();
+
     // The NPC of the running session (null if no session / she is gone). Any thread (0.4.62).
     RE::NiPointer<RE::Actor> SessionActor();
+
+    // a_part is about to go on somebody: its mesh file is made when its own mesh is not installed. Any thread.
+    void PrepareHeadPart(RE::BGSHeadPart* a_part);
 
     // A head part of a_npc changed (Scars, hair...): in a session on her, her face gets the live tint again (0.4.26).
     void HeadPartChanged(RE::TESNPC* a_npc, RE::BGSHeadPart* a_part);
@@ -116,7 +173,8 @@ namespace RealMenu
 
     // Actor::DoReset3D hook: true = skip it (0.4.40: the player during a session - skee's player variable points at
     // the NPC then; done once at the session's end). 0.4.106: also an NPC during Reset NPC's clean preset load.
-    bool HoldPlayerReset3D(RE::Actor* a_actor, bool a_updateWeight);
+    // a_script: a script asked for it (Actor.QueueNiNodeUpdate).
+    bool HoldPlayerReset3D(RE::Actor* a_actor, bool a_updateWeight, bool a_script);
 
     // After DoReset3D on the session's NPC (Probe hook): her session colours go back on her face.
     void AfterReset3D(RE::Actor* a_actor);
@@ -157,8 +215,67 @@ namespace RealMenu
     // sculpt and extra morphs cleared, its own head parts / face / hair colour / weight written back, 3D rebuilt.
     // Body morphs and overlays are left alone (other mods' too). Not during a session.
     void ResetNpc(RE::Actor* a_npc);
+
+    // The actor's look belongs into the save: a Lazy Follower (its own mod), or an NPC made while playing (no plugin record to
+    // go back to).
+    bool LookStaysInSave(RE::Actor* a_actor);
+
+    // Export / Import (SharePack), main thread.
+    // The NPC record of "_<plugin>_<id>" (null: its mod is not installed).
+    RE::TESNPC* LookNpc(const std::string& a_owner);
+    // One of Lazy Followers NG's followers (its look is that mod's preset).
+    bool IsFollowersNpc(RE::TESNPC* a_npc);
+    // The files of an NPC's edited look, its "_<plugin>_<id>" and the editor ID of the race it was made on. False: not edited.
+    bool LookFilesOf(RE::TESNPC* a_npc, std::string& a_owner, std::filesystem::path& a_jslot, std::filesystem::path& a_dds, std::string& a_race);
+    // a_look (a look file's data) + a_dds (its face colours file) become a_npc's edited look in place of the one it has, and go on
+    // it when it is here. a_pack = folder name of the pack it is from (it is used as long as that is installed). False + a_why:
+    // nothing changed.
+    bool InstallLook(RE::TESNPC* a_npc, nlohmann::ordered_json a_look, const std::string& a_dds, const std::string& a_pack, std::string& a_why);
+
+    // kPostLoadGame (first of all) / kNewGame: the save's data is in, also RaceMenu's. Bodies of looks that went on before it again.
+    void GameIsLoaded();
+
+    // kPostLoadGame, a save of the version that keeps looks in saves: NPCs that were reset get their record back at once, and the
+    // edits of NPCs nobody went near stay out of the next save too.
+    void CleanOlderSave();
+
+    // kPostLoad: Lazy Followers NG's question before it puts a follower's preset on - which look and race to use ('LFLK').
+    void ListenToLazyFollowers();
+
+    // kSaveGame, right before the game writes the save: the edited NPCs' records lose their 'changed' marks for face, sex and
+    // race, the original sex is on them while the save is written, and their bodies leave RaceMenu's data.
+    void LooksOutOfSave();
     // The session NPC rebuilt 0.25 s from now (DoReset3D, as after Weight) - nothing without a session.
     void RebuildSessionNpcSoon(const char* a_why);
+    // Main thread: the same at once.
+    void RebuildSessionNpcNow(const char* a_why);
+    // Main thread: the session NPC got the Erin extra preset a_name (file in ErinRace\Preset) - Done keeps it in its look.
+    void NoteErinPreset(const std::string& a_name);
+    // The Erin extra preset (+ picked skin) the session NPC has now, as .ini text ("" = none / not on an Erin race).
+    std::string SessionErinPreset();
+    // An NPC's first visit to a race / sex: the game's own face sliders + shapes as that race starts with (its first preset,
+    // else 0). The game does this for the player; an NPC kept the old race's.
+    void FaceFollowsRace(RE::Actor* a_npc, std::string_view a_why);
+
+    // Main thread, the same for an NPC back on its plugin race + sex: its own face sliders. False: it gets the race's defaults there
+    // (another race, a Lazy Follower), nothing done.
+    bool OwnFaceAtOnce(RE::Actor* a_npc);
+    // The hair colour the NPC's race starts with (its default, else its first preset's, else the first in its list), 0xRRGGBB.
+    std::optional<std::uint32_t> RaceHairColor(RE::Actor* a_npc);
+    // RaceMenu's own CharGen.LoadPreset under the name it has while this mod's stands in for it (InstallLoadPresetFilter).
+    inline constexpr const char* kOriginalLoadPreset = "SRMNPC_RealLoadPreset";
+    // An NPC's head as its record has it: head parts, face sliders / shapes, weight.
+    struct HeadNow
+    {
+        std::vector<RE::BGSHeadPart*>       parts;
+        std::optional<RE::TESNPC::FaceData> face;
+        float                               weight = 0.0f;
+    };
+    HeadNow HeadOf(RE::Actor* a_npc);
+    // The head a look file (RaceMenu .jslot) gives the NPC on the race it is on now; no parts = not usable.
+    HeadNow HeadFromLook(RE::Actor* a_npc, const nlohmann::ordered_json& a_look);
+    // The session NPC gets a_head back on its record (the next head build shows it). False: nothing changed.
+    bool PutHead(RE::Actor* a_npc, const HeadNow& a_head, std::string_view a_why);
     // Her plugin's race + sex (female) as kept at data load; none for an NPC made while playing.
     std::optional<std::pair<RE::FormID, bool>> OwnRaceSex(RE::TESNPC* a_npc);
 
@@ -169,9 +286,6 @@ namespace RealMenu
     // preset is reloaded like Reset Lazy Follower (body morphs / OBody, paints, transforms) + her Erin skin.
     void RescueOldSaveRaces();
 
-    // a default NPC's own look file - "SRMNPC_<name>~<N>_<plugin>_<id>"
-    // (older "ShowRaceMenu_..." files are still read). Not the temporary race / undo looks (IsTempLookFile).
-    bool IsOwnLookFile(std::string_view a_fileName);
 
     // a temporary race / sex or undo look of an open menu ("SRMNPC_Switch_..." / "SRMNPC_Undo_...", deleted at close).
     bool IsTempLookFile(std::string_view a_path);
@@ -188,6 +302,9 @@ namespace RealMenu
     // one of a part that uses the same expression morphs, if that tri has the same vertex count. kDataLoaded.
     void FillMissingMorphs();
 
+    // Empty spare mesh files made before Skyrim lists its loose files, for head meshes made during the game. SKSEPluginLoad.
+    void ReserveMeshFiles();
+
     // plugins' BSA-only FaceGenMorphs morphs.ini files copied loose with our own BSA
     // reader, before skee reads them at kDataLoaded. SKSEPluginLoad.
     void CopyBsaMorphInis();
@@ -200,6 +317,9 @@ namespace RealMenu
     // not installed gets the mesh of an installed part of the same type whose morph files have the same vertex count
     // (best: same file name + sex + extra flag; Chooey 3832 = High Poly Head). In memory only. kDataLoaded.
     void FillMissingMeshes();
+
+    // Main thread, data loaded: extracted meshes for the player's head parts that can't change shape (a replacer's preset).
+    void FindPlayerMeshes();
 
     void SetSessionHairColor(RE::Actor* a_actor, std::uint32_t a_rgb);
 
@@ -240,4 +360,12 @@ namespace RealMenu
 
     // What Outfit Toggle took off goes back on (RaceMenu closing). Main thread.
     void RestoreOutfit(std::string_view a_why);
+
+    // Any thread (Clean Everything, after every edited NPC was reset): deletes the files this mod made - NPC look files, face colour
+    // copies, extracted head part meshes, morph files. Not the user's presets, preset originals (.bak) or the settings.
+    // Returns their number + the space they took on the drive (bytes).
+    std::pair<std::size_t, std::uintmax_t> DeleteMadeFiles();
+
+    // Any thread: the files this mod made that Clean Everything can delete, each with the space it takes on the drive.
+    std::map<std::filesystem::path, std::uintmax_t> MadeFiles();
 }

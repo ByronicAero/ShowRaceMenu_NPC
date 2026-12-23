@@ -58,6 +58,29 @@ namespace Papyrus
         return !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
     }
 
+    void* NativeFunction(std::string_view a_class, std::string_view a_fn, const wchar_t* a_module)
+    {
+        auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+        RE::BSTSmartPointer<RE::BSScript::ObjectTypeInfo> type;
+        const auto module = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(a_module));
+        if (!vm || !module || !vm->GetScriptObjectType(RE::BSFixedString(a_class), type) || !type) {
+            return nullptr;
+        }
+        const auto size = reinterpret_cast<const IMAGE_NT_HEADERS*>(module + reinterpret_cast<const IMAGE_DOS_HEADER*>(module)->e_lfanew)->OptionalHeader.SizeOfImage;
+        const auto inside = [&](std::uintptr_t a_at) { return a_at > module && a_at < module + size; };
+        auto       funcs = type->GetGlobalFuncIter();
+        for (std::uint32_t i = 0; funcs && i < type->GetNumGlobalFuncs(); ++i) {
+            auto func = funcs[i].func.get();
+            if (!func || func->GetName() != a_fn || !func->GetIsNative() || !inside(*reinterpret_cast<const std::uintptr_t*>(func))) {
+                continue;  // the plugin's own class: its vtable is in the plugin
+            }
+            // SKSE's NativeFunction: the callback follows the game's NativeFunctionBase
+            const auto callback = *reinterpret_cast<const std::uintptr_t*>(reinterpret_cast<const char*>(func) + sizeof(RE::BSScript::NF_util::NativeFunctionBase));
+            return inside(callback) ? reinterpret_cast<void*>(callback) : nullptr;
+        }
+        return nullptr;
+    }
+
     bool HasFunction(std::string_view a_class, std::string_view a_fn)
     {
         auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();

@@ -21,6 +21,9 @@ namespace Status
     // Any thread: every row so far (oldest first).
     std::vector<Row> Rows();
 
+    // Any thread: the rows with a_part in their text go (what they warn about is solved). Returns how many.
+    std::size_t Clear(std::string_view a_part);
+
     // a mod this plugin has its own handling for, whether it is
     // installed, and what that handling does (Docs/compat-map.md lists the code for each).
     struct Mod
