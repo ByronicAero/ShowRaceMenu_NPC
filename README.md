@@ -250,6 +250,18 @@ Game addresses are written as 1.6.1170 addresses. `src/AddrTable.inl` maps them 
 three. `cmake/PatchCommonLib.cmake` teaches CommonLib 3.7 to read the 1.7 Address Library. `tests/Tests.cpp` checks the
 small text and file name helpers and doesn't need the game.
 
+## For other modders
+
+Want to open the game's race menu on someone other than the player? The places where Skyrim's race menu reads the player
+are in this repository, tested and working:
+
+- 1.6.1170: the site table in `src/RealMenu.cpp` (115 places)
+- 1.5.97: `src/SiteTableSE.inl`
+- 1.7.104: `src/SiteTable17.inl`
+
+`src/Skee.cpp` has the matching places in RaceMenu itself. Use them if they help you, so nobody has to search for them
+again. Just keep the credit and the license (GPL-3.0).
+
 ## Where things are
 
 | Folder | What's in it |
