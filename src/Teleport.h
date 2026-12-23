@@ -20,6 +20,9 @@ namespace Teleport
     // Any thread: a spot is kept for a_ref (she was brought here with Teleport to Me this game run).
     bool HasSpot(RE::FormID a_ref);
 
+    // Main thread: a_ref is on its way back (Send Back's script steps still run, its 3D goes).
+    bool IsLeaving(RE::FormID a_ref);
+
     // Any thread: the player is moved next to the actor a_ref (a free spot in front of her).
     void PlayerTo(RE::FormID a_ref);
 

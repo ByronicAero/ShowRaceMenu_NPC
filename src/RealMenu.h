@@ -29,6 +29,10 @@ namespace RealMenu
     // A session is running (from Open until the menu has closed and everything is put back).
     bool Active();
 
+    // Main thread: the running session (its menu may still be opening) is on this actor. It must stay loaded: the menu asks the
+    // game for its 3D every frame and crashes without one.
+    bool IsEditing(RE::FormID a_ref);
+
     // kPreLoadGame / kNewGame (0.4.98): default NPCs' own presets go on them again on their next 3D load.
     void OwnLooksGameLoading();
 

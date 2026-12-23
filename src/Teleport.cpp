@@ -29,6 +29,8 @@ namespace Teleport
 
         std::mutex                                 g_homeLock;
         std::unordered_map<RE::FormID, RE::FormID> g_homes;  // actor ref -> marker where she stood before Teleport to Me
+        // Actors being sent back now, and until when that counts at the latest (an answer that never comes). Main thread only.
+        std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_leaving;
         std::set<RE::FormID>                       g_placed;  // actors PlaceAtPlayer made this game run (main thread)
 
         // A Papyrus call that needs no answer.
@@ -282,6 +284,11 @@ namespace Teleport
         // Main thread (0.4.214): one actor back to her marker (deleted after) or, with none, her editor location.
         void SendBackOne(RE::Actor* a_actor)
         {
+            if (RealMenu::IsEditing(a_actor->GetFormID())) {
+                logger::info("Teleport: Send Back - {}: RaceMenu is open on it, left here", Name(a_actor));
+                return;
+            }
+            g_leaving[a_actor->GetFormID()] = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             const RE::FormID markerId = HomeOf(a_actor->GetFormID());
             // An actor made while playing
             // (FF... reference) has no editor location - the move went nowhere. One this plugin placed (its record had no
@@ -327,7 +334,8 @@ namespace Teleport
                         g_homes.erase(actorId);
                     }
                 }
-                SKSE::GetTaskInterface()->AddTask([handle, worn, toMarker, blink, place, before]() {
+                SKSE::GetTaskInterface()->AddTask([handle, actorId, worn, toMarker, blink, place, before]() {
+                    g_leaving.erase(actorId);
                     auto p = handle.get();
                     if (auto a = p.get(); a && Unmoved(a, before) && place.ok) {  // the script move did nothing
                         logger::info("Teleport: Send Back - {}: the script move left it where it was; moved with the engine's own move "
@@ -540,6 +548,12 @@ namespace Teleport
         });
     }
 
+    bool IsLeaving(RE::FormID a_ref)
+    {
+        const auto it = g_leaving.find(a_ref);
+        return it != g_leaving.end() && std::chrono::steady_clock::now() < it->second;
+    }
+
     bool HasSpot(RE::FormID a_ref)
     {
         return HomeOf(a_ref) != 0;
@@ -601,12 +615,32 @@ namespace Teleport
                         SendBack({ a_ref });
                         return;
                     }
-                    while (RealMenu::Active()) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    // Opened on it again within the 2 s: from the start. Asked and sent back in one step on the main thread, where
+                    // sessions start too.
+                    for (bool sent = false; !sent;) {
+                        while (RealMenu::Active()) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                        }
+                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                        auto gone = std::make_shared<std::atomic<int>>(0);  // 1 = on its way, 2 = RaceMenu is open on it again
+                        SKSE::GetTaskInterface()->AddTask([a_ref, gone]() {
+                            if (RealMenu::IsEditing(a_ref)) {
+                                logger::info("Teleport: {:08X} - RaceMenu is open on it again, it stays until that closes", a_ref);
+                                *gone = 2;
+                                return;
+                            }
+                            logger::info("Teleport: {:08X} - RaceMenu on it closed, sent back", a_ref);
+                            if (auto actor = RE::TESForm::LookupByID<RE::Actor>(a_ref)) {
+                                SendBackOne(actor);
+                            }
+                            Logging::RescanSoon(2000);
+                            *gone = 1;
+                        });
+                        for (int i = 0; i < 600 && *gone == 0; ++i) {  // no answer in a minute (game closing): given up
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        }
+                        sent = *gone != 2;
                     }
-                    std::this_thread::sleep_for(std::chrono::seconds(2));
-                    logger::info("Teleport: {:08X} - RaceMenu on it closed, sent back", a_ref);
-                    SendBack({ a_ref });
                 }
                 return;
             }

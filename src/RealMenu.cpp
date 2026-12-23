@@ -45,6 +45,7 @@
 #include "Skee.h"
 #include "SKSEMenuFramework.h"
 #include "Status.h"
+#include "Teleport.h"
 #include "SkinTrace.h"
 #include "Tint.h"
 
@@ -12325,6 +12326,12 @@ namespace RealMenu
         return g_active.load();
     }
 
+    bool IsEditing(RE::FormID a_ref)
+    {
+        const auto npc = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>();
+        return npc && npc->GetFormID() == a_ref;
+    }
+
     void NoteErinPreset(const std::string& a_name)
     {
         auto npc = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>();
@@ -16596,6 +16603,11 @@ namespace RealMenu
     void Open(RE::Actor* a_npc)
     {
         if (!CanOpen(a_npc)) {
+            return;
+        }
+        if (Teleport::IsLeaving(a_npc->GetFormID())) {
+            logger::info("RealMenu: {} is just being sent back - RaceMenu not opened", a_npc->GetDisplayFullName());
+            RE::DebugNotification("ShowRaceMenu NPC: that NPC is just going back. Open RaceMenu on it again");
             return;
         }
         auto base = a_npc->GetActorBase();
