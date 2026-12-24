@@ -222,6 +222,19 @@ And while RaceMenu is open (on you or an NPC):
 The log is at `Documents\My Games\Skyrim Special Edition\SKSE\ShowRaceMenuNPC.log`. The one from your previous run is
 `ShowRaceMenuNPC.old.log`.
 
+## Crashing
+
+The mod protects your save by itself. If the game crashes twice in a row while loading an edited look, that look is
+turned off the next time you load. The NPC shows its normal look and gets an orange "Modified". Your edit isn't deleted.
+To try it again, click Allow Again on the Logging page.
+
+- Still crashing? Hold Alt + F while you load the save. This forces Safe Mode, all edited NPCs show their normal look
+  until you load again. Your edits aren't deleted.
+- If it loads, open the Modified tab and check the red and orange "Modified" in the State column. Hover over them to see
+  what's wrong. Install the missing mod, or right-click the NPC and pick Reset NPC.
+- Loaded a preset on your own character? Use Reset Player to get your own look back.
+- Then save, and load again normally.
+
 ## Reporting a problem
 
 1. Tick Logging on the Logging page and do the thing again, so the log has the details.
