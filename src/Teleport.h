@@ -7,7 +7,11 @@ namespace Teleport
 {
     // Any thread: the actors a_refs are brought in front of the player, each on a free spot. A loaded one is disabled for
     // the move and enabled there (fresh body physics) and gets back the armor / weapons it wore.
-    void ToPlayer(std::vector<RE::FormID> a_refs, bool a_stand = true);  // a_stand: stood up if it arrives lying down / in furniture
+    // a_stand: stood up if it arrives lying down / in furniture; dead ones are left where they are.
+    void ToPlayer(std::vector<RE::FormID> a_refs, bool a_stand = true);
+
+    // Main thread: a_actor is dead (one that was never loaded: placed as a dead body by its plugin).
+    bool IsDeadBody(RE::Actor* a_actor);
 
     // Any thread (0.4.214): the actors a_refs go back where they stood before their first Teleport to Me (same move as
     // above); one with no kept spot goes to her own editor location.

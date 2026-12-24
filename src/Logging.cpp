@@ -11,6 +11,7 @@
 #include "LookPack.h"
 #include "PluginLooks.h"
 #include "RealMenu.h"
+#include "Teleport.h"
 
 namespace Logging
 {
@@ -206,6 +207,7 @@ namespace Logging
             r.baseId = base ? std::format("{:08X}", base->GetFormID()) : "?";
             r.refId = std::format("{:08X}", a_actor->GetFormID());
             r.location = LocationName(a_actor);
+            r.dead = Teleport::IsDeadBody(a_actor);
             r.state = a_state;
             r.lf = a_lf;
             r.loaded = a_loaded;
@@ -235,16 +237,17 @@ namespace Logging
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
             r.refId = a_ref ? std::format("{:08X}", a_ref) : "-";
             r.location = "not loaded";
+            r.dead = a_ref && Teleport::IsDeadBody(RE::TESForm::LookupByID<RE::Actor>(a_ref));
             r.state = "Modified";
             r.lf = a_lf;
             r.unsupported = RealMenu::UnsupportedLook(a_npc);
-            if (r.unsupported.empty() && !a_lf && RealMenu::MadeWhilePlaying(a_npc, a_ref)) {
+            if (r.unsupported.empty() && !a_lf && RealMenu::MadeWhilePlaying(a_npc)) {
                 r.unsupported = RealMenu::kMadeWhilePlaying;
             }
             return r;
         }
 
-        // Main thread (0.5.36): a_rows[i] (made from a_actors[i], or a_npcs[i] when not loaded) gets its missing parts when Modified.
+        // Main thread: a_rows[i] (made from a_actors[i], or a_npcs[i] when not loaded) gets its missing parts and 'held back' when Modified.
         void FillMissing(std::vector<Row>& a_rows, const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
         {
             std::vector<RE::Actor*>  actors;
@@ -263,6 +266,10 @@ namespace Logging
             auto missing = RealMenu::MissingParts(actors, npcs);
             for (std::size_t k = 0; k < at.size() && k < missing.size(); ++k) {
                 a_rows[at[k]].missing = std::move(missing[k]);
+            }
+            const auto held = RealMenu::HeldBackLooks(actors, npcs);
+            for (std::size_t k = 0; k < at.size() && k < held.size(); ++k) {
+                a_rows[at[k]].heldBack = held[k];
             }
         }
 
@@ -610,7 +617,8 @@ namespace Logging
             }
             std::vector<Row> rows;
             try {
-                const auto loaded = LoadedByBase();
+                std::vector<RE::Actor*> rowActors;  // of each row, null = not in the game now
+                const auto              loaded = LoadedByBase();
                 for (const auto& [ref, base] : list) {
                     auto actor = ref ? RE::TESForm::LookupByID<RE::Actor>(ref) : nullptr;
                     if (actor && (actor->IsDeleted() || actor->IsPlayerRef())) {
@@ -625,13 +633,16 @@ namespace Logging
                         std::vector<bool> lf;
                         const auto        states = RealMenu::LookStates({ actor }, &lf);
                         rows.push_back(ActorRow(actor, states.empty() ? "?" : states[0], !lf.empty() && lf[0], actor->Is3DLoaded()));
+                        rowActors.push_back(actor);
                     } else if (auto npc = base ? RE::TESForm::LookupByID<RE::TESNPC>(base) : nullptr) {
                         auto r = BaseRow(npc, false, 0);
                         r.state = "?";
                         r.base = base;
                         rows.push_back(std::move(r));
+                        rowActors.push_back(nullptr);
                     }
                 }
+                FillMissing(rows, rowActors, {});
             } catch (const std::exception& e) {
                 logger::warn("Logging: Recent list failed - {}", e.what());
             }
@@ -640,6 +651,24 @@ namespace Logging
                 g_recentRows = std::move(rows);
             }
             g_recentScanning = false;
+        });
+    }
+
+    void ClearRecent()
+    {
+        // on the main thread like ScanRecent, so a list being made now can't come back after it
+        SKSE::GetTaskInterface()->AddTask([]() {
+            {
+                std::lock_guard lock(g_recentLock);
+                g_recentRead = true;  // the settings' list is not read any more
+                g_recent.clear();
+            }
+            Hotkey::SetText("recentNpcs", "");
+            {
+                std::lock_guard lock(g_lock);
+                g_recentRows.clear();
+            }
+            logger::info("Logging: Recent list cleared");
         });
     }
 

@@ -10,6 +10,7 @@
 #include "Hotkey.h"
 #include "Inventory.h"
 #include "Logging.h"
+#include "LookFiles.h"
 #include "LookGuard.h"
 #include "RealMenu.h"
 #include "SharePack.h"
@@ -50,7 +51,8 @@ namespace Menu
         constexpr float  kResetWidth = 60.0f;
 
         // Every tooltip: a solid background instead of the theme's see-through popup colour.
-        void SolidTooltip(const char* a_text)
+        // a_more: drawn under the text, not wrapped.
+        void SolidTooltip(const char* a_text, const std::function<void()>& a_more = {})
         {
             ImVec4 bg{ 0.10f, 0.10f, 0.10f, 1.0f };
             if (auto c = GetStyleColorVec4(ImGuiCol_PopupBg)) {
@@ -63,9 +65,38 @@ namespace Menu
                 PushTextWrapPos(GetFontSize() * 36.0f);
                 TextUnformatted(a_text);
                 PopTextWrapPos();
+                if (a_more) {
+                    a_more();
+                }
                 EndTooltip();
             }
             PopStyleColor();
+        }
+
+        // One missing part: "Hair - KSHairdosSMP.esp isn't enabled or missing data", the plugin in red.
+        void MissingLine(const MissingPart& a_part)
+        {
+            Text("%s - ", a_part.kind.c_str());
+            SameLine(0.0f, 0.0f);
+            if (!a_part.plugin.empty()) {
+                TextColored(kMissingRed, "%s", a_part.plugin.c_str());
+                SameLine(0.0f, 0.0f);
+            }
+            TextUnformatted(a_part.text.c_str());
+        }
+
+        // A held back look for the orange line: "Cubbi (FE01E80A)", the ID as the list shows it (without its load order digits when
+        // the plugin is not there).
+        std::string HeldBackName(const std::string& a_look)
+        {
+            const auto name = LookFiles::NpcName(a_look);
+            const auto [plugin, id] = LookFiles::NpcId(a_look);
+            if (id.empty()) {
+                return name;
+            }
+            auto       data = RE::TESDataHandler::GetSingleton();
+            const auto full = data ? data->LookupFormID(static_cast<RE::FormID>(std::strtoul(id.c_str(), nullptr, 16)), plugin) : 0;
+            return full ? std::format("{} ({:08X})", name, full) : std::format("{} ({})", name, id);
         }
 
         // The words for one actor from its Sex
@@ -181,7 +212,7 @@ namespace Menu
             }
         }
 
-        // A Hotkeys row (0.4.36): label, the key button (click, then press a key; Esc cancels) and Clear.
+        // A Hotkeys row: label, the key button (click, then press a key; Esc cancels), Clear, and Reset (Safe Mode only).
         void HotkeyRow(const char* a_label, const char* a_tip, Hotkey::Key a_key)
         {
             const auto key = Hotkey::Get(a_key);
@@ -212,6 +243,20 @@ namespace Menu
             EndDisabled();
             if (key.IsSet() && IsItemHovered()) {
                 SolidTooltip("Remove this key");
+            }
+            if (a_key != Hotkey::Key::kSafeMode) {
+                return;
+            }
+            const auto def = Hotkey::Default(a_key);
+            SameLine();
+            BeginDisabled(!capturing && key.vk == def.vk && key.mods == def.mods);
+            if (Button((std::string("Reset##") + a_label).c_str())) {
+                Hotkey::CancelCapture();
+                Hotkey::Set(a_key, def);
+            }
+            EndDisabled();
+            if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                SolidTooltip(std::format("Back to {}", Hotkey::Name(def)).c_str());
             }
         }
 
@@ -301,8 +346,8 @@ namespace Menu
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const auto tip =
                     count <= 1 && a_row.unsupported == RealMenu::kMadeWhilePlaying
-                        ? std::format("Not supported yet: this NPC was spawned during play,\n"
-                                      "so {} look can't be saved.", pr.poss)
+                        ? std::string("Random NPCs like bandits and guards can't be edited. The game keeps them in your save,\n"
+                                      "so an edited look would stay there even without this mod. Reset NPC still works.")
                     : count <= 1 && !a_row.unsupported.empty()  // greyed out, says why
                         ? std::format("Not supported: {} face uses its own head parts from {}.\n"
                                       "RaceMenu can't edit those. The sliders, mouth and hair would break.", pr.poss, a_row.unsupported)
@@ -358,7 +403,9 @@ namespace Menu
         }
 
         // Teleport to Me / Send Back / Teleport to NPC items.
-        void TeleportItems(const Logging::Row& a_row, std::size_t a_count, const std::vector<RE::FormID>& a_refs, const std::vector<RE::FormID>& a_places)
+        // a_alive: a_refs without the dead ones (Teleport to Me leaves bodies where they are).
+        void TeleportItems(const Logging::Row& a_row, std::size_t a_count, const std::vector<RE::FormID>& a_refs, const std::vector<RE::FormID>& a_alive,
+            const std::vector<RE::FormID>& a_places)
         {
             const auto  count = a_count;
             const auto& refs = a_refs;
@@ -367,14 +414,15 @@ namespace Menu
             // The window opens in RaceMenu now - no teleports while it is open (the edited actor / camera would move)
             auto       ui = RE::UI::GetSingleton();
             const bool inMenu = RealMenu::Active() || (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
-            const auto moving = refs.size() + places.size();
+            const auto moving = a_alive.size() + places.size();
             const auto here = moving > 1 ? std::format("Teleport to Me ({})", moving) : std::string("Teleport to Me");
             if (MenuItem(here.c_str(), nullptr, false, moving > 0 && !inMenu)) {
-                Teleport::ToPlayer(refs);
+                Teleport::ToPlayer(a_alive);
                 Teleport::PlaceAtPlayer(places);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const auto tip = inMenu         ? std::string("Not while RaceMenu is open.")
+                                 : moving == 0 && !refs.empty() ? std::string(count > 1 ? "Can't teleport: they're all dead." : "Can't teleport: this NPC is dead.")
                                  : moving == 0  ? std::string("Can't teleport: this NPC isn't placed in the world.")
                                  : places.empty() ? std::string("Brings the selected NPC(s) to you.")
                                                   : std::string("Brings the selected NPC(s) to you. If one isn't in the world yet, a new copy is placed\n"
@@ -591,7 +639,7 @@ namespace Menu
             }
         }
 
-        // The right-click menu of a row: Open RaceMenu / Inventory, teleports, Freeze, Reset NPC (items above).
+        // The right-click menu of a row: Open RaceMenu / Inventory, teleports, Freeze, Reset NPC, Export (items above).
         void DrawRowMenu(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows)
         {
             if (!BeginSolidPopup("##rowmenu", true)) {  // not see-through
@@ -609,16 +657,21 @@ namespace Menu
             OpenRaceMenuItem(a_row, a_rows, count);
             OpenInventoryItem(a_row, count);
             Separator();
-            TeleportItems(a_row, count, refs, places);
+            std::vector<RE::FormID> alive;
+            for (const auto& r : a_rows) {
+                if (r.ref != 0 && !r.dead && g_selected.contains(RowKey(r))) {
+                    alive.push_back(r.ref);
+                }
+            }
+            TeleportItems(a_row, count, refs, alive, places);
             FreezeItem(a_row, a_rows, count);
             Separator();
-            ExportItem(a_row, a_rows, count);
             if (count > 1) {
                 ResetSelectedItem(a_rows);
-                EndPopup();
-                return;
+            } else {
+                ResetOneItem(a_row);
             }
-            ResetOneItem(a_row);
+            ExportItem(a_row, a_rows, count);
             EndPopup();
         }
 
@@ -637,8 +690,8 @@ namespace Menu
             if (g_missingRow.missing.empty()) {
                 TextColored(kGreen, "Nothing is missing. Everything this look needs is installed.");
             } else {
-                for (const auto& line : g_missingRow.missing) {
-                    TextColored(kMissingRed, "%s", line.c_str());
+                for (const auto& part : g_missingRow.missing) {
+                    MissingLine(part);
                 }
                 // The white explanation text under the list removed
             }
@@ -1444,22 +1497,32 @@ namespace Menu
                 TextUnformatted(a_row.location.c_str());
                 break;
             case kColState:
-                // Red when its saved look names parts / textures that are not installed
+                // Orange when its saved look is held back after crashes, red when it names parts / textures that are not installed
                 if (a_row.state == "Modified") {
-                    TextColored(a_row.missing.empty() ? kValueBlue : kMissingRed, "%s", a_row.state.c_str());
+                    TextColored(a_row.heldBack ? kOrange : a_row.missing.empty() ? kValueBlue : kMissingRed, "%s", a_row.state.c_str());
                 } else {
                     TextUnformatted(a_row.state.c_str());
                 }
-                if (!a_row.missing.empty()) {
+                if (a_row.heldBack || !a_row.missing.empty()) {
                     if (IsItemHovered()) {
-                        std::string tip = std::format("{} part(s) of this look aren't installed. Right-click > Find Missing Part.", a_row.missing.size());
-                        for (std::size_t i = 0; i < a_row.missing.size() && i < 8; ++i) {
-                            tip += "\n- " + a_row.missing[i];
+                        std::string tip;
+                        if (a_row.heldBack) {
+                            tip = "The game crashed twice in a row while loading this look, so it's off for now.\n"
+                                  "The NPC shows its normal look. Click Allow Again under Options to try it again,\n"
+                                  "or Reset NPC to remove the look.";
                         }
-                        if (a_row.missing.size() > 8) {
-                            tip += std::format("\n... and {} more", a_row.missing.size() - 8);
+                        if (!a_row.missing.empty()) {
+                            tip += (tip.empty() ? "" : "\n\n");
                         }
-                        SolidTooltip(tip.c_str());
+                        tip += a_row.missing.empty() ? std::string() : std::format("{} part(s) of this look are missing.", a_row.missing.size());
+                        SolidTooltip(tip.c_str(), [&a_row]() {
+                            for (std::size_t i = 0; i < a_row.missing.size() && i < 8; ++i) {
+                                MissingLine(a_row.missing[i]);
+                            }
+                            if (a_row.missing.size() > 8) {
+                                Text("... and %zu more", a_row.missing.size() - 8);
+                            }
+                        });
                     }
                 }
                 break;
@@ -1500,7 +1563,7 @@ namespace Menu
                     DrawCell(*r, column);
                     continue;
                 }
-                if (Selectable(r->actor.c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) {
+                if (Selectable((r->dead ? r->actor + " (dead)" : r->actor).c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) {
                     ClickRow(a_shown, a_index);
                 }
                 if (IsItemClicked(ImGuiMouseButton_Right) && !selected) {  // right-click on an unselected row: only it
@@ -1562,7 +1625,14 @@ namespace Menu
             if (g_sortColumn > kColActor && g_sortColumn < kColCount) {
                 const int  col = g_sortColumn;
                 const bool desc = g_sortDesc;
-                std::ranges::stable_sort(a_shown, [col, desc](const Logging::Row* a_l, const Logging::Row* a_r) {
+                // State: orange 'Modified' first, then red, then blue, then the other states by name
+                const auto rank = [col](const Logging::Row* a_row) {
+                    return col != kColState ? 0 : a_row->state != "Modified" ? 3 : a_row->heldBack ? 0 : a_row->missing.empty() ? 2 : 1;
+                };
+                std::ranges::stable_sort(a_shown, [col, desc, rank](const Logging::Row* a_l, const Logging::Row* a_r) {
+                    if (const int l = rank(a_l), r = rank(a_r); l != r) {
+                        return desc ? r < l : l < r;
+                    }
                     const auto& l = ColumnText(*a_l, col);
                     const auto& r = ColumnText(*a_r, col);
                     const auto  less = [](const std::string& a, const std::string& b) {
@@ -2152,8 +2222,15 @@ namespace Menu
                 Logging::ScanRecent();
             }
             lastDrawn = now;
-            // The hint line above the filters removed
             const auto rows = Logging::RecentRows();
+            BeginDisabled(rows.empty());
+            if (Button("Clear Recent")) {
+                Logging::ClearRecent();
+            }
+            EndDisabled();
+            if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                SolidTooltip("Empties this list. Your NPCs and their looks stay as they are.");
+            }
             const auto shown = SearchRows(rows, 3);
             DrawTable("##recent", rows, shown, scanning ? "Looking..." : "No recent NPCs yet.");
         }
@@ -2295,27 +2372,41 @@ namespace Menu
                 "and hidden items.",
                 Hotkey::Option::kFullInvNpc);
             // Saved NPC looks going on by themselves, and the ones held back after crashes (LookGuard)
-            OptionBox("Safe Mode",
-                "Turn this on if the game keeps crashing right after you load a save.\n"
-                "NPCs you've edited show their normal look, so you can see if one of them is the cause.\n"
-                "If your own character has an NPC's preset on, its skin, colors and eyes stay off too.\n"
-                "Your edits are safe and come back when you turn this off.",
-                Hotkey::Option::kSafetyMode);
+            constexpr const char* kSafeTip = "Turn this on if the game keeps crashing right after you load a save.\n"
+                                             "NPCs you've edited show their normal look, so you can see if one of them is the cause.\n"
+                                             "If your own character has an NPC's preset on, its skin, colors and eyes stay off too.\n"
+                                             "Your edits are safe and come back when you turn this off.";
+            if (LookGuard::SafeLoad() && !Hotkey::GetOption(Hotkey::Option::kSafetyMode)) {
+                // On by its hotkey, for this load only: shown checked, the option itself stays off
+                bool on = true;
+                BeginDisabled(true);
+                Checkbox("Safe Mode", &on);
+                EndDisabled();
+                if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    SolidTooltip(kSafeTip);
+                }
+                SameLine();
+                TextColored(kOrange, "Forced Safe Mode is on for this save because you held its hotkey. Load again to turn it off.");
+            } else {
+                OptionBox("Safe Mode", kSafeTip, Hotkey::Option::kSafetyMode);
+            }
             OptionBox("Logging",
                 "Writes more details to ShowRaceMenuNPC.log.\n"
                 "Found a bug? Turn this on, make it happen again, then send the log.",
                 Hotkey::Option::kDetailedLog);
             if (const auto held = LookGuard::HeldBack(); !held.empty()) {
-                std::string names;
+                std::vector<std::string> names;
                 for (const auto& n : held) {
-                    names += (names.empty() ? "" : ", ") + n;
+                    names.push_back(HeldBackName(n));
                 }
-                TextColored(kOrange, "Held back after crashes: %s", names.c_str());
+                TextColored(kOrange, "Held back after crashes: %s", util::FirstNames(names, 3).c_str());
                 if (TipButton("Allow Again", "The game crashed twice in a row while loading these looks, so they're off for now.\n"
                                              "Click to try them again. They come back the next time those NPCs load.\n"
                                              "For your own character, load your save again.\n"
                                              "If the game crashes again, please send the log.")) {
                     LookGuard::AllowAll();
+                    Logging::RescanSoon(0);  // the orange 'Modified' goes
+                    Logging::ScanRecent();
                 }
             }
             ResetPlayerButton();
@@ -2415,6 +2506,10 @@ namespace Menu
                 "Loaded a preset or changed race and don't like it? This gives your character the look from before.\n"
                 "RaceMenu opens and closes by itself for a few seconds, so don't press anything until it's done.",
                 Hotkey::Key::kResetPlayer);
+            HotkeyRow("Safe Mode",
+                "Can't load a save? Hold this, then load it. Keep holding until the loading screen shows.\n"
+                "Edited NPCs show their normal look until you load again. Your edits are kept.",
+                Hotkey::Key::kSafeMode);
             HotkeyRow("Stop RaceMenu Queue",
                 "Skips the NPCs still waiting for RaceMenu. If RaceMenu is open now, it stays open.",
                 Hotkey::Key::kStopQueue);

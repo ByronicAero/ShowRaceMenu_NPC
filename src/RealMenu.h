@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MissingPart.h"
+
 // RealMenu - the game's real RaceMenu (RaceSexMenu + RaceMenu's skee) opened on an NPC: the menu's player reads are
 // pointed at the NPC for the session (full switch, phase 1 prototype, 0.4.0).
 
@@ -16,11 +18,11 @@ namespace RealMenu
     std::string UnsupportedLook(RE::Actor* a_npc);
     std::string UnsupportedLook(RE::TESNPC* a_base);  // the same for an NPC record (Actors list rows)
 
-    // An actor the game made while playing (base and reference
-    // FF..., a spawned dragon / leveled spawn) with no Lazy Followers preset - no look file can be kept for it, so RaceMenu is
-    // not opened on it (Open refuses, Open RaceMenu greyed out). The record form: a_ref = its reference (0 = none).
+    // An actor whose NPC record the game made while playing (base FF...: a leveled bandit or guard, a spawned dragon) with no Lazy
+    // Followers preset. That record is in the save, an edited look would be too, also with the mod gone - so RaceMenu is not opened
+    // on it (Open refuses, Open RaceMenu greyed out). Resets still work on ones edited with an older version.
     bool MadeWhilePlaying(RE::Actor* a_npc);
-    bool MadeWhilePlaying(RE::TESNPC* a_base, RE::FormID a_ref);
+    bool MadeWhilePlaying(RE::TESNPC* a_base);
     inline constexpr const char* kMadeWhilePlaying = "(made while playing)";  // Logging::Row::unsupported for those
 
     // a child actor (its race has the Child flag) - not listed, never opened in RaceMenu.
@@ -211,9 +213,12 @@ namespace RealMenu
 
     // Main thread (0.5.36, user: mods removed after an edit): per actor (a_npcs[i] when a_actors[i] is null - not loaded),
     // what its saved look (own look file, a Lazy Follower's preset) names that the game no longer has - head parts (mod not
-    // loaded / record gone / mesh missing), Skin Texture set, shown makeup layers, overlay and face textures. One readable
-    // line each; empty = nothing missing or no look file. Each new line is logged once as a warning (Plugin Status).
-    std::vector<std::vector<std::string>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs);
+    // loaded / record gone / mesh missing), Skin Texture set, shown makeup layers, overlay and face textures. One
+    // entry each; empty = nothing missing or no look file. Each new line is logged once as a warning (Plugin Status).
+    std::vector<std::vector<MissingPart>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs);
+
+    // Main thread: for each of them (same lists as above), its saved look is held back after crashes (LookGuard).
+    std::vector<bool> HeldBackLooks(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs);
 
     // Main thread (0.4.71, "Reset NPC"): an NPC with no Lazy Followers preset gets its own look back - skee's preset,
     // sculpt and extra morphs cleared, its own head parts / face / hair colour / weight written back, 3D rebuilt.

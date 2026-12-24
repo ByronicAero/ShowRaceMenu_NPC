@@ -778,6 +778,25 @@ int main()
         CHECK(LookCache::Read(file)->text.empty());
     }
 
+    // The orange 'held back' line: NPC names, shortened
+    CHECK(LookFiles::NpcName("SRMNPC_Cubbi_Cubbi Follower.esp_00080A") == "Cubbi");
+    CHECK(LookFiles::NpcName("Angi~12_My_Big_Mod.esm_0CAB2F") == "Angi");
+    CHECK(LookFiles::NpcName("Ciel_Erin 2") == "Ciel_Erin 2" && LookFiles::NpcName("Your character") == "Your character");
+    {
+        const auto cubbi = LookFiles::NpcId("SRMNPC_Cubbi~2_Cubbi Follower.esp_00080A"), angi = LookFiles::NpcId("Angi_My_Big_Mod.esm_0CAB2F");
+        CHECK(cubbi.first == "Cubbi Follower.esp" && cubbi.second == "00080A");
+        CHECK(angi.first == "My_Big_Mod.esm" && angi.second == "0CAB2F" && LookFiles::NpcId("Ciel_Erin 2").second.empty());
+    }
+    CHECK(util::FirstNames({ "Angi", "Serana", "Ciel" }, 3) == "Angi, Serana, Ciel");
+    CHECK(util::FirstNames({ "Angi", "Serana", "Ciel", "Cubbi", "Penny" }, 3) == "Angi, Serana, Ciel and 2 more" && util::FirstNames({}, 3).empty());
+
+    // WithoutIniLine: an Erin extra preset without its head parts
+    CHECK(util::WithoutIniLine("HeadPartUniqueID = 2|Eyes_cat_white\r\nExtraTintColor = 4:eyelash|ff2f1717\r\nSkinID = A.ec\r\n", "HeadPartUniqueID") ==
+          "ExtraTintColor = 4:eyelash|ff2f1717\r\nSkinID = A.ec\r\n");
+    CHECK(util::WithoutIniLine("SkinID=A.ec\n  headpartuniqueid=2|x", "HeadPartUniqueID") == "SkinID=A.ec\n");
+    CHECK(util::WithoutIniLine("HeadPartUniqueIDs = 1\n\n; HeadPartUniqueID = 2", "HeadPartUniqueID") == "HeadPartUniqueIDs = 1\n\n; HeadPartUniqueID = 2");
+    CHECK(util::WithoutIniLine("", "HeadPartUniqueID").empty() && util::WithoutIniLine("HeadPartUniqueID", "HeadPartUniqueID") == "HeadPartUniqueID");
+
     // AnsiExact: the log file check
     CHECK(AnsiExact(L"C:\\Users\\Me\\Documents"));
     CHECK(AnsiExact(L""));

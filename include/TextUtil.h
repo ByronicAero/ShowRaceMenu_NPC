@@ -171,6 +171,35 @@ namespace util
         return out;
     }
 
+    // An .ini text without its "a_key = ..." lines (key in any case); every other line stays byte for byte.
+    inline std::string WithoutIniLine(std::string_view a_text, std::string_view a_key)
+    {
+        std::string out;
+        while (!a_text.empty()) {
+            const auto end = a_text.find('\n');
+            const auto line = a_text.substr(0, end == std::string_view::npos ? a_text.size() : end + 1);
+            a_text.remove_prefix(line.size());
+            const auto start = line.find_first_not_of(" \t");
+            const auto rest = start == std::string_view::npos ? std::string_view() : line.substr(start);
+            const auto after = rest.size() > a_key.size() ? rest.find_first_not_of(" \t", a_key.size()) : std::string_view::npos;
+            if (after != std::string_view::npos && rest[after] == '=' && Lower(std::string(rest.substr(0, a_key.size()))) == Lower(std::string(a_key))) {
+                continue;
+            }
+            out += line;
+        }
+        return out;
+    }
+
+    // "Angi, Serana, Ciel and 12 more": the first a_max of a_names.
+    inline std::string FirstNames(const std::vector<std::string>& a_names, std::size_t a_max)
+    {
+        std::string out;
+        for (std::size_t i = 0; i < a_names.size() && i < a_max; ++i) {
+            out += (out.empty() ? "" : ", ") + a_names[i];
+        }
+        return a_names.size() > a_max ? std::format("{} and {} more", out, a_names.size() - a_max) : out;
+    }
+
     // Now in steady_clock milliseconds.
     inline std::int64_t NowMs()
     {

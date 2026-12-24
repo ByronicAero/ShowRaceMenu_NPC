@@ -69,6 +69,37 @@ namespace LookFiles
                (plugin == ".esp_" || plugin == ".esm_" || plugin == ".esl_");
     }
 
+    // The NPC's name in a look's name: "Cubbi" of "SRMNPC_Cubbi~2_Cubbi Follower.esp_00080A" (with or without the prefix). Any other
+    // name (a Lazy Follower's preset) as it is.
+    inline std::string NpcName(std::string_view a_look)
+    {
+        if (a_look.starts_with(kPrefix)) {
+            a_look.remove_prefix(kPrefix.size());
+        }
+        if (!HasOwnSuffix(a_look)) {
+            return std::string(a_look);
+        }
+        auto name = a_look.substr(0, a_look.find('_'));
+        if (const auto version = name.rfind('~'); version != std::string_view::npos && version + 1 < name.size() &&
+                                                  name.find_first_not_of("0123456789", version + 1) == std::string_view::npos) {
+            name = name.substr(0, version);
+        }
+        return std::string(name.empty() ? a_look : name);
+    }
+
+    // The plugin and the 6 digit ID in a look's name: "Cubbi Follower.esp" + "00080A" of the one above. Both "" when it has none.
+    inline std::pair<std::string, std::string> NpcId(std::string_view a_look)
+    {
+        if (a_look.starts_with(kPrefix)) {
+            a_look.remove_prefix(kPrefix.size());
+        }
+        const auto from = a_look.find('_');
+        if (!HasOwnSuffix(a_look) || from + 8 > a_look.size()) {
+            return {};
+        }
+        return { std::string(a_look.substr(from + 1, a_look.size() - from - 8)), std::string(a_look.substr(a_look.size() - 6)) };
+    }
+
     // Looks with a short file name: name -> file name without its ending, and the other way round (lower case).
     inline std::mutex                         g_shortLock;
     inline std::map<std::string, std::string> g_short, g_shortToName;

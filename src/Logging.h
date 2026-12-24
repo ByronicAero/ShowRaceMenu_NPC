@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MissingPart.h"
+
 // Logging - the actor lists of the menu's Logging page (0.4.84): scans the player's cell or an area around her and
 // keeps one row per actor (name, sex, race, base / ref form ID, location, look state). 0.4.91: scans again by itself
 // (after a load, on entering a cell, after a reset / session) and a second list of every Modified NPC in the game.
@@ -32,10 +34,12 @@ namespace Logging
         std::string refId;
         std::string location;
         std::string state;       // "Default", "LF Default" (Lazy Follower) or "Modified"
+        bool        dead = false;  // a dead body: "(dead)" after its name, no Teleport to Me
         bool        lf = false;  // a Lazy Follower (0.4.88: right-click Reset Lazy Follower, else Reset NPC)
         bool        unique = true;     // her NPC record has the Unique flag (Hide Generic Names keeps her)
         bool        raceMenu = false;  // her race is playable (listed in RaceMenu) - Race filter "RaceMenu Races"
-        std::vector<std::string> missing;  // Modified - what its saved look names that is not installed (RealMenu::MissingParts)
+        std::vector<MissingPart> missing;  // Modified - what its saved look names that is not installed (RealMenu::MissingParts)
+        bool        heldBack = false;  // Modified - its saved look is held back after crashes (LookGuard)
         std::string unsupported;  // the plugin whose head parts RaceMenu can't edit (RealMenu::UnsupportedLook), "" = none
     };
 
@@ -77,6 +81,8 @@ namespace Logging
     void ScanRecent();
     bool ScanningRecent();
     std::vector<Row> RecentRows();
+    // Any thread: empties the Recent list, also in the settings file. The NPCs and their looks stay as they are.
+    void ClearRecent();
 
     // A scan is running.
     bool Scanning();

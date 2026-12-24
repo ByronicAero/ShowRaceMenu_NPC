@@ -26,7 +26,8 @@ namespace Hotkey
         kFreeze,         // "Freeze NPC Toggle" (0.5.39, user; 0.5.40 renamed): the NPC under the crosshair (else the nearest one in front) held on its spot
         kOutfit,         // "RaceMenu Outfit Toggle" (0.5.39, user; 0.5.40 renamed): while RaceMenu is open only - its actor's worn armor off / back on
         kHelmet,         // "RaceMenu Helmet Toggle" (0.5.45, user; 0.5.55 renamed): while RaceMenu is open only - its actor's helmet / hood / circlet off / back on
-        kResetPlayer     // "Reset Player": an NPC's preset off your own character, the own look back (RealMenu::ResetPlayer)
+        kResetPlayer,    // "Reset Player": an NPC's preset off your own character, the own look back (RealMenu::ResetPlayer)
+        kSafeMode        // "Safe Mode": held while a save starts to load = Safe Mode for that load (SafeModeHeld); never fires on its own; Alt + F by default
     };
 
     // On / off options kept in the same settings file (Logging page checkboxes). All off on a fresh install (user
@@ -55,11 +56,13 @@ namespace Hotkey
 
     void        Start();                        // kPostLoad: loads the settings file, starts the key reader thread
     Binding     Get(Key a_key);                 // any thread
+    Binding     Default(Key a_key);             // the key it has on a fresh install, most have none
     void        Set(Key a_key, Binding a_binding); // saves the settings file; the key leaves any other hotkey
     void        BeginCapture(Key a_key);        // a key button: the next key pressed is bound to a_key
     void        CancelCapture();
     bool        Capturing(Key a_key);           // waiting for a key for a_key
     bool        CapturingAny();                 // waiting for a key for any hotkey
+    bool        SafeModeHeld();                 // any thread: the Safe Mode key is held, or was in the last 1.5 s
     std::string Name(const Binding& a_binding); // "Ctrl + F7", "(none)"
     bool        GetOption(Option a_option);       // any thread
     void        SetOption(Option a_option, bool a_on);  // saves the settings file

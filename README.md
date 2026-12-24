@@ -55,7 +55,7 @@ You don't need any of these. If you have them, the plugin handles them, and Plug
 
 | Mod | Version I tested | What the plugin does for it |
 |---|---|---|
-| Lazy Followers NG | 1.5.9 | edits are kept in their own files and the follower's preset stays original, Reset Lazy Follower, original look back on its own race, shared inventory hooks. Older versions work, but there an edit goes into the follower's preset |
+| Lazy Followers NG | 1.5.10 | edits are kept in their own files and the follower's preset stays original, Reset Lazy Follower, original look back on its own race, shared inventory hooks. Older versions work, but there an edit goes into the follower's preset |
 | UBE 2.0 | U.0.7 | keeps UBE's face textures right after race changes and resets |
 | Erin Race | 1.4.28 | Erin skin, eyes and parts when you switch to Erin, Erin's positioner sliders work on the NPC |
 | High Poly Head | 1.4 | head part swaps work properly, its extra sliders show up in RaceMenu |
@@ -82,8 +82,8 @@ hotkey.
 The NPC list has five tabs:
 
 - Scan: NPCs near you
-- Find: every actor and NPC record
-- Recent: the last 30 you edited or picked
+- Find: every actor and NPC record. Dead ones have (dead) after their name and can't be brought to you with Teleport to Me
+- Recent: the last 30 you edited or picked. Clear Recent empties the list
 - Modified: the NPCs you edited and saved with Done. You can export them or reset them all (Revert All) here
 - Import: packs with edited NPCs, from you or from other people
 
@@ -93,8 +93,13 @@ between games. Each value shows how many NPCs match, and clicking a column heade
 "Hide Generic Names" hides the guards, bandits and so on that share a name.
 
 A red "Modified" in the State column means an edited look uses something from a mod you no longer have. Hover over it to
-see what. The NPC Addon column shows which plugin actually changed that NPC's look, and the Frozen column shows who's
-frozen in place.
+see what, one row for each part (Hair, Brow, Makeup and so on). An orange "Modified" means the look is held back because the
+game crashed twice in a row while loading it. The NPC Addon column shows which plugin actually changed that NPC's look, and
+the Frozen column shows who's frozen in place.
+
+Random NPCs like bandits, guards and soldiers are in the list but can't be edited (their Base Form ID starts with FF). The game
+keeps them in your save, so an edited look would stay there even without this mod. Reset NPC and Clean Everything still work
+on ones you edited with an older version.
 
 Right-click an NPC to open RaceMenu on it (pick several and they open one after another), reset it, freeze it, teleport it
 to you or yourself to it, or find out which part of its saved look is missing.
@@ -134,7 +139,7 @@ Options (all of them start off, tick the ones you want):
 - Full Inventory Player / NPC: inventory lists show everything, including hidden items
 - Safe Mode: while it's on, edited NPCs show their normal look, and an NPC's look you loaded on your own
   character stays off after a load. Your edits are kept. Use it if the game keeps crashing right after loading a save, to
-  check if a saved look is the cause.
+  check if a saved look is the cause. NPCs you edited can't be edited again until it's off.
 - Logging: writes extra detail to the log. Turn it on before you report a problem.
 
 There's also some crash protection built in. If the game crashes twice in a row while a saved look is being put on an
@@ -149,7 +154,7 @@ looks), which of the optional mods are installed, and why RaceMenu isn't answeri
 
 ### Hotkeys page
 
-Every hotkey has a Clear button.
+Every hotkey has a Clear button. Safe Mode also has Reset, which puts it back to Alt + F.
 
 - Open Window (works inside RaceMenu too)
 - ShowRaceMenu Player: RaceMenu on yourself
@@ -158,6 +163,8 @@ Every hotkey has a Clear button.
 - Inventory Equip Toggle
 - Reset NPC
 - Reset Player: your own character gets its look back from before the last preset or race change
+- Safe Mode (Alt + F): hold it, load the save, and let go once the loading screen shows. Edited NPCs show their normal look
+  until you load again
 - Stop RaceMenu Queue
 - Freeze NPC Toggle: stops the NPC in front of you, animations too, so it's easier to target. It's let go when you go
   through a door, a load screen or into another worldspace.
@@ -179,7 +186,8 @@ And while RaceMenu is open (on you or an NPC):
   your edits and colours. When an NPC goes back to its own race and sex it gets its own look back. A new race starts
   with whatever face and parts the game gives that race.
 - Presets load onto the NPC. A preset you save from an NPC replacer also keeps its face shape, textures, body skin, hair
-  meshes and height, and you can load it on another NPC or on your own character.
+  meshes and height, and you can load it on another NPC or on your own character. One saved from an Erin NPC also brings
+  its Erin skin texture and extra colours when you load it on yourself.
 - Ears of NPC replacers are in the Facial Hair slider, so you can change them or take them off.
 - The NPC doesn't blink while you edit it.
 - NPC replacers keep their face, skin, colours and textures (I tested Northbourne NPCs, Bijin NPCs SE, Chooey's Choice

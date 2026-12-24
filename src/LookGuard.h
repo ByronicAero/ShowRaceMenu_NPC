@@ -12,6 +12,13 @@ namespace LookGuard
     // kDataLoaded, before any saved look goes on: reads what the last game run left.
     void Startup();
 
+    // Main thread, a save starts to load (before any look or race goes on) / a new game starts: a_safe = the Safe Mode key was held,
+    // Safe Mode is on until the next one. SafeLoad: it is on that way now (any thread).
+    void GameLoading(bool a_safe);
+    bool SafeLoad();
+    // Safe Mode is on, by the option or by its key (any thread).
+    bool SafeMode();
+
     // May this saved look (a_look = its name, a_jslot = its file) go on by itself? False when it is held back or the
     // Logging option is off.
     bool MayPutOn(const std::string& a_look, const std::filesystem::path& a_jslot);
@@ -28,5 +35,7 @@ namespace LookGuard
 
     // Logging page: the held-back looks, and allowing them all again.
     std::vector<std::string> HeldBack();
+    // The look in this file is held back (known by its content, whatever its name). Quick when none is.
+    bool                     IsHeldBack(const std::filesystem::path& a_jslot);
     void                     AllowAll();
 }

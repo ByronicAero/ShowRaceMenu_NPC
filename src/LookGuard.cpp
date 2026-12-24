@@ -23,6 +23,8 @@ namespace LookGuard
         std::set<std::string>              g_caught;   // keys of looks going on at the last unexpected close
         std::set<std::string>              g_held;     // keys of looks held back
 
+        std::atomic<bool> g_safeLoad{ false };  // the Safe Mode key was held for the loaded save
+
         // A look's key: its name + the hash of its .jslot ("#0" when the file can't be read).
         std::string KeyOf(const std::string& a_look, const std::filesystem::path& a_jslot)
         {
@@ -143,12 +145,16 @@ namespace LookGuard
         }
     }
 
+    bool SafeLoad() { return g_safeLoad; }
+
+    bool SafeMode() { return g_safeLoad || Hotkey::GetOption(Hotkey::Option::kSafetyMode); }
+
     namespace
     {
         // The look with this key may go on by itself.
         bool MayGoOn(const std::string& a_key)
         {
-            if (Hotkey::GetOption(Hotkey::Option::kSafetyMode)) {
+            if (SafeMode()) {
                 logger::info("LookGuard: {} not put on - Safe Mode is on", Shown(a_key));
                 return false;
             }
@@ -168,6 +174,14 @@ namespace LookGuard
                 it->second = a_key;
                 WriteGoingOn();
             }
+        }
+    }
+
+    void GameLoading(bool a_safe)
+    {
+        g_safeLoad = a_safe;
+        if (a_safe) {
+            logger::info("LookGuard: the Safe Mode key was held - Safe Mode for this load");
         }
     }
 
@@ -203,6 +217,22 @@ namespace LookGuard
             out.push_back(Shown(look));
         }
         return out;
+    }
+
+    bool IsHeldBack(const std::filesystem::path& a_jslot)
+    {
+        {
+            std::lock_guard lock(g_lock);
+            if (g_held.empty()) {
+                return false;
+            }
+        }
+        const auto key = KeyOf("", a_jslot);  // "#<hash>"
+        if (key == "#0") {
+            return false;
+        }
+        std::lock_guard lock(g_lock);
+        return std::ranges::any_of(g_held, [&key](const std::string& a_held) { return a_held.ends_with(key); });
     }
 
     void AllowAll()

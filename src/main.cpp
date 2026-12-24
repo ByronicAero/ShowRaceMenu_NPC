@@ -82,6 +82,7 @@ namespace
             SafeStep("RealMenu::ListenToLazyFollowers", [] { RealMenu::ListenToLazyFollowers(); });  // it asks for edited looks
             SafeStep("RealMenu::InstallMorphListHook", [] { RealMenu::InstallMorphListHook(); });  // before skee's LoadMods (kDataLoaded)
             SafeStep("Skee::InstallSculptSpeedup", [] { Skee::InstallSculptSpeedup(); });
+            SafeStep("Skee::InstallSculptGuard", [] { Skee::InstallSculptGuard(); });
             break;
         case SKSE::MessagingInterface::kPostPostLoad:
             SafeStep("RaceSwitch::InitErin", [] { RaceSwitch::InitErin(); });  // the Erin race registered its listener at kPostLoad
@@ -105,10 +106,12 @@ namespace
             SafeStep("PluginLooks::Start", [] { PluginLooks::Start(); });  // NPC Addon column (background read)
             break;
         case SKSE::MessagingInterface::kPreLoadGame:
+            SafeStep("LookGuard::GameLoading", [] { LookGuard::GameLoading(Hotkey::SafeModeHeld()); });  // before OwnLooksGameLoading
             SafeStep("HairPos::Reset", [] { HairPos::Reset(); });
             SafeStep("RealMenu::OwnLooksGameLoading", [] { RealMenu::OwnLooksGameLoading(); });
             break;
         case SKSE::MessagingInterface::kNewGame:
+            SafeStep("LookGuard::GameLoading", [] { LookGuard::GameLoading(false); });
             SafeStep("HairPos::Reset", [] { HairPos::Reset(); });
             SafeStep("RealMenu::OwnLooksGameLoading", [] { RealMenu::OwnLooksGameLoading(); });
             SafeStep("RealMenu::GameIsLoaded", [] { RealMenu::GameIsLoaded(); });
@@ -124,6 +127,12 @@ namespace
             }
             break;
         case SKSE::MessagingInterface::kPostLoadGame:
+            if (LookGuard::SafeLoad() && a_message->data) {  // data = the load worked; the message once the game is on screen
+                std::thread([]() {
+                    std::this_thread::sleep_for(std::chrono::seconds(3));
+                    SKSE::GetTaskInterface()->AddTask([]() { RE::DebugNotification("ShowRaceMenu NPC: Forced Safe Mode is on until you load again"); });
+                }).detach();
+            }
             SafeStep("RealMenu::GameIsLoaded", [] { RealMenu::GameIsLoaded(); });
             // What the save brought. 0.5.61 (crash 2026-12-10 14:03:48 in this line's face-tint read): no 3D read here -
             // the player's face material still holds the previous game's freed tint texture

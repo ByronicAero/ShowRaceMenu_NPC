@@ -45,9 +45,11 @@ namespace Hotkey
             { Key::kOutfit, "raceMenuOutfit", "RaceMenu Outfit Toggle" },
             { Key::kHelmet, "raceMenuHelmet", "RaceMenu Helmet Toggle" },
             { Key::kResetPlayer, "resetPlayer", "Reset Player" },
+            { Key::kSafeMode, "safeMode", "Safe Mode" },
         };
 
-        std::array<std::atomic<std::uint64_t>, 16> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 17> g_keys{};  // vk | mods << 32, per Key
+        std::atomic<std::int64_t>                  g_safeHeldAt{ 0 };  // when the Safe Mode key was last seen held (util::NowMs)
         std::array<std::atomic<bool>, 7>          g_options{};  // per Option, all off until the settings file says otherwise
         constexpr const char*                     kOptionIds[7] = { "confirmPresets", "keepLooksInNewGame",
             "fullInventoryPlayer", "fullInventoryNpc", "safetyMode", "detailedLog", "presetRaceSex" };
@@ -300,6 +302,7 @@ namespace Hotkey
             case Key::kRedo:
             case Key::kOpenWindow:  // in Poll (it also closes the window)
             case Key::kEquipKey:    // read by Inventory.cpp while clicking
+            case Key::kSafeMode:    // asked when a save starts to load (SafeModeHeld)
             case Key::kStopQueue:   // in Poll (also while RaceMenu is open)
             case Key::kOutfit:      // in Poll (RaceMenu open only)
             case Key::kHelmet:      // in Poll (RaceMenu open only)
@@ -382,10 +385,13 @@ namespace Hotkey
                     now[b.vk] = (GetAsyncKeyState(static_cast<int>(b.vk)) & 0x8000) != 0;
                 }
             }
+            if (const auto b = Get(Key::kSafeMode); Usable(b) && now[b.vk] && HeldMods(now) == b.mods) {
+                g_safeHeldAt = util::NowMs();
+            }
             std::vector<Key> fired;
             for (const auto& e : kEntries) {
                 const auto b = Get(e.key);
-                if (e.key != Key::kEquipKey && Usable(b) && now[b.vk] && !g_prev[b.vk] && HeldMods(now) == b.mods) {  // held key only
+                if (e.key != Key::kEquipKey && e.key != Key::kSafeMode && Usable(b) && now[b.vk] && !g_prev[b.vk] && HeldMods(now) == b.mods) {  // held key only
                     fired.push_back(e.key);
                 }
             }
@@ -465,7 +471,9 @@ namespace Hotkey
         if (started.exchange(true)) {
             return;
         }
-        g_keys[static_cast<std::size_t>(Key::kEquipKey)] = Pack({ VK_CONTROL, 0u });  // default Ctrl (the file may change it)
+        for (const auto& e : kEntries) {
+            g_keys[static_cast<std::size_t>(e.key)] = Pack(Default(e.key));  // the file may change it
+        }
         Load();
         std::thread([]() {
             for (;;) {
@@ -476,7 +484,8 @@ namespace Hotkey
                 }
             }
         }).detach();
-        logger::info("Hotkey: Inventory Equip Toggle: {}, Reset Player: {}", Name(Get(Key::kEquipKey)), Name(Get(Key::kResetPlayer)));
+        logger::info("Hotkey: Inventory Equip Toggle: {}, Reset Player: {}, Safe Mode: {}", Name(Get(Key::kEquipKey)), Name(Get(Key::kResetPlayer)),
+            Name(Get(Key::kSafeMode)));
         logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Current Look: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm presets and sculpts: {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
             Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
@@ -584,6 +593,24 @@ namespace Hotkey
         g_options[static_cast<std::size_t>(a_option)] = a_on;
         Save();
         logger::info("Hotkey: option {} {}", kOptionIds[static_cast<std::size_t>(a_option)], a_on ? "on" : "off");
+    }
+
+    Binding Default(Key a_key)
+    {
+        switch (a_key) {
+        case Key::kEquipKey:
+            return { VK_CONTROL, 0u };
+        case Key::kSafeMode:
+            return { static_cast<std::uint32_t>('F'), kModAlt };
+        default:
+            return {};
+        }
+    }
+
+    bool SafeModeHeld()
+    {
+        const auto at = g_safeHeldAt.load();
+        return at != 0 && util::NowMs() - at < 1500;
     }
 
     std::string GetText(const std::string& a_id)

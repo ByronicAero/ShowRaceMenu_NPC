@@ -523,13 +523,29 @@ namespace Teleport
         });
     }
 
+    bool IsDeadBody(RE::Actor* a_actor)
+    {
+        if (!a_actor) {
+            return false;
+        }
+        // the flag stays on one that was brought back to life: only asked while it is not loaded
+        return a_actor->IsDead() || (!a_actor->Is3DLoaded() && (a_actor->GetFormFlags() & RE::Actor::RecordFlags::kStartsDead) != 0);
+    }
+
     void ToPlayer(std::vector<RE::FormID> a_refs, bool a_stand)
     {
         SKSE::GetTaskInterface()->AddTask([refs = std::move(a_refs), a_stand]() {
             for (auto id : refs) {
-                if (auto actor = RE::TESForm::LookupByID<RE::Actor>(id)) {
-                    Summon(actor->GetHandle(), kTries, {}, a_stand);
+                auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (!actor) {
+                    continue;
                 }
+                if (a_stand && IsDeadBody(actor)) {  // died after the list was made
+                    logger::info("Teleport to Me: {} [{:08X}] is dead - left where it is", Name(actor), id);
+                    RE::DebugNotification(std::format("ShowRaceMenu NPC: {} is dead and stays where it is", Name(actor)).c_str());
+                    continue;
+                }
+                Summon(actor->GetHandle(), kTries, {}, a_stand);
             }
             Logging::RescanSoon(2000);
         });

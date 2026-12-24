@@ -896,6 +896,7 @@ namespace RealMenu
         void                     ApplySwitchTextures(const std::string& a_path);
         bool                     RestorePresetParts(const std::string& a_path);
         RE::BGSHeadPart*         PresetPart(const nlohmann::ordered_json& a_entry);
+        int                      RealErinParts(nlohmann::ordered_json& a_root);  // below
         using PartMeshes = std::vector<std::pair<RE::BGSHeadPart*, std::string>>;  // head part -> the mesh its NPC's runtime head builds use
         PartMeshes MeshesFrom(const nlohmann::ordered_json& a_look);                        // below
         bool       SetPresetMeshes(RE::TESNPC* a_npc, PartMeshes a_meshes, std::string_view a_why);  // below
@@ -2166,6 +2167,8 @@ namespace RealMenu
             g_extraFace = others;
         }
         void RepaintPlayerTint();
+        constexpr const char* kPartKind = "srmnpcKind";  // look file, each head part: "Hair", "Brow"... for the missing parts list
+        const char* PartTypeName(RE::BGSHeadPart::HeadPartType a_type);
         void LfLookAfterDone(RE::Actor* a_npc);  // below
         void SaveErinSkin(RE::Actor* a_npc);
         void SaveTints(RE::Actor* a_npc);
@@ -2216,6 +2219,125 @@ namespace RealMenu
                     });
                 }
             }).detach();
+        }
+
+        // The colours of the player's body paints as they are now, put back after something wrote the skin colour on every skin-tinted
+        // shape. Main thread, within one step: no frame shows them wrong.
+        class PlayerPaints
+        {
+        public:
+            PlayerPaints()
+            {
+                auto player = RE::PlayerCharacter::GetSingleton();
+                for (const bool first : { false, true }) {
+                    if (auto root = player ? player->Get3D(first) : nullptr) {
+                        RE::BSVisit::TraverseScenegraphGeometries(root, [this](RE::BSGeometry* a_geo) {
+                            const std::string_view name = a_geo->name.c_str() ? a_geo->name.c_str() : "";
+                            if (name.find("[Ovl") != std::string_view::npos || name.find("[SOvl") != std::string_view::npos) {
+                                if (const auto color = ColorOf(a_geo)) {
+                                    _paints.push_back({ RE::NiPointer<RE::BSGeometry>(a_geo), *color });
+                                }
+                            }
+                            return RE::BSVisit::BSVisitControl::kContinue;
+                        });
+                    }
+                }
+            }
+
+            // How many had another colour.
+            int PutBack() const
+            {
+                int changed = 0;
+                for (const auto& paint : _paints) {
+                    if (auto color = ColorOf(paint.geo.get()); color && !(*color == paint.color)) {
+                        *color = paint.color;
+                        ++changed;
+                    }
+                }
+                return changed;
+            }
+
+            std::size_t Count() const { return _paints.size(); }
+
+        private:
+            struct Paint
+            {
+                RE::NiPointer<RE::BSGeometry> geo;
+                RE::NiColor                   color;
+            };
+
+            // The paint's colour in its material; null when the shape has none.
+            static RE::NiColor* ColorOf(RE::BSGeometry* a_geo)
+            {
+                auto effect = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+                auto shader = effect ? netimmerse_cast<RE::BSLightingShaderProperty*>(effect) : nullptr;
+                auto mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+                return mat && mat->GetFeature() == RE::BSShaderMaterial::Feature::kFaceGenRGBTint ?
+                           &static_cast<RE::BSLightingShaderMaterialFacegenTint*>(mat)->tintColor :
+                           nullptr;
+            }
+
+            std::vector<Paint> _paints;
+        };
+
+        // The player's skin colour put on the 3D again, the body paints as they are: UpdateSkinColor writes the skin colour on
+        // every skin-tinted shape, paints too. Main thread.
+        void PlayerSkinKeepPaints()
+        {
+            const PlayerPaints paints;
+            RE::PlayerCharacter::GetSingleton()->UpdateSkinColor();
+            const int changed = paints.PutBack();
+            logger::info("RealMenu: the player's body colour set again - {} of {} body paint(s) got their own colour back at once", changed, paints.Count());
+        }
+
+        // The game's skin recolour of a whole 3D (UpdateModelSkin; RaceMenu's skee64 puts its own in its place, SKSE calls it for
+        // Game.UpdateTintMaskColors). It writes the skin colour on the paints too, and RaceMenu.psc puts theirs back only when its
+        // script gets to run: grey tattoos for up to a second or two after a save load. Here the player's keep their colour.
+        struct SkinRecolour
+        {
+            static std::uint32_t Thunk(RE::NiAVObject* a_object, RE::NiColorA** a_color)
+            {
+                auto player = RE::PlayerCharacter::GetSingleton();
+                if (!a_object || !player || (a_object != player->Get3D(false) && a_object != player->Get3D(true))) {
+                    return Original(a_object, a_color);
+                }
+                const PlayerPaints paints;
+                const auto         result = Original(a_object, a_color);
+                if (const int changed = paints.PutBack(); changed > 0) {
+                    static bool logged = false;
+                    if (!std::exchange(logged, true)) {
+                        logger::info("RealMenu: a skin recolour of the player - {} of {} body paint(s) kept their own colour (logged once)", changed, paints.Count());
+                    }
+                }
+                return result;
+            }
+            static inline std::uint32_t (*Original)(RE::NiAVObject*, RE::NiColorA**) = nullptr;
+        };
+
+        // Hooks UpdateModelSkin, found through the game's own call in 436000 (bytes checked). skee64's jump at its start is kept: it
+        // runs as the original.
+        void HookSkinRecolour()
+        {
+            constexpr std::size_t     kCall = 0x1A;  // the call in 436000
+            const auto                paint = Addr::Game(kPaintSkin);
+            std::vector<std::uint8_t> bytes;
+            for (std::string_view hex = Addr::Expect(kPaintSkin, "4883ec28488b014889542430ff9080030000488bc8488d542430e8"); hex.size() >= 2 && bytes.size() <= kCall;
+                 hex.remove_prefix(2)) {
+                bytes.push_back(static_cast<std::uint8_t>(std::stoi(std::string(hex.substr(0, 2)), nullptr, 16)));
+            }
+            const auto init = MH_Initialize();
+            if (!Addr::Supported() || (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) || bytes.size() <= kCall || bytes[kCall] != 0xE8 ||
+                std::memcmp(reinterpret_cast<const void*>(paint), bytes.data(), bytes.size()) != 0) {
+                logger::info("RealMenu: the skin recolour was not found as expected - body paints can flash after a save load");
+                return;
+            }
+            const auto target = reinterpret_cast<void*>(paint + kCall + 5 + *reinterpret_cast<const std::int32_t*>(paint + kCall + 1));
+            if (MH_CreateHook(target, reinterpret_cast<void*>(&SkinRecolour::Thunk), reinterpret_cast<void**>(&SkinRecolour::Original)) != MH_OK ||
+                MH_EnableHook(target) != MH_OK) {
+                logger::info("RealMenu: the skin recolour could not be hooked - body paints can flash after a save load");
+                return;
+            }
+            logger::info("RealMenu: skin recolours hooked (SkyrimSE+{:X}) - the player's body paints keep their colours", reinterpret_cast<std::uintptr_t>(target) - REL::Module::get().base());
         }
 
         // 0.4.277 (user 2026-12-03, Hilde video 15-36-50: 'RaceMenu Enhancer's light doesn't target the NPC'). RaceMenu's
@@ -2471,7 +2593,12 @@ namespace RealMenu
                 logger::info("RealMenu: the player's held-back 3D rebuild is done now");
                 RE::PlayerCharacter::GetSingleton()->DoReset3D(g_playerResetWeight.exchange(false));
             }
-            RE::PlayerCharacter::GetSingleton()->UpdateSkinColor();  // the player's own body colour on her 3D (0.4.53)
+            PlayerSkinKeepPaints();  // the player's own body colour on the player's 3D
+            // Backup for the paints: RaceMenu.psc puts their own colours on again on this event, some frames later (a 3D rebuild
+            // would do it as well, but that is left out when nothing on the player changed).
+            SKSE::ModCallbackEvent paints{ "RSM_ShadersInvalidated", "", 0.0f, nullptr };
+            SKSE::GetModCallbackEventSource()->SendEvent(&paints);
+            logger::info("RealMenu: RaceMenu asked to put the player's paint colours on again too");
             // The player's tint was rendered above, before her held-back 3D rebuild: again later (0.4.48: 1 s; 0.4.61: 1, 3
             // and 6 s - head rebuilds after that still left the player's face pale, user screenshot; her values were fine).
             RepaintPlayerFaceLater();
@@ -5928,6 +6055,7 @@ namespace RealMenu
         }
 
         void ReplacerLookInto(nlohmann::ordered_json& a_root);  // below
+        std::string ErinTextNow(RE::Actor* a_npc, bool a_follower = false);  // below
         void RebuildLater(const char* a_what, bool a_headOnly);  // below
 
         void SkinInto(nlohmann::ordered_json& a_root, const RaceSwitch::BodySkin& a_skin);  // below
@@ -6006,6 +6134,14 @@ namespace RealMenu
                     }
                 }
                 ReplacerLookInto(root);  // what only its baked FaceGen files have
+                RealErinParts(root);
+                // RaceMenu's presets have no place for ErinRace's own data (skin, extra colours, eyes)
+                if (const auto npc = SessionNpc()) {
+                    if (const auto erin = ErinTextNow(npc.get(), true); !erin.empty()) {
+                        root["srmnpcErinPreset"] = erin;
+                        logger::info("RealMenu: the NPC's Erin extras go into the preset too ({} bytes)", erin.size());
+                    }
+                }
                 std::ofstream out(path, std::ios::trunc);
                 out << root.dump(3);
                 logger::info("RealMenu: preset {} saved on the NPC - its {} colour layers written into it (skee writes the player's only)",
@@ -6271,6 +6407,32 @@ namespace RealMenu
             }
         }
 
+        // Head parts of a look / preset: ErinRace's runtime copies (gone or another part after a restart: no face) -> the parts they
+        // were made from. A copy that can't be traced back is left out. Returns how many entries changed.
+        int RealErinParts(nlohmann::ordered_json& a_root)
+        {
+            if (!a_root.is_object() || !a_root.contains("headParts") || !a_root["headParts"].is_array()) {
+                return 0;
+            }
+            int  changed = 0;
+            auto parts = nlohmann::ordered_json::array();
+            for (auto entry : a_root["headParts"]) {
+                auto part = PresetPart(entry);
+                auto real = part ? ErinRealPartOf(part) : nullptr;
+                if (real != part) {
+                    ++changed;
+                    if (!real) {
+                        continue;
+                    }
+                    entry["formId"] = real->GetFormID();
+                    entry["formIdentifier"] = FormIdentifier(real);
+                }
+                parts.push_back(std::move(entry));
+            }
+            a_root["headParts"] = std::move(parts);
+            return changed;
+        }
+
         // The preset's headParts with the parts the menu changed (g_partsChanged): same head part type replaced, else
         // added. Returns how many were put in.
         int SwapHeadParts(nlohmann::ordered_json& a_root)
@@ -6431,16 +6593,31 @@ namespace RealMenu
             }
         }
 
+        bool                  ReadFile(const std::filesystem::path& a_path, std::string& a_text);  // below
+        std::filesystem::path PresetPath(const std::string& a_preset);                             // below
+
+        // The Erin preset a Lazy Follower has on: its edited copy, else the one Lazy Followers uses. "" = none.
+        std::string FollowerErinText(RE::Actor* a_npc)
+        {
+            const auto  preset = LfErinPreset(a_npc);
+            std::string text;
+            if (!preset.empty() && !ReadFile(LookFiles::ErinPreset(PathText(PresetPath(preset).filename())), text) &&
+                !ReadFile(PresetPath(preset), text)) {
+                logger::warn("RealMenu: Erin preset {} of {} could not be read", preset, a_npc->GetDisplayFullName());
+            }
+            return text;
+        }
+
         // What Done keeps of the session NPC's Erin extras: the picked extra preset with the Skin Texture picked after it.
-        // "" when it is not on an Erin race.
-        std::string ErinTextNow(RE::Actor* a_npc)
+        // a_follower: a Lazy Follower's own Erin preset counts too (Save Preset). "" when it is not on an Erin race.
+        std::string ErinTextNow(RE::Actor* a_npc, bool a_follower)
         {
             auto race = a_npc ? a_npc->GetRace() : nullptr;
             auto file = race ? race->GetFile(0) : nullptr;
             if (!file || _stricmp(std::string(file->GetFilename()).c_str(), "ErinRace.esm") != 0) {
                 return {};
             }
-            auto text = g_erinText;
+            auto text = a_follower && g_erinText.empty() ? FollowerErinText(a_npc) : g_erinText;
             if (const auto number = g_erinSkin.load(); number >= 0) {
                 try {
                     auto base = a_npc->GetActorBase();
@@ -6546,20 +6723,7 @@ namespace RealMenu
                     result["tintInfo"] = old.value("tintInfo", nlohmann::ordered_json::array());
                 }
                 if (whole && result.contains("headParts") && result["headParts"].is_array()) {
-                    auto parts = nlohmann::ordered_json::array();
-                    for (auto entry : result["headParts"]) {
-                        auto part = PresetPart(entry);
-                        auto real = part ? ErinRealPartOf(part) : nullptr;
-                        if (part && !real) {
-                            continue;  // an Erin runtime copy that can't be traced back
-                        }
-                        if (part && real != part) {
-                            entry["formId"] = real->GetFormID();
-                            entry["formIdentifier"] = FormIdentifier(real);
-                        }
-                        parts.push_back(std::move(entry));
-                    }
-                    result["headParts"] = std::move(parts);
+                    RealErinParts(result);
                     std::string hosts;
                     if (root.contains("morphs") && root["morphs"].contains("sculpt") && root["morphs"]["sculpt"].is_array()) {
                         for (const auto& host : root["morphs"]["sculpt"]) {
@@ -6581,6 +6745,13 @@ namespace RealMenu
                     result["actor"]["hairColor"] = root["actor"]["hairColor"];
                 }
                 const int swapped = whole ? 0 : SwapHeadParts(result);  // skee's save has her parts as they are
+                if (result.contains("headParts") && result["headParts"].is_array()) {
+                    for (auto& entry : result["headParts"]) {
+                        if (auto part = entry.is_object() ? PresetPart(entry) : nullptr) {  // its mod is gone: the note stays as it was
+                            entry[kPartKind] = PartTypeName(part->type.get());
+                        }
+                    }
+                }
                 // 0.4.250 (user 2026-11-29 01:29: face / brows off after race round trips; Delphine's own preset held face
                 // sliders all 0 - plugin slider 0 = -0.3 - log 'she has no skee's preset in memory'): skee writes its
                 // in-memory preset's face sliders, which a plugin NPC it never saved does not have -> every load of the
@@ -7388,13 +7559,19 @@ namespace RealMenu
             return it->second.place.points.empty() ? nullptr : &it->second.place;
         }
 
+        bool BakedShownNow(RE::TESNPC* a_base);          // below
+        bool LookKeptOff(RE::Actor* a_actor);            // below
+
         // Main thread - a_handle's saved eye placement onto its runtime head (a_tries left, 100 ms apart while its
-        // eye shapes are not on yet). Not while the session keeps its baked head's own placement (InjectShape does it).
+        // eye shapes are not on yet). Never onto the baked head or with its look kept off: the eyes sit right there already. Not while the session keeps its baked head's own placement (InjectShape does it).
         void EyesFromLook(RE::ActorHandle a_handle, int a_tries)
         {
             auto actor = a_handle.get();
             auto base = actor ? actor->GetActorBase() : nullptr;
             if (!actor || !base || !actor->Is3DLoaded() || (g_shape && g_shape->base == base && !g_shape->eyes.points.empty())) {
+                return;
+            }
+            if (BakedShownNow(base) || LookKeptOff(actor.get())) {
                 return;
             }
             const auto* place = SavedEyePlacement(actor.get());
@@ -10038,6 +10215,11 @@ namespace RealMenu
                 if (face->preset.empty()) {
                     return nullptr;
                 }
+                if (IsErinRace(a_player->GetRace())) {
+                    if (auto root = nlohmann::ordered_json::parse(face->preset, nullptr, false); RealErinParts(root) > 0) {
+                        face->preset = root.dump();
+                    }
+                }
                 if (erin = RaceSwitch::PlayerErinText(); !erin.empty()) {  // RaceMenu's presets have no place for ErinRace's own data
                     try {
                         auto root = nlohmann::ordered_json::parse(face->preset);
@@ -10110,6 +10292,8 @@ namespace RealMenu
                 return;
             }
             if (a_ok && a_path.find(kOwnFaceFile) != std::string::npos) {  // Reset Player: it is on again
+                // RaceMenu's slider reload 0.5 s after the load sets the makeup and the skin tone to the race's defaults: kept over it
+                GuardPlayerReloads(4000);
                 g_ownFace = {};
                 g_ownFaceThisMenu = false;
             } else if (a_ok) {
@@ -10525,6 +10709,32 @@ namespace RealMenu
             ShapeLater(50, PlayerLookFollow);
         }
 
+        std::atomic<std::uint32_t> g_playerErinTicket{ 0 };  // goes up with every look loaded on the player
+
+        // The Erin extras (skin, extra colours) saved in a preset, onto the player once RaceMenu's reload after the load is through,
+        // then one rebuild that shows them. Not when another look was loaded by then. Without the head parts they name: the preset
+        // has its own (an NPC given other eyes in RaceMenu kept the first ones in there).
+        void PresetErinLater(const std::string& a_text)
+        {
+            const auto mine = g_playerErinTicket.load();
+            ShapeLater(1200, [text = util::WithoutIniLine(a_text, "HeadPartUniqueID"), mine]() {
+                if (g_active || mine != g_playerErinTicket || text.empty()) {
+                    return;
+                }
+                const bool put = RaceSwitch::PutPlayerErinText(text);
+                logger::info("RealMenu: the preset's Erin extras (skin texture, extra colours) {} your character", put ? "put on" : "NOT put on");
+                if (!put) {
+                    return;
+                }
+                ShapeLater(300, [mine]() {
+                    auto pc = RE::PlayerCharacter::GetSingleton();
+                    if (!g_active && mine == g_playerErinTicket && pc && pc->Is3DLoaded()) {
+                        pc->DoReset3D(true);
+                    }
+                });
+            });
+        }
+
         // A preset / one of this plugin's look files was loaded in the player's own RaceMenu (a_path as RaceMenu gave it).
         void PlayerLookFrom(const std::string& a_path)
         {
@@ -10534,6 +10744,7 @@ namespace RealMenu
             if (g_active || !base || !race || !race->GetFormEditorID()) {
                 return;
             }
+            ++g_playerErinTicket;
             const auto before = g_playerLook;
             if (IsTempLookFile(a_path)) {
                 auto name = PresetFileName(a_path);
@@ -10554,6 +10765,11 @@ namespace RealMenu
                         if (std::ifstream in(file); in) {
                             root = nlohmann::ordered_json::parse(in, nullptr, false);
                             break;
+                        }
+                    }
+                    if (root.is_object() && IsErinRace(race) && a_path.find(kOwnFaceFile) == std::string::npos) {  // Reset Player does its own
+                        if (const auto erin = root.value(kErinText, std::string()); !erin.empty()) {
+                            PresetErinLater(erin);
                         }
                     }
                     if (root.is_object() && root.contains("srmnpcLook") && root["srmnpcLook"].is_object() &&
@@ -12298,6 +12514,7 @@ namespace RealMenu
         SafeStep("HookTintRenders", [] { HookTintRenders(); });
         SafeStep("HookPlayerTintRender", [] { HookPlayerTintRender(); });
         SafeStep("HookTintRenderRepaint", [] { HookTintRenderRepaint(); });
+        SafeStep("HookSkinRecolour", [] { HookSkinRecolour(); });
         SafeStep("HookBakedHead", [] { HookBakedHead(); });
         SafeStep("HookHeadBuild", [] { HookHeadBuild(); });
         SafeStep("VanillaRaceMorph::Install", [] { VanillaRaceMorph::Install(); });  // EFM fix B1
@@ -16377,13 +16594,11 @@ namespace RealMenu
 
     bool MadeWhilePlaying(RE::Actor* a_npc)
     {
-        return a_npc && !a_npc->IsPlayerRef() && a_npc->GetActorBase() && OwnSuffix(a_npc).empty() && LfField(a_npc, "Preset").empty();
+        return a_npc && !a_npc->IsPlayerRef() && a_npc->GetActorBase() && (MadeWhilePlaying(a_npc->GetActorBase()) || OwnSuffix(a_npc).empty()) &&
+               LfField(a_npc, "Preset").empty();
     }
 
-    bool MadeWhilePlaying(RE::TESNPC* a_base, RE::FormID a_ref)
-    {
-        return a_base && a_base->GetFormID() >= 0xFF000000 && (a_ref == 0 || a_ref >= 0xFF000000);
-    }
+    bool MadeWhilePlaying(RE::TESNPC* a_base) { return a_base && a_base->GetFormID() >= 0xFF000000; }
 
     namespace
     {
@@ -16391,10 +16606,10 @@ namespace RealMenu
         // session open, the menu's code as expected). Tells the user why not.
         bool CanOpen(RE::Actor* a_npc)
         {
-            if (MadeWhilePlaying(a_npc)) {  // not edited for now - no look file can be kept for it
-                logger::info("RealMenu: {} [{:08X}] was made while playing (base {:08X}) - RaceMenu not opened (not supported for now)",
+            if (MadeWhilePlaying(a_npc)) {  // its look would stay in the save
+                logger::info("RealMenu: {} [{:08X}] - its record was made while playing (base {:08X}) - RaceMenu not opened",
                     a_npc->GetDisplayFullName(), a_npc->GetFormID(), a_npc->GetActorBase()->GetFormID());
-                const auto note = std::format("ShowRaceMenu NPC: {} was spawned during play and can't be edited", a_npc->GetDisplayFullName());
+                const auto note = std::format("ShowRaceMenu NPC: {} is a random NPC and can't be edited", a_npc->GetDisplayFullName());
                 RE::DebugNotification(note.c_str());
                 return false;
             }
@@ -16404,6 +16619,16 @@ namespace RealMenu
                 logger::info("RealMenu: {} [{:08X}] - its face uses head parts from {} (fitted to each NPC) - RaceMenu not opened (not supported)",
                     a_npc->GetDisplayFullName(), a_npc->GetFormID(), mod);
                 const auto note = std::format("ShowRaceMenu NPC: {} uses head parts from {} that can't be edited", a_npc->GetDisplayFullName(), mod);
+                RE::DebugNotification(note.c_str());
+                return false;
+            }
+            // Its edit is not on it now: Done would save what shows over that edit
+            if (LookKeptOff(a_npc)) {
+                const bool safe = LookGuard::SafeMode();
+                logger::info("RealMenu: {} [{:08X}] - its edited look is kept off ({}) - RaceMenu not opened", a_npc->GetDisplayFullName(), a_npc->GetFormID(),
+                    safe ? "Safe Mode" : "held back after crashes");
+                const auto note = safe ? std::format("ShowRaceMenu NPC: {} can't be edited while Safe Mode is on", a_npc->GetDisplayFullName()) :
+                                         std::format("ShowRaceMenu NPC: click Allow Again before you edit {}", a_npc->GetDisplayFullName());
                 RE::DebugNotification(note.c_str());
                 return false;
             }
@@ -19298,7 +19523,7 @@ namespace RealMenu
     {
         // 0.5.36 missing parts: per look file, its write time and the lines found (main thread; files change only at Done).
         std::mutex                                                                                  g_missingLock;
-        std::unordered_map<std::string, std::pair<std::filesystem::file_time_type, std::vector<std::string>>> g_missingCache;
+        std::unordered_map<std::string, std::pair<std::filesystem::file_time_type, std::vector<MissingPart>>> g_missingCache;
         std::unordered_map<std::string, bool>                                                       g_dataFileSeen;  // lower path -> exists
         std::unordered_set<std::string>                                                             g_missingWarned;  // logged once each
 
@@ -19340,22 +19565,22 @@ namespace RealMenu
             const auto mod = a_id.substr(0, bar);
             auto       file = dh->LookupModByName(mod);
             if (!file || file->compileIndex == 0xFF) {
-                a_why = std::format("its mod {} is not loaded", mod);
+                a_why = std::format("{} isn't installed or is turned off", mod);
                 return nullptr;
             }
             auto local = static_cast<RE::FormID>(std::strtoul(a_id.c_str() + bar + 1, nullptr, 16));
             local = file->IsLight() ? local & 0xFFF : local & 0xFFFFFF;  // skee writes ID & 0xFFFFFF (re-notes: light plugins)
             auto form = RE::TESForm::LookupByID(dh->LookupFormID(local, mod));
             if (!form) {
-                a_why = std::format("{} has no such record now", mod);
+                a_why = std::format("{} doesn't have it anymore", mod);
             }
             return form;
         }
 
         // Name of a head part type for the list.
-        const char* PartTypeName(RE::BGSHeadPart* a_part)
+        const char* PartTypeName(RE::BGSHeadPart::HeadPartType a_type)
         {
-            switch (a_part ? a_part->type.get() : RE::BGSHeadPart::HeadPartType::kMisc) {
+            switch (a_type) {
             case RE::BGSHeadPart::HeadPartType::kFace:
                 return "Head";
             case RE::BGSHeadPart::HeadPartType::kEyes:
@@ -19367,17 +19592,17 @@ namespace RealMenu
             case RE::BGSHeadPart::HeadPartType::kScar:
                 return "Scar";
             case RE::BGSHeadPart::HeadPartType::kEyebrows:
-                return "Brows";
+                return "Brow";
             default:
                 return "Head part";
             }
         }
 
         // What a look file (.jslot) names that the game does not have: head parts (mod / record / mesh), the Skin
-        // Texture set, visible makeup / tint layer textures, overlay textures, face textures. One line each.
-        std::vector<std::string> MissingInLook(const std::filesystem::path& a_jslot)
+        // Texture set, visible makeup / tint layer textures, overlay textures, face textures. One entry each; the same line only once.
+        std::vector<MissingPart> MissingInLook(const std::filesystem::path& a_jslot)
         {
-            std::vector<std::string> out;
+            std::vector<MissingPart> out;
             std::ifstream            in(a_jslot);
             if (!in) {
                 return out;
@@ -19386,11 +19611,18 @@ namespace RealMenu
             if (!root.is_object()) {
                 return out;
             }
-            std::unordered_set<std::string> seen;
-            auto add = [&](std::string a_line) {
-                if (seen.insert(a_line).second) {
-                    out.push_back(std::move(a_line));
+            auto add = [&out](MissingPart a_part) {
+                const auto line = a_part.Line();
+                const auto same = std::ranges::find_if(out, [&line](const MissingPart& a_p) { return a_p.Line() == line; });
+                if (same == out.end()) {
+                    out.push_back(std::move(a_part));
+                } else if (!a_part.detail.empty()) {
+                    same->detail += "; " + a_part.detail;
                 }
+            };
+            // something of a plugin (a_id = "Mod.esp|1099BC")
+            auto addOf = [&add](std::string a_kind, const std::string& a_id, const std::string& a_why) {
+                add({ std::move(a_kind), a_id.substr(0, a_id.find('|')), " isn't enabled or missing data", std::format("{}: {}", a_id, a_why) });
             };
             auto str = [](const nlohmann::json& a_j, const char* a_key) {
                 return a_j.is_object() && a_j.contains(a_key) && a_j[a_key].is_string() ? a_j[a_key].get<std::string>() : std::string();
@@ -19404,12 +19636,17 @@ namespace RealMenu
                     std::string why;
                     auto        form = IdentifierForm(id, why);
                     auto        part = form ? form->As<RE::BGSHeadPart>() : nullptr;
+                    // without the part's mod only this mod's own note tells what it was (skee's "type" is the place in the list)
+                    auto kind = part ? std::string(PartTypeName(part->type.get())) : str(e, kPartKind);
+                    if (kind.empty()) {
+                        kind = "Head part";  // saved before 2.0.2, or a RaceMenu preset
+                    }
                     if (!form) {
-                        add(std::format("Head part {} - {}", id, why));
+                        addOf(kind, id, why);
                     } else if (!part) {
-                        add(std::format("Head part {} - that record is not a head part now", id));
+                        addOf(kind, id, "not a head part anymore");
                     } else if (const char* model = part->GetModel(); model && *model && !PartMeshOf(part) && !DataFileExists(model, "meshes")) {
-                        add(std::format("{} {} ({}) - its mesh {} is not installed", PartTypeName(part), part->GetFormEditorID(), id, model));
+                        addOf(kind, id, std::format("{}, no mesh {}", part->GetFormEditorID(), model));
                     }
                 }
             }
@@ -19417,7 +19654,7 @@ namespace RealMenu
                 if (const auto id = str(root["actor"], "headTexture"); !id.empty()) {
                     std::string why;
                     if (!IdentifierForm(id, why)) {
-                        add(std::format("Skin Texture set {} - {}", id, why));
+                        addOf("Skin Texture", id, why);
                     }
                 }
             }
@@ -19426,7 +19663,7 @@ namespace RealMenu
                     const auto tex = str(e, "texture");
                     const auto color = e.is_object() && e.contains("color") && e["color"].is_number() ? e["color"].get<std::int64_t>() : 0;
                     if (!tex.empty() && ((color >> 24) & 0xFF) != 0 && !DataFileExists(tex, "textures")) {  // shown layers only
-                        add(std::format("Makeup / colour layer texture {} - not installed", tex));
+                        add({ "Makeup", "", std::format("not installed: {}", tex), "" });
                     }
                 }
             }
@@ -19439,7 +19676,7 @@ namespace RealMenu
                     for (const auto& v : node["values"]) {
                         const auto tex = str(v, "data");
                         if (tex.size() > 4 && Lower(tex).ends_with(".dds") && !DataFileExists(tex, "textures")) {
-                            add(std::format("Overlay texture on {} {} - not installed", name, tex));
+                            add({ name.substr(0, name.find(" [")) + " paint", "", std::format("not installed: {}", tex), "" });  // "Body [Ovl1]" -> "Body paint"
                         }
                     }
                 }
@@ -19447,7 +19684,7 @@ namespace RealMenu
             if (root.contains("faceTextures") && root["faceTextures"].is_array()) {
                 for (const auto& e : root["faceTextures"]) {
                     if (const auto tex = str(e, "texture"); !tex.empty() && !DataFileExists(tex, "textures")) {
-                        add(std::format("Face texture {} - not installed", tex));
+                        add({ "Face texture", "", std::format("not installed: {}", tex), "" });
                     }
                 }
             }
@@ -19485,11 +19722,66 @@ namespace RealMenu
             }
             return best;
         }
+
+        // The file of a saved look: a Lazy Follower's RaceMenu preset, else this mod's own look file. Empty = none. a_actor null: by
+        // its record; a_lf = LfFollowers().
+        std::filesystem::path SavedLookFile(RE::Actor* a_actor, RE::TESNPC* a_npc,
+            const std::unordered_map<RE::FormID, std::pair<std::string, std::string>>& a_lf)
+        {
+            auto it = a_actor ? a_lf.find(a_actor->GetFormID()) : a_lf.end();
+            if (it == a_lf.end()) {
+                it = a_lf.find(a_npc->GetFormID());
+            }
+            if (it != a_lf.end() && !it->second.first.empty()) {
+                return PresetJslot(it->second.first);
+            }
+            std::string stem;
+            if (a_actor) {
+                stem = OwnPresetName(a_actor);
+                std::lock_guard ownLock(g_ownLookLock);
+                if (!g_ownLookFiles.contains(OwnStem(stem))) {
+                    stem.clear();
+                }
+            } else {
+                stem = OwnStemOfNpc(a_npc);
+            }
+            return stem.empty() ? std::filesystem::path() : PresetJslot(stem);
+        }
+
+        // a_actor has an edited look that is not put on now: Safe Mode, or held back after crashes.
+        bool LookKeptOff(RE::Actor* a_actor)
+        {
+            auto base = a_actor && !a_actor->IsPlayerRef() ? a_actor->GetActorBase() : nullptr;
+            if (!base) {
+                return false;
+            }
+            const auto preset = LfField(a_actor, "Preset");
+            if (!preset.empty() && !LookFiles::IsFollower(preset)) {
+                return false;  // a Lazy Follower with its original preset
+            }
+            const auto file = preset.empty() ? SavedLookFile(a_actor, base, {}) : PresetJslot(preset);
+            return !file.empty() && (LookGuard::SafeMode() || LookGuard::IsHeldBack(file));
+        }
     }
 
-    std::vector<std::vector<std::string>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
+    std::vector<bool> HeldBackLooks(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
     {
-        std::vector<std::vector<std::string>> out(a_actors.size());
+        std::vector<bool> out(a_actors.size(), false);
+        if (LookGuard::HeldBack().empty()) {
+            return out;
+        }
+        const auto lf = LfFollowers();
+        for (std::size_t i = 0; i < a_actors.size(); ++i) {
+            auto npc = a_actors[i] ? a_actors[i]->GetActorBase() : i < a_npcs.size() ? a_npcs[i] : nullptr;
+            const auto file = npc ? SavedLookFile(a_actors[i], npc, lf) : std::filesystem::path();
+            out[i] = !file.empty() && LookGuard::IsHeldBack(file);
+        }
+        return out;
+    }
+
+    std::vector<std::vector<MissingPart>> MissingParts(const std::vector<RE::Actor*>& a_actors, const std::vector<RE::TESNPC*>& a_npcs)
+    {
+        std::vector<std::vector<MissingPart>> out(a_actors.size());
         const auto                            lf = LfFollowers();
         std::lock_guard                       lock(g_missingLock);
         for (std::size_t i = 0; i < a_actors.size(); ++i) {
@@ -19498,29 +19790,9 @@ namespace RealMenu
             if (!npc) {
                 continue;
             }
-            // its look file: a Lazy Follower's RaceMenu preset, else this mod's own look file
-            std::filesystem::path jslot;
-            auto                  it = actor ? lf.find(actor->GetFormID()) : lf.end();
-            if (it == lf.end()) {
-                it = lf.find(npc->GetFormID());
-            }
-            if (it != lf.end() && !it->second.first.empty()) {
-                jslot = PresetJslot(it->second.first);
-            } else {
-                std::string stem;
-                if (actor) {
-                    stem = OwnPresetName(actor);
-                    std::lock_guard ownLock(g_ownLookLock);
-                    if (!g_ownLookFiles.contains(OwnStem(stem))) {
-                        stem.clear();
-                    }
-                } else {
-                    stem = OwnStemOfNpc(npc);
-                }
-                if (stem.empty()) {
-                    continue;
-                }
-                jslot = PresetJslot(stem);
+            const auto jslot = SavedLookFile(actor, npc, lf);
+            if (jslot.empty()) {
+                continue;
             }
             std::error_code ec;
             const auto      time = std::filesystem::last_write_time(jslot, ec);
@@ -19534,9 +19806,13 @@ namespace RealMenu
             }
             out[i] = cached->second.second;
             const auto who = std::format("{} [{:08X}]", npc->GetName() ? npc->GetName() : "?", actor ? actor->GetFormID() : npc->GetFormID());
-            for (const auto& line : out[i]) {
+            for (const auto& part : out[i]) {
+                const auto line = part.Line();
                 if (g_missingWarned.insert(who + line).second) {  // Plugin Status > Warning (once per run)
-                    logger::warn("Missing part: {} - {} (look file {})", who, line, PathText(jslot.filename()));
+                    logger::warn("Missing part: {}: {} (look file {})", who, line, PathText(jslot.filename()));
+                    if (!part.detail.empty()) {
+                        logger::info("RealMenu: missing part of {} - {}", who, part.detail);
+                    }
                 }
             }
         }
@@ -20193,6 +20469,13 @@ namespace RealMenu
                     std::memcpy(a_to, a_text.c_str(), a_text.size() + 1);
                 }
             };
+            // Safe Mode: no edit is offered, so the follower gets its original preset. Not while its own session is closing.
+            if (LookGuard::SafeMode() && !(g_active && SessionNpc().get() == actor)) {
+                if (LookFiles::IsFollower(preset)) {
+                    logger::info("LookGuard: the edited look of {} (Lazy Follower) not put on - Safe Mode is on", actor->GetDisplayFullName());
+                }
+                return;
+            }
             if (a_q.erinPreset && *a_q.erinPreset) {
                 const auto file = PathText(PresetPath(a_q.erinPreset).filename());
                 if (const auto path = LookFiles::ErinPreset(file); PathText(path.parent_path().filename()) == LookFiles::kFollowers) {

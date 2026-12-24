@@ -84,4 +84,7 @@ namespace Skee
 
     // Hooks skee's Sculpt tab mesh setup with a faster equivalent (same result).
     void InstallSculptSpeedup();
+
+    // RaceMenu puts a saved sculpt only on the vertices a head part really has.
+    void InstallSculptGuard();
 }

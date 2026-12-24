@@ -3,6 +3,8 @@
 
 #include "Skee.h"
 
+#include <atomic>
+#include <cstddef>
 #include <cstring>
 
 #include <MinHook.h>
@@ -296,6 +298,120 @@ namespace Skee
             }
             REL::safe_write(at, code.data(), code.size());
             return true;
+        }
+    }
+
+    namespace
+    {
+        // One loop of skee that adds a saved sculpt to a head part: "vertices[index] += offset" for every entry, without a look at
+        // how many vertices the part has. A sculpt made on another head (a replacer or head mod changed since, a preset or pack
+        // from somebody else) writes past them = a crash then or much later.
+        struct SculptLoop
+        {
+            const Set*     set;
+            std::uintptr_t start;
+            const char*    arguments;  // our code: the entries' list head into rcx, the part's face data into rdx
+            const char*    bytes;      // the whole loop; the code goes on right after it
+        };
+        // Nothing after a loop reads a register the call may change (checked in each dll).
+        constexpr SculptLoop kSculptLoops[] = {
+            { &k0420, 0xBD283, "498bca488bd0",  // ApplyMorph (one part): list r10, data rax
+                "4c8b4818660f1f840000000000f20f1051148b511c0fb741104c8d04400f28c2f3430f580481f3430f1104810f28ca0fc6c955f20f1154"
+                "245cf3430f584c8104f3430f114c8104660f6ec2f3430f58448108f3430f11448108488b01488bc8493bc275a9" },
+            { &k0420, 0xBDF0D, "498bca488bd0",  // ApplyMorphs (whole head)
+                "4c8b48180f1f40006666660f1f840000000000f20f1051148b511c0fb741104c8d04400f28c2f3430f580481f3430f1104810f28ca0fc6"
+                "c955f3430f584c8104f3430f114c8104660f6ec2f3430f58448108f3430f11448108488b01488bc8493bc275af" },
+            { &k050, 0xCD668, "488bd7",  // ApplyMorph: list rcx, data rdi
+                "4c8b4f180f1f4000f20f1058180fb750104c8d0452f30f104014f3430f580481f3430f110481f2430f104c81040f58cbf2430f114c8104"
+                "488b00483bc175c9" },
+            { &k050, 0x2B9E73, "488bd7",  // the same, inlined in UpdateMorph_Hooked
+                "4c8b4f18660f1f840000000000f20f1058180fb750104c8d0452f30f104014f3430f580481f3430f110481f2430f104c81040f58cbf243"
+                "0f114c8104488b00483bc175c9" },
+            { &k050, 0xCE414, "488bd3",  // ApplyMorphs: list rcx, data rbx
+                "4c8b4b180f1f840000000000f30f10581c0fb750104c8d0452f20f104014f2430f100c810f58c8f2430f110c81f3430f585c8108f3430f"
+                "115c8108488b00483bc175c9" },
+            { &k050, 0xE0F15, "488bd3",  // a second copy of it
+                "4c8b4b180f1f8000000000f30f10581c0fb750104c8d0452f20f104014f2430f100c810f58c8f2430f110c81f3430f585c8108f3430f11"
+                "5c8108488b00483bc175c9" },
+            { &k0416, 0x5F5FD, "498bd2",  // ApplyMorph: list rcx, data r10
+                "4d8b4a180f105010660f7ed20fb7d24c8d04520f28c20fc6c255f3430f580481f3430f1104810f28ca0fc6caaaf3430f584c8104f3430f"
+                "114c81040fc6d2fff3430f58548108f3430f11548108488b00483bc175af" },
+            { &k0416, 0x5FFAA, "498bd2",  // ApplyMorphs
+                "4d8b4a1866900f105010660f7ed20fb7d24c8d04520f28c20fc6c255f3430f580481f3430f1104810f28ca0fc6caaaf3430f584c8104f3"
+                "430f114c81040fc6d2fff3430f58548108f3430f11548108488b00483bc175af" },
+            { &kUBE, 0x6267D, "498bca498bd1",  // ApplyMorph: list r10, data r9
+                "4d8b41180f105010660f7ed10fb7c9488d14490f28c20fc6c255f3410f580490f3410f1104900f28ca0fc6caaaf3410f584c9004f3410f"
+                "114c90040fc6d2fff3410f58549008f3410f11549008488b08488bc1493bca75ac" },
+            { &kUBE, 0x6306A, "498bc9498bd2",  // ApplyMorphs: list r9, data r10
+                "4d8b421866900f105010660f7ed10fb7c9488d14490f28c20fc6c255f3410f580490f3410f1104900f28ca0fc6caaaf3410f584c9004f3"
+                "410f114c90040fc6d2fff3410f58549008f3410f11549008488b08488bc1493bc975ac" },
+        };
+
+        // skee's list node of a sculpt: std::unordered_map<UInt16, NiPoint3>.
+        struct SculptEntry
+        {
+            SculptEntry*  next;
+            SculptEntry*  previous;
+            std::uint16_t index;
+            float         x, y, z;
+        };
+        static_assert(offsetof(SculptEntry, index) == 0x10 && offsetof(SculptEntry, x) == 0x14);
+
+        // Stands in for the loops: entries for vertices the part does not have are left out. a_data = its face data ("FOD").
+        void AddSculpt(const SculptEntry* a_list, std::byte* a_data)
+        {
+            const auto  vertices = *reinterpret_cast<float**>(a_data + 0x18);
+            const auto  count = *reinterpret_cast<const std::uint32_t*>(a_data + 0x24);
+            std::size_t left = 0;
+            for (auto entry = a_list->next; entry != a_list; entry = entry->next) {
+                if (!vertices || entry->index >= count) {
+                    ++left;
+                    continue;
+                }
+                const auto at = vertices + std::size_t(entry->index) * 3;
+                at[0] += entry->x;
+                at[1] += entry->y;
+                at[2] += entry->z;
+            }
+            static std::atomic<int> logged{ 0 };
+            if (left > 0 && logged.fetch_add(1) < 20) {
+                logger::info("Skee: a saved face shape has {} point(s) a head part with {} does not have - left out (made on another head; RaceMenu "
+                             "would write past the part)",
+                    left, count);
+            }
+        }
+    }
+
+    // kPostLoad: every loop of this RaceMenu build is checked first, then all of them become calls of AddSculpt.
+    void InstallSculptGuard()
+    {
+        std::vector<std::pair<std::uintptr_t, std::vector<std::uint8_t>>> patches;
+        for (const auto& loop : kSculptLoops) {
+            if (loop.set != &Get()) {
+                continue;
+            }
+            if (!CodeIs(loop.start, loop.bytes)) {
+                logger::warn("Skee: skee64 code differs at +{:X} - a saved face shape made on another head is not checked (it can crash the game, as in "
+                             "RaceMenu itself)",
+                    loop.start);
+                return;
+            }
+            const auto size = std::strlen(loop.bytes) / 2;
+            auto       code = HexBytes(loop.arguments);
+            const auto fn = reinterpret_cast<std::uint64_t>(&AddSculpt);
+            code.insert(code.end(), { 0x48, 0xB8 });  // mov rax, imm64
+            for (int b = 0; b < 8; ++b) {
+                code.push_back(static_cast<std::uint8_t>(fn >> (8 * b)));
+            }
+            code.insert(code.end(), { 0xFF, 0xD0, 0xEB });  // call rax; jmp to the loop's end
+            code.push_back(static_cast<std::uint8_t>(size - code.size() - 1));
+            patches.emplace_back(Base() + loop.start, std::move(code));
+        }
+        for (const auto& [at, code] : patches) {
+            REL::safe_write(at, code.data(), code.size());
+        }
+        if (!patches.empty()) {
+            logger::info("Skee: saved face shapes are checked against each head part's points ({} place(s) in skee64)", patches.size());
         }
     }
 
