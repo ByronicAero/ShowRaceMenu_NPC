@@ -32,16 +32,14 @@ namespace Menu
         constexpr ImVec4 kMissingRed{ 1.0f, 0.35f, 0.35f, 1.0f };  // missing parts
         constexpr ImVec4 kOrange{ 1.0f, 0.65f, 0.20f, 1.0f };      // Clean Everything "Processing..."
 
-        // The "Missing Parts" window - opened from a row's right-click, drawn by DrawActors.
-        bool             g_openMissing = false;
-        Logging::Row     g_missingRow;
-
         // The "Export NPCs" box - opened by the Modified tab's button or a row's right-click, drawn by DrawActors.
         bool                    g_openExport = false;
         std::set<std::string>   g_importSelected;        // selected rows of the Import tab (ImportRow::key)
         std::string             g_importAnchor;          // the last clicked one
         // The "Delete Pack" box: the pack it asks about.
         bool                    g_openDeletePack = false;
+        std::vector<std::pair<RE::FormID, std::string>> g_removeNpcs;  // Send Back's question: NPCs with no place to go back to, their names
+        bool                                            g_openRemove = false;
         std::string             g_deletePack, g_deletePackName;  // path, name
         std::size_t             g_deletePackCount = 0;           // its NPCs
         std::vector<RE::FormID> g_exportNpcs;           // NPC records the "Export NPCs" box saves
@@ -223,7 +221,7 @@ namespace Menu
                 SolidTooltip(a_tip);
             }
             SameLine(260.0f);
-            const auto label = (capturing ? std::string("Press a key...") : Hotkey::Name(key)) + "###" + a_label;
+            const auto label = (capturing ? std::string("Press a Key...") : Hotkey::Name(key)) + "###" + a_label;
             if (Button(label.c_str(), ImVec2{ 180.0f, 0.0f })) {
                 if (capturing) {
                     Hotkey::CancelCapture();
@@ -274,6 +272,7 @@ namespace Menu
         std::array<std::array<char, 64>, 4> g_logSearch{};  // one search text per tab (Scan, Find, Modified, Recent)
         std::set<std::string> g_selected;  // selected rows (RowKey), shared by the tabs
         std::string           g_anchor;    // the last clicked row (Shift + click range)
+        int g_tabNow = 0;  // the Actors tab being drawn (0 Scan, 1 Find, 2 Modified, 3 Recent)
 
         // A row's key for the selection: the same actor has the same key in every tab.
         std::string RowKey(const Logging::Row& a_row)
@@ -307,6 +306,12 @@ namespace Menu
             return count;
         }
 
+        // The NPC record of a row with no actor in the game, for the items that work on a copy of it (0 = it has one / a Lazy Follower).
+        RE::FormID UnplacedOf(const Logging::Row& a_row)
+        {
+            return a_row.ref == 0 && !a_row.lf ? a_row.base : 0;
+        }
+
         // Open RaceMenu item (one NPC, several in a queue, or one brought here first).
         void OpenRaceMenuItem(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows, std::size_t a_count)
         {
@@ -328,15 +333,17 @@ namespace Menu
             // in the world is brought to you, edited, and sent back when RaceMenu closes (RaceMenu needs her 3D)
             const bool notNear = count <= 1 && openIds.empty() && a_row.ref != 0 && a_row.ref != 0x14 && !a_row.loaded && a_row.unsupported.empty();
             auto       uiOpen = RE::UI::GetSingleton();  // not from inside RaceMenu (the window opens there now)
-            const bool canOpen = (!openIds.empty() || notNear) && !RealMenu::Active() && !Edit::OpenPending() &&
+            // One with no actor in the game: a copy is placed for it, and taken out again after
+            const auto unplaced = count <= 1 && a_row.unsupported.empty() ? UnplacedOf(a_row) : 0;
+            const bool canOpen = (!openIds.empty() || notNear || unplaced) && !RealMenu::Active() && !Edit::OpenPending() &&
                                  !(uiOpen && uiOpen->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
             const auto pr = PronFor(a_row.sex, count > 1);  // he / she / they
             const auto openLabel = count > 1 ? std::format("Open RaceMenu ({})", openIds.size()) :
-                                   notNear   ? std::format("Open RaceMenu (brings {} here)", pr.obj) :
+                                   notNear || unplaced ? std::format("Open RaceMenu (brings {} here)", pr.obj) :
                                                std::string("Open RaceMenu");
             if (MenuItem(openLabel.c_str(), nullptr, false, canOpen)) {
-                if (notNear) {
-                    SKSE::GetTaskInterface()->AddTask([ref = a_row.ref]() { Edit::RequestOpenFar(ref); });
+                if (notNear || unplaced) {
+                    SKSE::GetTaskInterface()->AddTask([ref = notNear ? a_row.ref : unplaced]() { Edit::RequestOpenFar(ref); });
                 } else {
                     SKSE::GetTaskInterface()->AddTask([openIds]() { Edit::RequestOpenQueue(openIds); });
                 }
@@ -355,7 +362,10 @@ namespace Menu
                         ? std::format("{0} isn't nearby, so {1} is brought to you first. RaceMenu opens on {2},\n"
                                       "and when you're done {1} goes back to where {1} was. Save your game first.",
                               pr.Subj, pr.subj, pr.obj)
-                    : openIds.empty() && !notNear ? (count > 1 ? std::string("None of them are near you. Go to them first, or open them one at a time.")
+                    : unplaced && !RealMenu::Active() && !Edit::OpenPending()
+                        ? std::format("{0} isn't in the world right now, so a copy of {1} is placed next to you. RaceMenu opens on it,\n"
+                                      "and the copy goes away when you're done. {0} keeps the new look. Save your game first.", pr.Subj, pr.obj)
+                    : openIds.empty() && !notNear && !unplaced ? (count > 1 ? std::string("None of them are near you. Go to them first, or open them one at a time.")
                                                                : std::format("This NPC isn't placed in the world yet. Use Teleport to Me to place {0} first.", pr.obj))
                     : RealMenu::Active() ? std::string("RaceMenu is already open on an NPC.")
                     : Edit::OpenPending() ? std::string("RaceMenu is already waiting to open when you close this window.")
@@ -377,12 +387,17 @@ namespace Menu
             // Inventory hotkey) - opens once this window is closed, so the window is not on top of it
             {
                 auto       uiInv = RE::UI::GetSingleton();
-                const bool canInv = count <= 1 && a_row.ref != 0 && !RealMenu::Active() && !(uiInv && uiInv->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
+                const auto unplaced = UnplacedOf(a_row);
+                const bool canInv = count <= 1 && (a_row.ref != 0 || unplaced) && !RealMenu::Active() && !(uiInv && uiInv->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));
                 if (MenuItem("Open Inventory", nullptr, false, canInv)) {
-                    logger::info("Logging: right-click Open Inventory on {:08X} - opens when the window closes", a_row.ref);
-                    std::thread([ref = a_row.ref]() {
+                    logger::info("Logging: right-click Open Inventory on {:08X} - opens when the window closes", unplaced ? unplaced : a_row.ref);
+                    std::thread([ref = a_row.ref, unplaced]() {
                         for (int i = 0; i < 600 && SKSEMenuFramework::IsAnyBlockingWindowOpened(); ++i) {  // up to 60 s
                             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        }
+                        if (unplaced) {  // the copy stays: what it is given would go with it
+                            Teleport::PlaceThen(unplaced, [](RE::Actor* a_actor) { Inventory::Open(a_actor); }, 0, "its inventory");
+                            return;
                         }
                         SKSE::GetTaskInterface()->AddTask([ref]() {
                             if (auto actor = RE::TESForm::LookupByID<RE::Actor>(ref)) {
@@ -394,8 +409,10 @@ namespace Menu
                 }
                 if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                     const auto tip = count > 1 ? std::string("Works on one NPC at a time. Right-click a single row.")
-                                     : a_row.ref == 0 ? std::string("This NPC isn't placed in the world.")
+                                     : a_row.ref == 0 && !unplaced ? std::string("This NPC isn't placed in the world.")
                                      : RealMenu::Active() || (uiInv && uiInv->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) ? std::string("Not while RaceMenu is open.")
+                                     : unplaced ? std::format("{0} isn't in the world right now, so a copy of {1} is placed next to you and stays there.\n"
+                                                              "Closes this window and opens the copy's inventory. Send Back removes the copy and its items.", pr.Subj, pr.obj)
                                      : std::format("Closes this window and opens {} inventory so you can take or give items.", pr.poss);
                     SolidTooltip(tip.c_str());
                 }
@@ -404,7 +421,7 @@ namespace Menu
 
         // Teleport to Me / Send Back / Teleport to NPC items.
         // a_alive: a_refs without the dead ones (Teleport to Me leaves bodies where they are).
-        void TeleportItems(const Logging::Row& a_row, std::size_t a_count, const std::vector<RE::FormID>& a_refs, const std::vector<RE::FormID>& a_alive,
+        void TeleportItems(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows, std::size_t a_count, const std::vector<RE::FormID>& a_refs, const std::vector<RE::FormID>& a_alive,
             const std::vector<RE::FormID>& a_places)
         {
             const auto  count = a_count;
@@ -433,11 +450,24 @@ namespace Menu
             // Send Back - where they stood before Teleport to Me (else their own editor location)
             const auto back = refs.size() > 1 ? std::format("Send Back ({})", refs.size()) : std::string("Send Back");
             if (MenuItem(back.c_str(), nullptr, false, !refs.empty() && !inMenu)) {
-                Teleport::SendBack(refs);
+                std::vector<RE::FormID> home;
+                g_removeNpcs.clear();
+                for (const auto id : refs) {
+                    if (!Teleport::HasNoPlace(id)) {
+                        home.push_back(id);
+                        continue;
+                    }
+                    const auto row = std::ranges::find(a_rows, id, &Logging::Row::ref);
+                    g_removeNpcs.emplace_back(id, row != a_rows.end() ? row->actor : std::string("?"));
+                }
+                if (!home.empty()) {
+                    Teleport::SendBack(home);
+                }
+                g_openRemove = !g_removeNpcs.empty();
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const bool kept = std::ranges::all_of(refs, [](RE::FormID id) { return Teleport::HasSpot(id); });
-                const auto tip = refs.empty() ? std::string("Can't teleport: this NPC isn't placed in the world.")
+                const auto tip = refs.empty() ? std::string("This NPC isn't in the world right now, so there's nobody to send back.")
                                  : kept       ? std::string("Sends the selected NPC(s) back to where they stood before Teleport to Me.")
                                               : std::format("Sends the selected NPC(s) back to where they stood before Teleport to Me.\n"
                                                             "One you haven't teleported since starting the game goes to {0} usual spot.", pr.poss);
@@ -448,7 +478,7 @@ namespace Menu
                 Teleport::PlayerTo(a_row.ref);
             }
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                const auto tip = inMenu ? std::string("Not while RaceMenu is open.") : a_row.ref == 0 ? std::string("Can't teleport: this NPC isn't placed in the world.")
+                const auto tip = inMenu ? std::string("Not while RaceMenu is open.") : a_row.ref == 0 ? std::string("This NPC isn't in the world right now, so there's no place to go to. Teleport to Me works.")
                                                 : std::string("Takes you to the NPC you right-clicked.");
                 SolidTooltip(tip.c_str());
             }
@@ -550,10 +580,12 @@ namespace Menu
         // one that can be reset, one after the other (2 s apart; RestoreErinSkin rebuilds each)
         void ResetSelectedItem(const std::vector<Logging::Row>& a_rows)
         {
-            std::vector<std::pair<RE::FormID, bool>> resets;
+            std::vector<std::pair<RE::FormID, bool>> resets;  // its actor, or its record when it has none
             for (const auto& r : a_rows) {
                 if (g_selected.contains(RowKey(r)) && r.ref != 0) {  // every NPC, not only Modified ones
                     resets.emplace_back(r.ref, r.lf);
+                } else if (g_selected.contains(RowKey(r)) && UnplacedOf(r)) {
+                    resets.emplace_back(UnplacedOf(r), false);
                 }
             }
             const auto label = std::format("Reset NPC ({})", resets.size());
@@ -565,6 +597,10 @@ namespace Menu
                             std::this_thread::sleep_for(2s);
                         }
                         SKSE::GetTaskInterface()->AddTask([id = resets[i].first, lf = resets[i].second]() {
+                            if (!RealMenu::Active() && RE::TESForm::LookupByID<RE::TESNPC>(id)) {
+                                Logging::ResetUnplaced(id, "Reset NPC");
+                                return;
+                            }
                             auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
                             if (!actor || RealMenu::Active()) {
                                 logger::info("Logging: Reset NPC on {:08X} skipped ({})", id, actor ? "RaceMenu is open" : "not in memory now");
@@ -583,7 +619,7 @@ namespace Menu
             }
         }
 
-        // Reset NPC + Find Missing Part items for the right-clicked NPC.
+        // Reset NPC item for the right-clicked NPC.
         void ResetOneItem(const Logging::Row& a_row)
         {
             const RE::FormID id = a_row.ref;
@@ -592,8 +628,13 @@ namespace Menu
             // a not-loaded NPC is reset where she is - her saved look
             // (files, record, skee data) goes back now and shows the next time her 3D loads
             // Every NPC, Modified or not (an NPC replacer added to a running save: the face the save kept goes)
-            const bool       can = id != 0 && !RealMenu::Active();
-            if (MenuItem("Reset NPC", nullptr, false, can)) {
+            const auto       unplaced = UnplacedOf(a_row);
+            const bool       can = (id != 0 || unplaced) && !RealMenu::Active();
+            const bool       picked = MenuItem("Reset NPC", nullptr, false, can);
+            if (picked && unplaced) {
+                logger::info("Logging: right-click Reset NPC on the record {:08X} (no actor in the game)", unplaced);
+                SKSE::GetTaskInterface()->AddTask([unplaced]() { Logging::ResetUnplaced(unplaced, "Reset NPC"); });
+            } else if (picked) {
                 SKSE::GetTaskInterface()->AddTask([id, lf]() {
                     auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
                     if (!actor) {
@@ -609,7 +650,10 @@ namespace Menu
             if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 const auto  one = PronFor(a_row.sex);
                 std::string tip;
-                if (id == 0) {
+                if (unplaced) {
+                    tip = std::format("{0} isn't in the world right now. {1} original look comes back anyway,\n"
+                                      "you'll see it the next time you meet {2}.", one.Subj, one.Poss, one.obj);
+                } else if (id == 0) {
                     tip = "This NPC isn't placed in the world, so it can't be reset from here.";
                 } else if (!a_row.loaded) {
                     tip = std::format("{0} isn't nearby, so {1} is reset where {1} is. You'll see {2} look\n"
@@ -624,22 +668,36 @@ namespace Menu
                 }
                 SolidTooltip(tip.c_str());
             }
-            // What of its saved look is not installed (a removed mod) - opens the Missing Parts window. Only there when something
-            // is missing (its "Modified" is red)
-            if (a_row.missing.empty()) {
+        }
+
+        // Recent tab: takes the selected NPCs (or the right-clicked one) off the list.
+        void ClearRecentItem(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows, std::size_t a_count)
+        {
+            if (g_tabNow != 3) {
                 return;
             }
-            if (MenuItem("Find Missing Part")) {
-                g_missingRow = a_row;
-                g_openMissing = true;
+            Separator();
+            const auto label = a_count > 1 ? std::format("Clear Recent ({})", a_count) : std::string("Clear Recent");
+            if (MenuItem(label.c_str())) {
+                std::vector<std::pair<RE::FormID, RE::FormID>> npcs;
+                if (a_count > 1) {
+                    for (const auto& r : a_rows) {
+                        if (g_selected.contains(RowKey(r))) {
+                            npcs.emplace_back(r.ref, r.base);
+                        }
+                    }
+                } else {
+                    npcs.emplace_back(a_row.ref, a_row.base);
+                }
+                Logging::ClearRecent(std::move(npcs));
             }
-            if (IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                SolidTooltip("Shows what this look needs that isn't installed anymore, like hair or textures.\n"
-                             "You'll find the same list under Plugin Status > Warning.");
+            if (IsItemHovered()) {
+                SolidTooltip(a_count > 1 ? "Takes the selected NPCs off this list. Their looks stay as they are." :
+                                           "Takes this NPC off the list. Its look stays as it is.");
             }
         }
 
-        // The right-click menu of a row: Open RaceMenu / Inventory, teleports, Freeze, Reset NPC, Export (items above).
+        // The right-click menu of a row: Open RaceMenu / Inventory, teleports, Freeze, Reset NPC, Export, Clear Recent (items above).
         void DrawRowMenu(const Logging::Row& a_row, const std::vector<Logging::Row>& a_rows)
         {
             if (!BeginSolidPopup("##rowmenu", true)) {  // not see-through
@@ -649,7 +707,7 @@ namespace Menu
             std::vector<RE::FormID> places;  // 'not placed' rows - Teleport to Me places one
             const std::size_t       count = SelectedRows(a_rows, refs, places);
             if (count > 1) {
-                TextColored(kValueBlue, "%zu NPCs selected", count);
+                TextColored(kValueBlue, "%zu NPCs Selected", count);
             } else {
                 TextColored(kValueBlue, "%s", a_row.actor.c_str());
             }
@@ -663,7 +721,7 @@ namespace Menu
                     alive.push_back(r.ref);
                 }
             }
-            TeleportItems(a_row, count, refs, alive, places);
+            TeleportItems(a_row, a_rows, count, refs, alive, places);
             FreezeItem(a_row, a_rows, count);
             Separator();
             if (count > 1) {
@@ -672,32 +730,7 @@ namespace Menu
                 ResetOneItem(a_row);
             }
             ExportItem(a_row, a_rows, count);
-            EndPopup();
-        }
-
-        // The Missing Parts window for the actor of the last "Find Missing Part" (its last scan's list).
-        void DrawMissingWindow()
-        {
-            constexpr const char* kId = "Missing Parts##srmnpcmissing";
-            if (std::exchange(g_openMissing, false)) {
-                OpenPopup(kId);
-            }
-            if (!BeginBox(kId)) {
-                return;
-            }
-            TextColored(kValueBlue, "%s", g_missingRow.actor.c_str());
-            Separator();
-            if (g_missingRow.missing.empty()) {
-                TextColored(kGreen, "Nothing is missing. Everything this look needs is installed.");
-            } else {
-                for (const auto& part : g_missingRow.missing) {
-                    MissingLine(part);
-                }
-                // The white explanation text under the list removed
-            }
-            if (Button("Close")) {
-                CloseCurrentPopup();
-            }
+            ClearRecentItem(a_row, a_rows, count);
             EndPopup();
         }
 
@@ -907,7 +940,7 @@ namespace Menu
                 PopID();
             }
             Separator();
-            if (Button("Reset columns")) {
+            if (Button("Reset Columns")) {
                 DefaultColumns(a_set);
                 SaveColumns(a_set);
             }
@@ -990,7 +1023,7 @@ namespace Menu
                 if (column != 0) {
                     if (BeginDragDropSource(0)) {
                         SetDragDropPayload("SRMNPC_COLUMN", &column, sizeof(column));
-                        Text("Move column: %s", def(column).name);
+                        Text("Move Column: %s", def(column).name);
                         EndDragDropSource();
                     }
                     if (BeginDragDropTarget()) {
@@ -1025,7 +1058,6 @@ namespace Menu
         std::array<std::array<std::set<std::string>, kFilterCount>, 4> g_filters;  // per tab: Scan, Find, Modified, Recent (0.5.43)
         // Values excluded per tab / filter (right-click a value in the drop-down; several allowed)
         std::array<std::array<std::set<std::string>, kFilterCount>, 4> g_excluded;
-        int g_tabNow = 0;  // the Actors tab being drawn (0 Scan, 1 Find, 2 Modified, 3 Recent)
         // Picked + excluded values of
         // every tab in the settings file ("ui" actorFilters, JSON text). Game text is not always UTF-8 (the JSON writer would
         // throw) - each byte outside printable ASCII, and '%', is stored as %XX.
@@ -1100,7 +1132,11 @@ namespace Menu
                                 }
                                 for (const auto& v : (*k)[kTabNames[t]][kFilterNames[f]]) {
                                     if (v.is_string()) {
-                                        (*sets)[t][f].insert(UnescapeValue(v.get<std::string>()));
+                                        auto value = UnescapeValue(v.get<std::string>());
+                                        if (f == kFilterLocation && (value == "not placed" || value == "not loaded")) {
+                                            value = value == "not placed" ? "Not Placed" : "Not Loaded";  // saved before these had capitals
+                                        }
+                                        (*sets)[t][f].insert(std::move(value));
                                     }
                                 }
                             }
@@ -1327,11 +1363,11 @@ namespace Menu
                 // value while several are picked = all of them
                 if (BeginPopupContextItem("##exclude")) {
                     if (isAll) {
-                        if (MenuItem("Include all again", nullptr, false, !excluded.empty())) {
+                        if (MenuItem("Include All Again", nullptr, false, !excluded.empty())) {
                             excluded.clear();
                         }
                     } else if (out) {
-                        if (MenuItem("Include again")) {
+                        if (MenuItem("Include Again")) {
                             excluded.erase(*value);
                         }
                     } else if (current && picks.size() > 1) {
@@ -1378,8 +1414,8 @@ namespace Menu
             auto& excluded = g_excluded[static_cast<std::size_t>(a_tab)];
             if (std::ranges::any_of(filters, [](const std::set<std::string>& a_f) { return !a_f.empty(); }) ||
                 std::ranges::any_of(excluded, [](const std::set<std::string>& a_e) { return !a_e.empty(); })) {
-                NextTo("Clear filters");
-                if (Button("Clear filters")) {
+                NextTo("Clear Filters");
+                if (Button("Clear Filters")) {
                     for (auto& f : filters) {
                         f.clear();
                     }
@@ -1390,10 +1426,10 @@ namespace Menu
             }
             SetNextItemWidth(340.0f);
             auto& search = g_logSearch[static_cast<std::size_t>(a_tab)];
-            InputTextWithHint("##logsearch", "Search NPC, race, ID, location, mod...", search.data(), search.size());
+            InputTextWithHint("##logsearch", "Search NPC, Race, ID, Location, Mod...", search.data(), search.size());
             if (search[0]) {
                 SameLine();
-                if (SmallButton("x##clearlog")) {
+                if (Button("X##clearlog", ImVec2{ GetFrameHeight(), GetFrameHeight() })) {
                     search[0] = '\0';
                 }
             }
@@ -1429,7 +1465,7 @@ namespace Menu
             const auto picked = std::ranges::count_if(a_rows, [](const Logging::Row& r) { return g_selected.contains(RowKey(r)); });
             SameLine();
             AlignTextToFramePadding();
-            TextDisabled("%zu of %zu, %zu selected", shown.size(), a_rows.size(), static_cast<std::size_t>(picked));
+            TextDisabled("%zu of %zu, %zu Selected", shown.size(), a_rows.size(), static_cast<std::size_t>(picked));
             return shown;
         }
 
@@ -1563,7 +1599,7 @@ namespace Menu
                     DrawCell(*r, column);
                     continue;
                 }
-                if (Selectable((r->dead ? r->actor + " (dead)" : r->actor).c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) {
+                if (Selectable((r->dead ? r->actor + " (Dead)" : r->actor).c_str(), selected, ImGuiSelectableFlags_SpanAllColumns)) {
                     ClickRow(a_shown, a_index);
                 }
                 if (IsItemClicked(ImGuiMouseButton_Right) && !selected) {  // right-click on an unselected row: only it
@@ -1674,7 +1710,7 @@ namespace Menu
 
         // Actors > Scan tab (0.4.84; table like Lazy Followers NG's Nearby Actors): scan row, search, the table.
         // Also scanned by itself after a load, on entering a cell and after a reset / session.
-        // The row as in Actor Control - radius bar, "Scan radius", Scan nearby NPCs, Reset
+        // The row as in Actor Control - radius bar, "Scan Radius", Scan Nearby NPCs, Reset
         // (back to 20 m); By Cell is gone.
         void DrawScanTab()
         {
@@ -1684,13 +1720,13 @@ namespace Menu
             if (IsItemHovered()) {
                 SolidTooltip("How far around you to look for NPCs.");
             }
-            NextToWidth(CalcTextSize("Scan radius").x);
+            NextToWidth(CalcTextSize("Scan Radius").x);
             AlignTextToFramePadding();
-            TextUnformatted("Scan radius");
+            TextUnformatted("Scan Radius");
             const bool scanning = Logging::Scanning();
-            NextTo("Scan nearby NPCs");
+            NextTo("Scan Nearby NPCs");
             BeginDisabled(scanning);
-            if (TipButton(scanning ? "Scanning..." : "Scan nearby NPCs",
+            if (TipButton(scanning ? "Scanning..." : "Scan Nearby NPCs",
                     "Finds NPCs around you. It also runs by itself when you load a save,\n"
                     "enter a new area or reset an NPC.")) {
                 Logging::Scan(Logging::Mode::kArea, g_scanMeters);
@@ -1712,7 +1748,7 @@ namespace Menu
             }
             const auto rows = Logging::Rows();
             const auto shown = SearchRows(rows, 0);
-            DrawTable("##actors", rows, shown, scanning ? "Scanning..." : "No NPCs found. Try Scan nearby NPCs.");
+            DrawTable("##actors", rows, shown, scanning ? "Scanning..." : "No NPCs found. Try Scan Nearby NPCs.");
         }
 
         // Actors > Find tab (0.4.212, user: find any actor in Skyrim): every actor reference the game holds, loaded or
@@ -1734,13 +1770,13 @@ namespace Menu
             DrawTable("##findall", rows, shown, scanning ? "Looking..." : "No NPCs found.");
         }
 
-        // The Modified tab's "Revert All" + its Yes / No box and state text. a_count = NPCs on the list.
+        // The Modified tab's "Reset All" + its Yes / No box and state text. a_count = NPCs on the list.
         void RevertAllButton(std::size_t a_count)
         {
-            constexpr const char* kId = "Revert All##srmnpcrevert";
+            constexpr const char* kId = "Reset All##srmnpcresetall";
             const bool            running = Logging::Reverting();
             BeginDisabled(running || a_count == 0 || RealMenu::Active() || Logging::UninstallState() == Logging::Uninstall::kProcessing);
-            if (Button(running ? "Reverting..." : "Revert All")) {
+            if (Button(running ? "Resetting..." : "Reset All")) {
                 OpenPopup(kId);
             }
             EndDisabled();
@@ -1820,7 +1856,7 @@ namespace Menu
                 TextDisabled("(%zu Lazy Follower%s can't be exported)", g_exportFollowers, g_exportFollowers == 1 ? "" : "s");
             }
             AlignTextToFramePadding();
-            Text("Pack name");
+            Text("Pack Name");
             SameLine();
             SetNextItemWidth(300.0f);
             InputTextWithHint("##exportname", "My NPCs", name.data(), name.size());
@@ -1865,7 +1901,7 @@ namespace Menu
             std::string                key;
 
             // Its Status text without the part in brackets.
-            const char* Status() const { return !npc->can ? npc->note.c_str() : npc->edited ? "Replaces your edit" : "Ready"; }
+            const char* Status() const { return !npc->can ? npc->note.c_str() : npc->edited ? "Replaces Your Edit" : "Ready"; }
 
             // A column's text.
             const char* Text(int a_column) const
@@ -1948,7 +1984,7 @@ namespace Menu
             std::ranges::copy_if(a_rows, std::back_inserter(picked), [](const ImportRow& a_r) { return g_importSelected.contains(a_r.key); });
             const auto count = std::ranges::count_if(picked, [](const ImportRow& a_r) { return a_r.npc->can; });
             if (picked.size() > 1) {
-                TextColored(kValueBlue, "%zu NPCs selected", picked.size());
+                TextColored(kValueBlue, "%zu NPCs Selected", picked.size());
             } else {
                 TextColored(kValueBlue, "%s", a_row.npc->name.c_str());
             }
@@ -1963,6 +1999,45 @@ namespace Menu
                 g_deletePackName = a_row.pack->name;
                 g_deletePackCount = a_row.pack->npcs.size();
                 g_openDeletePack = true;
+            }
+            EndPopup();
+        }
+
+        // Send Back's Yes / No box for NPCs with no place to go back to.
+        void DrawRemoveBox()
+        {
+            constexpr const char* kId = "Send Back##srmnpcremove";
+            if (std::exchange(g_openRemove, false)) {
+                OpenPopup(kId);
+            }
+            if (!BeginBox(kId)) {
+                return;
+            }
+            const bool one = g_removeNpcs.size() == 1;
+            if (one) {
+                Text("%s has no place to go back to. Remove this NPC from the game?", g_removeNpcs.front().second.c_str());
+            } else {
+                std::vector<std::string> names;
+                for (const auto& npc : g_removeNpcs) {
+                    names.push_back(npc.second);
+                }
+                Text("These %zu NPCs have no place to go back to: %s", g_removeNpcs.size(), util::FirstNames(names, 5).c_str());
+                Text("Remove them from the game?");
+            }
+            Text(one ? "It's probably a copy from Teleport to Me. If a quest or another mod placed this NPC, pick No." :
+                       "They're probably copies from Teleport to Me. If a quest or another mod placed one of them, pick No.");
+            Text("Any items they carry are gone too. This can't be undone.");
+            if (Button("Yes", YesNoSize())) {
+                std::vector<RE::FormID> refs;
+                for (const auto& npc : g_removeNpcs) {
+                    refs.push_back(npc.first);
+                }
+                Teleport::Remove(refs);
+                CloseCurrentPopup();
+            }
+            SameLine();
+            if (Button("No", YesNoSize())) {
+                CloseCurrentPopup();
             }
             EndPopup();
         }
@@ -2076,16 +2151,16 @@ namespace Menu
                 EndCombo();
             }
             SetNextItemWidth(340.0f);
-            InputTextWithHint("##importsearch", "Search pack, NPC, race, ID, mod...", search.data(), search.size());
+            InputTextWithHint("##importsearch", "Search Pack, NPC, Race, ID, Mod...", search.data(), search.size());
             if (search[0]) {
                 SameLine();
-                if (SmallButton("x##clearimport")) {
+                if (Button("X##clearimport", ImVec2{ GetFrameHeight(), GetFrameHeight() })) {
                     search[0] = '\0';
                 }
             }
             SameLine();
             AlignTextToFramePadding();
-            TextDisabled("%zu of %zu, %zu selected", shown.size(), rows.size(), selected);
+            TextDisabled("%zu of %zu, %zu Selected", shown.size(), rows.size(), selected);
 
             LoadColumns(g_importColumns);
             const auto columns = ShownColumns(g_importColumns);
@@ -2247,9 +2322,9 @@ namespace Menu
                 SolidTooltip("Hides NPCs with common names like Planter or Stormcloak Soldier.\n"
                              "Named NPCs, Lazy Followers and NPCs you've edited always show.");
             }
-            DrawMissingWindow();
             DrawExportBox();
             DrawDeletePackBox();
+            DrawRemoveBox();
             DrawPackState();
             if (!BeginTabBar("##actortabs")) {
                 return;
@@ -2297,7 +2372,7 @@ namespace Menu
                 TextColored(ImVec4{ 0.45f, 0.85f, 0.45f, 1.0f }, "Everything is working. No warnings so far.");
             } else {
                 const auto errors = std::ranges::count_if(rows, [](const Status::Row& r) { return r.error; });
-                TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%zu warning(s) and %zu error(s) so far. See SKSE\\ShowRaceMenuNPC.log for details.",
+                TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%zu Warning(s) and %zu Error(s) so far. See SKSE\\ShowRaceMenuNPC.log for details.",
                     rows.size() - static_cast<std::size_t>(errors), static_cast<std::size_t>(errors));
             }
             // The mods this plugin has its own handling for (green = installed, grey = not: that part does nothing)
@@ -2306,7 +2381,7 @@ namespace Menu
                     if (mod.found) {
                         TextColored(ImVec4{ 0.45f, 0.85f, 0.45f, 1.0f }, "%s", mod.name);
                     } else {
-                        TextDisabled("%s (not installed)", mod.name);
+                        TextDisabled("%s (Not Installed)", mod.name);
                     }
                     if (IsItemHovered()) {
                         SolidTooltip(mod.what);
@@ -2314,7 +2389,7 @@ namespace Menu
                 }
                 // RaceMenu add-ons this plugin does not know (Status::ScanAddons)
                 for (const auto& dll : Status::UnknownAddons()) {
-                    TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%s (unknown RaceMenu add-on)", dll.c_str());
+                    TextColored(ImVec4{ 1.0f, 0.75f, 0.30f, 1.0f }, "%s (Unknown RaceMenu Add-on)", dll.c_str());
                     if (IsItemHovered()) {
                         SolidTooltip("This RaceMenu add-on is new to ShowRaceMenu NPC. When you edit an NPC, it might\n"
                                      "change your own character instead. If it does, please report it.");
@@ -2347,7 +2422,7 @@ namespace Menu
                 for (const auto& n : queued) {
                     names += (names.empty() ? "" : ", ") + n;
                 }
-                TextColored(kValueBlue, "RaceMenu queue (%zu): %s", queued.size(), names.c_str());
+                TextColored(kValueBlue, "RaceMenu Queue (%zu): %s", queued.size(), names.c_str());
                 if (TipButton("Stop RaceMenu Queue", "Skips the NPCs still waiting. If RaceMenu is open now, it stays open.")) {
                     Edit::StopQueue();
                 }
@@ -2399,7 +2474,7 @@ namespace Menu
                 for (const auto& n : held) {
                     names.push_back(HeldBackName(n));
                 }
-                TextColored(kOrange, "Held back after crashes: %s", util::FirstNames(names, 3).c_str());
+                TextColored(kOrange, "Held Back After Crashes: %s", util::FirstNames(names, 3).c_str());
                 if (TipButton("Allow Again", "The game crashed twice in a row while loading these looks, so they're off for now.\n"
                                              "Click to try them again. They come back the next time those NPCs load.\n"
                                              "For your own character, load your save again.\n"
@@ -2455,16 +2530,17 @@ namespace Menu
                     TextColored(kGreen, "Done");
                     SameLine();  // then a game save - made once this window is closed
                     if (Logging::UninstallSaved()) {
-                        TextColored(kGreen, "- game saved");
+                        TextColored(kGreen, "- Game Saved");
                     } else {
-                        TextColored(kOrange, "- saving when you close this window...");
+                        TextColored(kOrange, "- Saves when you close this window...");
                     }
                     if (const auto [files, bytes] = Logging::UninstallDeleted(); files > 0) {
                         SameLine();
-                        TextColored(kGreen, "- %zu files deleted, %.1f MB freed on your drive", files, static_cast<double>(bytes) / (1024.0 * 1024.0));
+                        TextColored(kGreen, "- %zu Files Deleted, %.1f MB Freed", files, static_cast<double>(bytes) / (1024.0 * 1024.0));
                         if (IsItemHovered()) {
                             SolidTooltip("This is the space the files really took up. Windows compresses them,\n"
-                                         "so the size shown in a folder can be much bigger.");
+                                         "so the size shown in a folder can be much bigger.\n"
+                                         "Most of it is slider files for your head mods, not your edits. They're made again when you start the game.");
                         }
                     }
                     if (const auto skipped = Logging::UninstallSkipped(); skipped > 0) {
@@ -2500,11 +2576,13 @@ namespace Menu
             // One reset key (the old 'Reset NPC' key, if set in the file, does the same)
             HotkeyRow("Reset NPC",
                 "Gives the NPC you're looking at its original look back.\n"
-                "Works on Lazy Followers too.",
+                "Works on Lazy Followers too.\n"
+                "In RaceMenu it resets the NPC you're editing: it asks first, then RaceMenu closes and opens again.",
                 Hotkey::Key::kRestore);
             HotkeyRow("Reset Player",
                 "Loaded a preset or changed race and don't like it? This gives your character the look from before.\n"
-                "RaceMenu opens and closes by itself for a few seconds, so don't press anything until it's done.",
+                "RaceMenu opens and closes by itself for a few seconds, so don't press anything until it's done.\n"
+                "Works in your own RaceMenu too: it asks first, and RaceMenu opens again after.",
                 Hotkey::Key::kResetPlayer);
             HotkeyRow("Safe Mode",
                 "Can't load a save? Hold this, then load it. Keep holding until the loading screen shows.\n"
@@ -2518,11 +2596,7 @@ namespace Menu
                 "If you're not looking right at one, it takes the closest NPC in front of you.\n"
                 "Press it again to let the NPC go.",
                 Hotkey::Key::kFreeze);
-            Section("Hotkeys when RaceMenu is Open");  // the in-menu keys under their own heading
-            HotkeyRow("RaceMenu Reset Current Look",  // was "RaceMenu Reset Look"; Default Race/Sex Reset row removed
-                "Puts sex, race and look back to how they were when you opened RaceMenu.\n"
-                "RaceMenu stays open. If you changed race or sex, give it a few seconds.",
-                Hotkey::Key::kRaceReset);
+            Section("Hotkeys When RaceMenu Is Open");  // the in-menu keys under their own heading
             HotkeyRow("RaceMenu Leave",
                 "Undoes everything since you opened RaceMenu, then closes it.\n"
                 "Give it a few seconds and don't press anything until it's done.",
@@ -2543,6 +2617,7 @@ namespace Menu
                 "It goes back on when RaceMenu closes.",
                 Hotkey::Key::kHelmet);
             TextDisabled("Click a button, then press the key you want. Ctrl, Shift and Alt work too. Esc cancels.");
+            TextDisabled("Enter alone doesn't work for the RaceMenu keys, because RaceMenu uses it. Ctrl + Enter is fine.");
         }
 
         SKSEMenuFramework::Model::WindowInterface* g_window = nullptr;  // our own window (AddWindow)

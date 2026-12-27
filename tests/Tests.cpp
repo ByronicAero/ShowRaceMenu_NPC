@@ -8,6 +8,13 @@
 #include "TextUtil.h"
 #include "SkseLog.h"
 #include "EyeMatch.h"
+#include "FaceSliders.h"
+#include "FitsHead.h"
+#include "NifHairTints.h"
+#include "TabSearch.h"
+#include "PartColoursCore.h"
+#include "TintableImage.h"
+#include "HeadTilt.h"
 #include "LookFiles.h"
 #include "MaskImage.h"
 
@@ -69,6 +76,15 @@ static const wchar_t kRussianWide[] = L"\u041B\u0438\u0434\u0438\u044F";
 
 int main()
 {
+    // util::NamesWord
+    CHECK(util::NamesWord("Xina_Nord_UBE 2.0.jslot", "nord"));
+    CHECK(util::NamesWord("XinaNordUBE", "nord"));
+    CHECK(util::NamesWord("My Dark Elf 3", "darkelf"));
+    CHECK(util::NamesWord("DarkElf", "darkelf"));
+    CHECK(!util::NamesWord("Sorceress", "orc"));
+    CHECK(!util::NamesWord("Nordica", "nord"));
+    CHECK(!util::NamesWord("Alia", ""));
+
     // util::IsPosedBone
     CHECK(util::IsPosedBone("NPC COM [COM ]"));
     CHECK(util::IsPosedBone("NPC L Calf [LClf]"));
@@ -76,6 +92,24 @@ int main()
     CHECK(!util::IsPosedBone("CME Neck [Neck]"));
     CHECK(!util::IsPosedBone("NPC L Breast"));
     CHECK(!util::IsPosedBone("WeaponAxe"));
+
+    // util::DynamicNormalSource
+    CHECK(util::DynamicNormalSource("[MDNM]ee0657f::0::textures\\gore\\body\\malehead_msn.dds") == "textures\\gore\\body\\malehead_msn.dds");
+    CHECK(util::DynamicNormalSource("textures\\gore\\body\\malehead_msn.dds").empty());
+    CHECK(util::DynamicNormalSource("[MDNM]").empty() && util::DynamicNormalSource("").empty());
+
+    // util::WithoutAuthorFolders
+    CHECK(util::WithoutAuthorFolders("c:\\program files (x86)\\steam\\skyrim special edition\\data\\textures\\bjorn\\head\\malehead.dds") ==
+          "textures\\bjorn\\head\\malehead.dds");
+    CHECK(util::WithoutAuthorFolders("E:/Games/Skyrim/Data/Textures/!UBE/MSN/Eye_D.dds") == "Textures/!UBE/MSN/Eye_D.dds");
+    CHECK(util::WithoutAuthorFolders("D:\\My Mod\\textures\\a\\b.dds") == "textures\\a\\b.dds");
+    CHECK(util::WithoutAuthorFolders("D:\\textures\\work\\data\\textures\\a\\textures\\b.dds") == "textures\\a\\textures\\b.dds");
+    CHECK(util::WithoutAuthorFolders("\\\\pc\\share\\data\\textures\\a.dds") == "textures\\a.dds");
+    CHECK(util::WithoutAuthorFolders("D:\\work\\a.dds") == "D:\\work\\a.dds");  // no textures folder: left alone
+    CHECK(util::WithoutAuthorFolders("data\\TEXTURES\\Actors\\a.dds") == "data\\TEXTURES\\Actors\\a.dds");
+    CHECK(util::WithoutAuthorFolders("\\textures\\a.dds") == "\\textures\\a.dds");
+    CHECK(util::WithoutAuthorFolders("!UBE\\MSN\\textures\\a.dds") == "!UBE\\MSN\\textures\\a.dds");
+    CHECK(util::WithoutAuthorFolders("").empty());
 
     // util::IsOSkinPath
     CHECK(util::IsOSkinPath("textures\\OSkin\\Pack A\\female\\femalehead.dds"));
@@ -692,6 +726,15 @@ int main()
         CHECK((NeededMods(look, "_Follower.esp_000800", "Replacer.esp") ==
                std::set<std::string>{ "Hair.esp", "Skin.esl", "Race.esm", "Follower.esp", "Replacer.esp" }));
         CHECK(NeededMods(nlohmann::ordered_json(), "_Skyrim.esm_013478", "").empty());
+        // The face file of a look: another NPC's when its preset was put on
+        const std::string bagrak = "Textures\\Actors\\Character\\FaceGenData\\FaceTint\\Skyrim.esm\\00019955.dds";
+        const auto        from = FaceTintOf(bagrak);
+        CHECK(from && from->first == "Skyrim.esm" && from->second == 0x19955);
+        CHECK(!FaceTintOf("Textures\\CharGen\\ShowRaceMenuNPC\\NPC_D32546.dds") && !FaceTintOf("") &&
+              !FaceTintOf("Textures\\Actors\\Character\\FaceGenData\\FaceTint\\..\\00019955.dds") &&
+              !FaceTintOf("Textures\\Actors\\Character\\FaceGenData\\FaceTint\\Skyrim.esm\\0001995z.dds"));
+        const nlohmann::ordered_json worn{ { "srmnpcBakedTint", { { "file", bagrak } } } }, old{ { "srmnpcBakedTint", { { "file", "Textures\\CharGen\\a.dds" } } } };
+        CHECK(EditedFace(worn, "own.dds") == bagrak && EditedFace(old, "own.dds") == "own.dds" && EditedFace(nlohmann::ordered_json(), "own.dds") == "own.dds");
 
         const auto root = fs::temp_directory_path() / "srmnpc_share_test";
         fs::remove_all(root);
@@ -796,6 +839,204 @@ int main()
     CHECK(util::WithoutIniLine("SkinID=A.ec\n  headpartuniqueid=2|x", "HeadPartUniqueID") == "SkinID=A.ec\n");
     CHECK(util::WithoutIniLine("HeadPartUniqueIDs = 1\n\n; HeadPartUniqueID = 2", "HeadPartUniqueID") == "HeadPartUniqueIDs = 1\n\n; HeadPartUniqueID = 2");
     CHECK(util::WithoutIniLine("", "HeadPartUniqueID").empty() && util::WithoutIniLine("HeadPartUniqueID", "HeadPartUniqueID") == "HeadPartUniqueID");
+
+    // HeadTilt: a head that follows its aim slowly (0.3 s behind) in an idle that tilts it
+    {
+        const auto run = [](float a_pose, float a_takes, float& a_tilt) {
+            float correction = 0.0f, head = 0.0f, most = 0.0f;
+            for (int i = 0; i < 80; ++i) {  // 4 seconds
+                head += (correction * a_takes - head) * (0.05f / 0.3f);
+                a_tilt = a_pose + head;
+                most = (std::max)(most, a_pose > 0.0f ? -a_tilt : a_tilt);
+                correction = HeadTilt::Next(correction, a_tilt);
+            }
+            CHECK(most < 0.08f);  // no swing to the other side
+            return correction;
+        };
+        float tilt = 0.0f;
+        for (const float pose : { 0.3f, -0.3f, 0.1f }) {
+            const float correction = run(pose, 1.0f, tilt);
+            CHECK(std::fabs(tilt) < 0.05f && HeadTilt::ForMouse(correction, tilt) == correction);
+        }
+        CHECK(run(0.0f, 1.0f, tilt) == 0.0f);
+        const float useless = run(0.3f, 0.0f, tilt);  // an idle that takes no aim
+        CHECK(std::fabs(useless) <= HeadTilt::kReach && HeadTilt::ForMouse(useless, tilt) == 0.0f);
+        CHECK(std::fabs(run(1.4f, 1.0f, tilt)) < 0.01f);  // lying: left alone
+    }
+
+    // FaceSliders: below / above zero, nothing for unset values, types by number
+    {
+        std::array<float, 19> sliders{};
+        sliders[7] = -0.5f;
+        sliders[8] = 0.3f;
+        sliders[17] = 3.402823466e38f;
+        sliders[18] = 1.0f;
+        const auto morphs = FaceSliders::Morphs(sliders, { 0xFFFFFFFF, 0xFFFFFFFF, 14, 0xFFFFFFFF });
+        CHECK(morphs.size() == 3);
+        CHECK(morphs.size() == 3 && morphs[0].first == "EyesMoveDown" && morphs[0].second == 0.5f && morphs[1].first == "EyesMoveOut");
+        CHECK(morphs.size() == 3 && morphs[2].first == "EyesType14" && morphs[2].second == 1.0f);
+        CHECK(FaceSliders::Morphs({}, { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF }).empty());
+    }
+
+    // FitsHead: a part under the head's skin comes closer by the head's move, one in place already (or a head without the sculpt) does not
+    {
+        struct P
+        {
+            float x, y, z;
+        };
+        std::vector<P> plain, sculpted, moves;
+        for (int i = 0; i < 100; ++i) {
+            plain.push_back({ static_cast<float>(i % 10), static_cast<float>(i / 10), 0.0f });
+            moves.push_back({ 0.0f, 0.0f, 0.4f });
+            sculpted.push_back({ plain.back().x, plain.back().y, 0.4f });
+        }
+        CHECK(FitsHead::Closer(plain, moves, sculpted));
+        CHECK(!FitsHead::Closer(sculpted, moves, sculpted));
+        CHECK(!FitsHead::Closer(plain, moves, plain));
+        CHECK(!FitsHead::Closer(plain, moves, std::vector<P>{}));
+        // Near: the same as going through all points, also for places far outside
+        std::vector<P> head;
+        unsigned       seed = 7;
+        const auto     next = [&seed](float a_range) {
+            seed = seed * 1103515245u + 12345u;
+            return static_cast<float>((seed >> 16) & 0x7FFF) / 32767.0f * a_range;
+        };
+        for (int i = 0; i < 1500; ++i) {
+            head.push_back({ next(16.0f) - 8.0f, next(20.0f), next(24.0f) - 100.0f });
+        }
+        const FitsHead::Near near1(head);
+        bool                 same = true;
+        for (int i = 0; i < 300; ++i) {
+            const P                                        at{ next(40.0f) - 20.0f, next(40.0f) - 10.0f, next(60.0f) - 120.0f };
+            std::vector<std::pair<float, std::size_t>> all;
+            for (std::size_t k = 0; k < head.size(); ++k) {
+                const float x = head[k].x - at.x, y = head[k].y - at.y, z = head[k].z - at.z;
+                all.push_back({ x * x + y * y + z * z, k });
+            }
+            std::ranges::sort(all);
+            const auto four = near1.Nearest<4>(at.x, at.y, at.z);
+            for (std::size_t k = 0; k < 4; ++k) {
+                same = same && std::fabs(four[k].first - all[k].first) < 1e-3f;
+            }
+        }
+        CHECK(same);
+        CHECK(FitsHead::Near(std::vector<P>{}).Nearest<1>(0.0f, 0.0f, 0.0f)[0].first == FLT_MAX);
+        CHECK(near1.Nearest<1>(NAN, 0.0f, 0.0f)[0].first == FLT_MAX);
+    }
+
+    // TabSearch: a typed text that names a tab
+    {
+        CHECK(TabSearch::InName("Eyebrow", "Brow Type") && TabSearch::InName("eyebrows", "Brow Color") && TabSearch::InName("eyeb", "Brow Type"));
+        CHECK(!TabSearch::InName("eye", "Brow Type") && TabSearch::InName("eye", "Eye Color") && !TabSearch::InName("eyebrow", "Eye Color"));
+        CHECK(TabSearch::InName("eyebrow color", "Brow Color") && TabSearch::Names("eyebrows", "BROW") == TabSearch::Match::kWhole);
+        CHECK(TabSearch::LongEnough("bre") && !TabSearch::LongEnough("br ") && !TabSearch::LongEnough(""));
+        using TabSearch::Match;
+        using TabSearch::Names;
+        CHECK(Names("hair", "HAIR") == Match::kWhole && Names("Hair ", "HAIR") == Match::kWhole && Names("colors", "$COLORS") == Match::kWhole);
+        CHECK(Names("Hai", "HAIR") == Match::kStart && Names("color", "$COLORS") == Match::kStart && Names("bod", "BODY PAINT") == Match::kStart);
+        CHECK(Names("paint", "BODY PAINT") == Match::kWord && Names("body 2", "UBE_BODY_2") == Match::kWord && Names("himbo", "HIMBO Morphs") == Match::kWord);
+        CHECK(TabSearch::InName("pos", "Hair Position X") && TabSearch::InName("hair pos", "Hair Position X") && !TabSearch::InName("", "Hair") && !TabSearch::InName("brow", "Hair"));
+        CHECK(Names("ha", "HAIR") == Match::kNone && Names("", "HAIR") == Match::kNone && Names("air", "HAIR") == Match::kNone && Names("hairs", "HAIR") == Match::kNone);
+        CHECK(Names("\xD0\xB2\xD0\xBE\xD0\xBB", "\xD0\x92\xD0\x9E\xD0\x9B\xD0\x9E\xD0\xA1\xD0\xAB") == Match::kStart);  // Russian, capital letters
+    }
+
+    // PartColours: beard / eyebrow colours as text
+    {
+        using namespace PartColours;
+        const Colours both{ 0x0A0B0Cu, 0xFFEEDDu }, beard{ 0x123456u, std::nullopt };
+        CHECK(Line(both) == "0A0B0C|FFEEDD" && FromLine(Line(both)) == both && Line(beard) == "123456|-" && FromLine(Line(beard)) == beard);
+        CHECK(!FromLine("").any() && !FromLine("-|-").any() && !FromText("12345") && !FromText("12345G") && FromText("ffeedd") == 0xFFEEDDu);
+    }
+
+    // TintableImage: a black lash gets the middle grey, what is see-through stays and does not count
+    {
+        std::vector<std::uint8_t> black{ 0, 0, 0, 255, 255, 255, 255, 0 }, brown{ 80, 60, 50, 255 };
+        CHECK(TintableImage::TooDark(TintableImage::Brightness(black)) && !TintableImage::TooDark(TintableImage::Brightness(brown)));
+        TintableImage::Brighten(black);
+        CHECK(black[0] == 128 && black[2] == 128 && black[3] == 255 && black[4] == 255 && black[7] == 0);
+    }
+
+    // Missing parts: "Body Paint", and a blank texture by its name
+    CHECK(util::Capitals("Body paint") == "Body Paint" && util::Capitals("Makeup") == "Makeup" && util::Capitals("") == "");
+    CHECK(util::NamesWord("!BLANK.dds", "blank") && !util::NamesWord("Blanket_01.dds", "blank"));
+
+    // InMeshes: a path with "meshes" in front (Ashe's head) is not looked for in Meshes twice
+    CHECK(util::InMeshes("KL\\Head.tri") == "Meshes\\KL\\Head.tri" && util::InMeshes("meshes\\actors\\Head.tri") == "meshes\\actors\\Head.tri");
+    CHECK(util::InMeshes("Meshes/a.tri") == "Meshes/a.tri" && util::InMeshes("meshesB\\a.tri") == "Meshes\\meshesB\\a.tri" && util::InMeshes("a") == "Meshes\\a");
+
+    // NamesWord: ears in the Facial Hair slot, not beards
+    CHECK(util::NamesWord("NYRCubbiEars", "ears") && util::NamesWord("Nyr\\ears\\GoamsElvenEars.nif", "ears") && !util::NamesWord("HumanBeard04", "ear") &&
+          !util::NamesWord("HD1GoreBeard", "ears"));
+
+    // GlobalLooks::SexFor: a follower made male keeps it, one whose sex the edit left alone goes with Lazy Followers NG
+    CHECK(!GlobalLooks::SexFor(true, false, true) && !GlobalLooks::SexFor(false, false, true));
+    CHECK(GlobalLooks::SexFor(true, true, true) && !GlobalLooks::SexFor(false, true, true) && GlobalLooks::SexFor(true, false, false));
+
+    // GlobalLooks::SexForSave: a follower made male is female in the save, one with an untouched sex stays as it is
+    CHECK(GlobalLooks::SexForSave(false, false, true) && !GlobalLooks::SexForSave(true, true, false));
+    CHECK(GlobalLooks::SexForSave(true, true, true) && GlobalLooks::SexForSave(true, false, false) && !GlobalLooks::SexForSave(false, true, true));
+
+    // HairValueMoves: Hair Positioner values worth putting on a mesh after a load
+    CHECK(util::HairValueMoves("HPOS_C0", 13.62f) && util::HairValueMoves("HPOS_B_C5", -4.0f) && util::HairValueMoves("HPOS_G_0001AB_C7", 1.2f));
+    CHECK(!util::HairValueMoves("HPOS_Present", 1.0f) && !util::HairValueMoves("HPOS_C0", 0.0f) && !util::HairValueMoves("HPOS_C6", 1.0f));
+    CHECK(!util::HairValueMoves("HPOS_C8", 0.0f) && !util::HairValueMoves("HPOS_Pivot", 2.0f) && !util::HairValueMoves("", 1.0f));
+
+    // NifHairTints: a nif with one hair shape (tint 566266) and one eye shape
+    {
+        std::string nif = "Gamebryo File Format, Version 20.2.0.7\n";
+        const auto  put = [](std::string& a_to, auto a_value) { a_to.append(reinterpret_cast<const char*>(&a_value), sizeof(a_value)); };
+        const auto  text = [&](std::string& a_to, std::string_view a_text) {
+            put(a_to, static_cast<std::uint32_t>(a_text.size()));
+            a_to += a_text;
+        };
+        const auto shape = [&](std::uint32_t a_name, std::uint32_t a_shader) {
+            std::string b;
+            put(b, a_name);
+            put(b, std::uint32_t{ 1 });  // one extra data
+            put(b, std::uint32_t{ 9 });
+            b.append(4 + 4 + 52 + 4 + 16 + 4, '\0');
+            put(b, a_shader);
+            return b;
+        };
+        const auto shader = [&](std::uint32_t a_kind) {
+            std::string b;
+            put(b, a_kind);
+            put(b, std::uint32_t{ 0 });
+            put(b, std::uint32_t{ 0 });
+            b.append(88, '\0');
+            for (const float v : { 0.3373f, 0.3843f, 0.4f }) {
+                put(b, v);
+            }
+            return b;
+        };
+        const std::string blocks[] = { shape(0, 1), shader(6), shape(1, 3), shader(16) };
+        put(nif, std::uint32_t{ 0x14020007 });
+        nif += '\1';
+        put(nif, std::uint32_t{ 12 });
+        put(nif, std::uint32_t{ 4 });
+        put(nif, std::uint32_t{ 100 });
+        nif += std::string("\2a\0\0\0", 5);  // author "a", no tools
+        put(nif, std::uint16_t{ 2 });
+        text(nif, "BSDynamicTriShape");
+        text(nif, "BSLightingShaderProperty");
+        for (const std::uint16_t type : { 0, 1, 0, 1 }) {
+            put(nif, type);
+        }
+        for (const auto& b : blocks) {
+            put(nif, static_cast<std::uint32_t>(b.size()));
+        }
+        put(nif, std::uint32_t{ 2 });
+        put(nif, std::uint32_t{ 6 });
+        text(nif, "0Hair2");
+        text(nif, "Eyes");
+        put(nif, std::uint32_t{ 0 });
+        for (const auto& b : blocks) {
+            nif += b;
+        }
+        const auto tints = NifHairTints::Read(nif);
+        CHECK(tints && tints->size() == 1 && tints->contains("0Hair2") && tints->at("0Hair2") == 0x566266);
+        CHECK(!NifHairTints::Read(std::string_view(nif).substr(0, nif.size() - 20)) && !NifHairTints::Read("") && !NifHairTints::Read("Gamebryo"));
+    }
 
     // AnsiExact: the log file check
     CHECK(AnsiExact(L"C:\\Users\\Me\\Documents"));

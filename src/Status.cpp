@@ -26,11 +26,12 @@ namespace Status
         std::vector<std::string> g_addons;      // unknown RaceMenu add-on DLLs (file names)
 
         // DLLs that use RaceSexMenu and are handled (or checked and not needed for NPCs), lower case.
-        constexpr std::array<std::string_view, 10> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
+        constexpr std::array<std::string_view, 11> kKnownAddons{ "skee64.dll", "showracemenunpc.dll", "muerinrace.dll",
             "fuck-race.dll", "fuck.dll", "hairpositioner.dll", "lazyfollowersng.dll",
             "showracemenu-ng.dll",  // player-only race change fixes (skills / level), not needed for NPCs (handoff 2026-11-20)
             "skeecosaveloadcrashfix.dll",
-            "lifecast.dll" };  // paused during an NPC session (AddOns.cpp)
+            "lifecast.dll",  // paused during an NPC session (AddOns.cpp)
+            "mudynamicnormalmap.dll" };  // makes its maps per actor; its face map is kept (RealMenu.cpp DynamicNormalOf)
 
         using util::Lower;  // shared: include/Util.h
 
@@ -175,6 +176,7 @@ namespace Status
             { { "High Poly Head", "head part swaps and preset head parts work with High Poly Head" }, nullptr, "High Poly Head.esm" },
             { { "Lazy Followers NG", "its Lazy Followers preset is saved and reset (Reset NPC)" }, L"LazyFollowersNG.dll", nullptr },
             { { "Mu Skeleton Editor", "MuSE bone settings are taken off and put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
+            { { "Mu Dynamic NormalMap", "its normal maps stay on faces and bodies when you edit an NPC" }, L"MuDynamicNormalMap.dll", nullptr },
             // Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons work on the NPC" }, L"FUCK.dll", nullptr },
             { { "Lifecast", "stays closed while you edit an NPC (it can only edit you) - you get the normal RaceMenu there" }, L"Lifecast.dll", nullptr },

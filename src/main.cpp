@@ -12,6 +12,7 @@
 #include "LookPack.h"
 #include "PluginLooks.h"
 #include "Probe.h"
+#include "RaceList.h"
 #include "RaceSwitch.h"
 #include "RealMenu.h"
 #include "Skee.h"
@@ -92,6 +93,7 @@ namespace
             SafeStep("LookGuard::Startup", [] { LookGuard::Startup(); });  // saved looks a crash interrupted - before any goes on
             SafeStep("Edit::Install", [] { Edit::Install(); });
             SafeStep("Probe::Install", [] { Probe::Install(); });
+            SafeStep("RaceList::Install", [] { RaceList::Install(); });
             SafeStep("RealMenu::Install", [] { RealMenu::Install(); });
             SafeStep("RealMenu::FillMissingMorphs", [] { RealMenu::FillMissingMorphs(); });  // face sliders on replacer head parts without their .tri
             SafeStep("RealMenu::FillMissingMeshes", [] { RealMenu::FillMissingMeshes(); });  // head parts whose mesh is not installed (Chooey's Eudora)
@@ -138,6 +140,7 @@ namespace
             // the player's face material still holds the previous game's freed tint texture
             SafeStep("SkinTrace::LogPlayer", [&] { SkinTrace::LogPlayer("at load (before RaceMenu's reload)", false); });
             SafeStep("RealMenu::GuardTintTypes", [&] { RealMenu::GuardTintTypes("at load"); });  // before RaceMenu.psc's OnGameReload -> LoadDefaults, if it runs later
+            SafeStep("RealMenu::PlayerColoursAtLoad", [] { RealMenu::PlayerColoursAtLoad(); });  // after the guard: it reads the same copy
             SafeStep("SkinTrace::PlayerAfterLoad", [] { SkinTrace::PlayerAfterLoad(); });
             SafeStep("Logging::RescanSoon", [&] { Logging::RescanSoon(2000); });  // Logging page lists for this save
             SafeStep("RealMenu::OwnLooksAfterLoad", [] { RealMenu::OwnLooksAfterLoad(); });  // own looks the 3D-loaded event missed

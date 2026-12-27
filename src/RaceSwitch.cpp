@@ -22,10 +22,13 @@
 #include "LookPack.h"
 #include "LookPackCore.h"
 #include "Papyrus.h"
+#include "PartColours.h"
 #include "Probe.h"
+#include "RaceList.h"
 #include "RealMenu.h"
 #include "Skee.h"
 #include "Status.h"
+#include "Teleport.h"
 #include "SkinTrace.h"
 
 #include <MinHook.h>
@@ -542,7 +545,7 @@ namespace RaceSwitch
             int                   ticket = 0;
             std::set<std::string> nodes;
             bool                  known = false;  // the new race has a saved look: its own sizes go on instead
-            bool                  start = false;  // that look is its start look (Reset Current Look)
+            bool                  start = false;  // that look is its start look (Leave)
             std::int64_t          until = 0;      // NowMs
         };
         std::optional<OldBones> g_oldBones;  // g_lock
@@ -1450,7 +1453,8 @@ namespace RaceSwitch
             auto base = a_actor ? a_actor->GetActorBase() : nullptr;
             auto race = a_actor ? a_actor->GetRace() : nullptr;
             auto face = base && race ? race->faceRelatedData[base->GetSex() == RE::SEX::kFemale ? RE::SEX::kFemale : RE::SEX::kMale] : nullptr;
-            if (!face || !face->faceDetailsTextureSets) {
+            const bool none = RealMenu::NoFaceSetOn(base, race);  // the race has no set at all: any is wrong
+            if (!face || (!face->faceDetailsTextureSets && !none)) {
                 return;
             }
             try {
@@ -1468,8 +1472,8 @@ namespace RaceSwitch
                         set = data->LookupForm<RE::BGSTextureSet>(RealMenu::LocalIdIn(text.substr(0, bar), id), text.substr(0, bar));
                     }
                 }
-                const auto& sets = *face->faceDetailsTextureSets;
-                if (set && std::find(sets.begin(), sets.end(), set) != sets.end()) {
+                const auto sets = face->faceDetailsTextureSets;
+                if (set && !none && std::find(sets->begin(), sets->end(), set) != sets->end()) {
                     return;  // one of her race's
                 }
                 root["actor"].erase("headTexture");
@@ -1558,6 +1562,16 @@ namespace RaceSwitch
                 // (UBE return 2026-11-19 11:32: 12 -> 2 visible, DDDDDD) - that reload keeps them now
                 RealMenu::GuardPlayerReloads(2500);
                 logger::info("RaceSwitch: {} look put back ({})", KeyText(a_key), FileTints(file));
+                if (!actor->IsPlayerRef()) {
+                    std::vector<RE::BGSHeadPart*> parts;
+                    {
+                        std::lock_guard lock(g_lock);
+                        if (const auto it = g_heads.find(a_key); it != g_heads.end()) {
+                            parts = it->second.parts;
+                        }
+                    }
+                    RealMenu::PutBackLeftOutParts(actor.get(), parts);  // before the rebuild that comes with the load
+                }
                 TraceTints("right after its look was loaded");
                 TraceTintsLater("1.5 s after its look was loaded", 1500);
                 TraceTintsLater("4 s after its look was loaded", 4000);
@@ -2639,10 +2653,13 @@ namespace RaceSwitch
                     pending ? " - a look is still being put back" : "");
                 return;
             }
+            // an Erin follower's Erin preset comes 1.5 s after it, with a new head
+            RealMenu::HoldMenu(!a_actor->IsPlayerRef() && IsErinRace(now->race) ? 2400 : 1000, a_what);
+            PartColours::Put(a_actor->GetActorBase(), {});  // like the hair colour: the look of the new race + sex brings its own
             RealMenu::TintsFollowRace(a_what);
             int  ticket = 0;
             bool known = false;
-            bool start = false;  // Reset Current Look made this change: its start look goes on instead of its last one
+            bool start = false;  // Leave made this change: its start look goes on instead of its last one
             {
                 std::lock_guard lock(g_lock);
                 start = g_resetTo && *g_resetTo == *now && g_startSaved.contains(*now);
@@ -2838,6 +2855,7 @@ namespace RaceSwitch
             static void Thunk(void* a_args)
             {
                 RealMenu::HoldMenuCamera(4000);  // its reload's camera move keeps the zoom
+                RealMenu::KeepFaceEmpty("race change");  // UBE races start with it
                 AroundChange(Original, a_args, "race change");
             }
             static inline void (*Original)(void*) = nullptr;
@@ -2854,6 +2872,7 @@ namespace RaceSwitch
                     return;
                 }
                 RealMenu::HoldMenuCamera(4000);  // its reload's camera move keeps the zoom
+                RealMenu::KeepFaceEmpty("sex change");
                 AroundChange(Original, a_args, "sex change");
             }
             static inline void (*Original)(void*) = nullptr;
@@ -3108,6 +3127,7 @@ namespace RaceSwitch
 
         constexpr std::uint32_t kPlayerLookRecord = 'PLLK';  // what a replacer's preset gave the player (RealMenu::PlayerLookForSave)
 
+        constexpr std::uint32_t kPartColourRecord = 'PLBC';  // the player's own beard / eyebrow colour (RealMenu::PlayerPartColoursForSave)
         constexpr std::uint32_t kOwnFaceRecord = 'PLOF';  // the player's own look from before an NPC's preset (RealMenu::OwnFaceForSave): size, packed text
 
         // Every own look file now (path as "Data/..." with '/').
@@ -3341,6 +3361,10 @@ namespace RaceSwitch
                 !look.empty() && (!a_intfc->OpenRecord(kPlayerLookRecord, kFileVersion) || !WriteText(a_intfc, look))) {
                 logger::warn("RaceSwitch: the preset look of your character was not fully written to this save");
             }
+            if (const auto colours = RealMenu::PlayerPartColoursForSave();
+                !colours.empty() && (!a_intfc->OpenRecord(kPartColourRecord, kFileVersion) || !WriteText(a_intfc, colours))) {
+                logger::warn("RaceSwitch: your beard / eyebrow colour was not written to this save");
+            }
             if (const auto face = RealMenu::OwnFaceForSave(); !face.empty()) {
                 const auto packed = Pack(face);
                 const auto size = packed.empty() ? 0u : static_cast<std::uint32_t>(face.size());  // 0 = not packed
@@ -3348,6 +3372,7 @@ namespace RaceSwitch
                     logger::warn("RaceSwitch: your character's own look (for Reset Player) was not fully written to this save");
                 }
             }
+            Teleport::OnSave(a_intfc);
             HairPos::OnSave(a_intfc);  // the player's real Hair Positioner values if saved inside a swap
         }
 
@@ -3363,6 +3388,10 @@ namespace RaceSwitch
             std::map<std::string, std::string>      files;
             std::map<std::string, ColourStore::Ref> named;  // paths as the save has them
             while (a_intfc->GetNextRecordInfo(type, version, length)) {
+                if (type == Teleport::kPlacedRecord) {
+                    Teleport::OnLoadRecord(a_intfc);
+                    continue;
+                }
                 if (type == HairPos::kRepairRecord) {
                     HairPos::OnLoadRecord(a_intfc, version);
                     continue;
@@ -3370,6 +3399,12 @@ namespace RaceSwitch
                 if (type == kPlayerLookRecord && version == kFileVersion) {
                     if (std::string look; ReadText(a_intfc, look, length)) {
                         RealMenu::PlayerLookFromSave(look);
+                    }
+                    continue;
+                }
+                if (type == kPartColourRecord && version == kFileVersion) {
+                    if (std::string colours; ReadText(a_intfc, colours, length)) {
+                        RealMenu::PlayerPartColoursFromSave(colours);
                     }
                     continue;
                 }
@@ -3497,8 +3532,10 @@ namespace RaceSwitch
         // New game / before a load: no old kept races.
         void OnGameRevert(SKSE::SerializationInterface*)
         {
+            Teleport::OnRevert();
             RealMenu::PlayerLookFromSave("");
             RealMenu::OwnFaceFromSave("");
+            RealMenu::PlayerPartColoursFromSave("");
             GlobalLooks::GameStarts();
             g_followerFiles.clear();
             std::lock_guard lock(g_lock);
@@ -3775,7 +3812,7 @@ namespace RaceSwitch
 
     namespace
     {
-        // Reset Current Look / Leave on the player's own Erin: ErinRace's extra data (skin texture, extra colours, eyes - an extra preset
+        // Leave on the player's own Erin: ErinRace's extra data (skin texture, extra colours, eyes - an extra preset
         // .ini) as it was at the start, if another extra preset changed it. After RaceMenu's reload of the look, before Leave closes the menu.
         void StartErinLater(const Key& a_key, int a_ticket)
         {
@@ -4056,7 +4093,7 @@ namespace RaceSwitch
             if (const auto own = RealMenu::OwnRaceSex(actor->GetActorBase()); own && own->first == key->race && own->second == key->female) {
                 logger::info("RaceSwitch: RaceMenu Default Race/Sex Reset - {} is its own race + sex: its plugin look is its default, nothing changed",
                     KeyText(*key));
-                RE::DebugNotification("ShowRaceMenu NPC: already on its own race and sex. Use Reset Current Look to undo edits");
+                RE::DebugNotification("ShowRaceMenu NPC: already on its own race and sex");
                 return;
             }
         }
@@ -4106,6 +4143,7 @@ namespace RaceSwitch
             for (const auto& p : a_params) {
                 args[1].PushBack(p);
             }
+            const RealMenu::OwnMenuCall own;
             return delegate.Invoke("call", nullptr, args, 2);
         }
 
@@ -4166,6 +4204,9 @@ namespace RaceSwitch
         // list entry 0's race is that race for the one call, then put back. UI thread. False = no menu / list.
         bool ChangeRaceThroughMenu(RE::FormID a_race, std::string_view a_why)
         {
+            if (MenuRaceIndex(a_race) < 0) {
+                RaceList::Add(RE::TESForm::LookupByID<RE::TESRace>(a_race));  // a preset's: its NPC mod's own race
+            }
             if (const int index = MenuRaceIndex(a_race); index >= 0) {
                 logger::info("RaceSwitch: {} - race back to {:08X} (list index {})", a_why, a_race, index);
                 MarkRaceInList(index);
@@ -4206,10 +4247,8 @@ namespace RaceSwitch
         // UI thread: RaceMenu closed like Done, with the actor's own name and no name box. a_what: log text.
         bool CloseByName(std::string_view a_what)
         {
-            auto              actor = Target();
-            auto              base = actor ? actor->GetActorBase() : nullptr;
-            const char*       own = base ? base->GetFullName() : nullptr;
-            const std::string name = own && own[0] ? own : (actor ? actor->GetDisplayFullName() : "");
+            const RealMenu::NameToClose close(Target().get());
+            const std::string&          name = close.name;
             if (name.empty()) {
                 logger::warn("RaceSwitch: {} - no name to close the menu with", a_what);
                 return false;
@@ -4223,11 +4262,9 @@ namespace RaceSwitch
 
         // Leave and undo, one step: sex back -> race back -> the start look -> close (the game's ChangeName with the
         // actor's own name = the end of Done without the name box). Each step waits for the one before.
-        // a_close false = the same steps
-        // without the close (RaceMenu Reset Look).
-        void UndoStep(int a_undo, bool a_close)
+        void UndoStep(int a_undo)
         {
-            const char* what = a_close ? "Leave and undo" : "Reset Look";
+            constexpr const char* what = "Leave and undo";
             auto       actor = Target();
             const auto now = KeyOf(actor.get());
             std::optional<Key> open;
@@ -4266,8 +4303,8 @@ namespace RaceSwitch
                 }
                 if (!onItsWay) {
                     // the race change after a sex change (the player: before the sex change's own look load starts), or a try that did nothing
-                    UndoStepLater(!last && actor->IsPlayerRef() ? 200 : 1500, a_undo, [a_undo, a_close]() { UndoStep(a_undo, a_close); });
-                } else if (a_close) {
+                    UndoStepLater(!last && actor->IsPlayerRef() ? 200 : 1500, a_undo, [a_undo]() { UndoStep(a_undo); });
+                } else {
                     UndoStepLater(2300, a_undo, [a_undo]() {  // its look load (0.3 s) and what follows it
                         g_undoing = true;
                         if (!CloseByName("Leave and undo")) {
@@ -4279,10 +4316,6 @@ namespace RaceSwitch
             }
             // same race + sex as at the start: its start look, then close
             ResetRaceLook();
-            if (!a_close) {
-                logger::info("RaceSwitch: Reset Look - back to its look at the menu's open (race + sex + look)");
-                return;
-            }
             UndoStepLater(2000, a_undo, [a_undo]() {
                 g_undoing = true;
                 if (!CloseByName("Leave and undo")) {
@@ -5005,6 +5038,17 @@ namespace RaceSwitch
         MoveUndo(1);
     }
 
+    bool UndoRunning()
+    {
+        return g_undoBusy.load();
+    }
+
+    bool LookOnItsWay()
+    {
+        std::lock_guard lock(g_lock);
+        return g_pending.has_value();
+    }
+
     bool TakeLeftByUndo()
     {
         return g_leftByUndo.exchange(false);
@@ -5014,7 +5058,7 @@ namespace RaceSwitch
     {
         // One step of SwitchThen: what is still different is changed, then the next step looks again.
         // a_ref: the actor it started on - the menu opened on another one meanwhile stops it.
-        void SwitchStep(int a_run, RE::FormID a_ref, RE::FormID a_race, bool a_female, int a_tries, Pace a_pace, std::function<void(bool)> a_done)
+        void SwitchStep(int a_run, RE::FormID a_ref, RE::FormID a_race, bool a_female, int a_tries, Pace a_pace, std::function<void(bool)> a_done, int a_waits = 0)
         {
             auto       actor = Target();
             const auto now = KeyOf(actor.get());
@@ -5025,6 +5069,18 @@ namespace RaceSwitch
             const bool sex = now->female != a_female;
             const bool race = now->race != a_race;
             if (!sex && !race) {
+                // The panel sends a loaded look's colours 0.5 s after it, and drops those of a look loaded before that is through: the
+                // look of the race change has to be on and through first, or the preset's hair colour never comes
+                if ((LookOnItsWay() || RealMenu::PanelReloading()) && a_waits < 50) {  // 5 s
+                    UndoStepLater(100, a_run, [a_run, a_ref, a_race, a_female, a_tries, a_pace, a_waits, a_done = std::move(a_done)]() {
+                        SwitchStep(a_run, a_ref, a_race, a_female, a_tries, a_pace, a_done, a_waits + 1);
+                    });
+                    return;
+                }
+                if (a_waits > 0) {
+                    logger::info("RaceSwitch: switch for a preset - waited {} more ms for the look of the race change{}", a_waits * 100,
+                        a_waits >= 50 ? ", it is still not through" : "");
+                }
                 a_done(true);
                 return;
             }
@@ -5061,11 +5117,49 @@ namespace RaceSwitch
         CloseByName(a_what);
     }
 
-    void LeaveAndUndo()
+    void StartFromNow()
+    {
+        std::vector<UndoEntry> old;
+        int                    ticket = 0;
+        {
+            std::lock_guard lock(g_lock);
+            ticket = ++g_ticket;
+            old.swap(g_undo);
+            g_undoAt = 0;
+            g_undoOpen.reset();
+            ++g_editTick;
+            g_saved.clear();
+            g_pending.reset();
+            g_startSaved.clear();
+            g_startScales.clear();
+            g_startPositions.clear();
+            g_startHeads.clear();
+            g_startErin.clear();
+            g_resetTo.reset();
+            g_openKey.reset();
+        }
+        for (const auto& entry : old) {
+            DropFiles(entry);
+        }
+        StartLookLater(std::nullopt, ticket, 300, "after Reset Player");
+    }
+
+    bool CloseWithoutSaving()
+    {
+        ++g_undoRun;  // a switch or undo still on its way stops
+        g_undoing = true;
+        if (!CloseByName("Reset in RaceMenu")) {
+            g_undoing = false;
+            return false;
+        }
+        return true;
+    }
+
+    bool LeaveAndUndo()
     {
         auto ui = RE::UI::GetSingleton();
         if (!ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-            return;
+            return false;
         }
         bool ready = false;
         {
@@ -5075,32 +5169,12 @@ namespace RaceSwitch
         if (!ready) {
             logger::info("RaceSwitch: Leave and undo - no start look yet (wait 2 s after opening)");
             RE::DebugNotification("ShowRaceMenu NPC: nothing to undo yet");
-            return;
+            return false;
         }
         const int undo = ++g_undoRun;
         logger::info("RaceSwitch: Leave and undo started");
-        UndoStep(undo, true);
-    }
-
-    void ResetToStartLook()
-    {
-        auto ui = RE::UI::GetSingleton();
-        if (!ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-            return;
-        }
-        bool ready = false;
-        {
-            std::lock_guard lock(g_lock);
-            ready = g_openKey && g_startSaved.contains(*g_openKey);
-        }
-        if (!ready) {
-            logger::info("RaceSwitch: Reset Look - no start look yet (wait 2 s after opening)");
-            RE::DebugNotification("ShowRaceMenu NPC: nothing to reset yet");
-            return;
-        }
-        const int undo = ++g_undoRun;
-        logger::info("RaceSwitch: Reset Look started (back to its look at the menu's open)");
-        UndoStep(undo, false);
+        UndoStep(undo);
+        return true;
     }
 
     void ResetTng(RE::Actor* a_actor)
@@ -6022,11 +6096,27 @@ namespace RaceSwitch
         };
         std::unordered_map<RE::FormID, CarriedSkin> g_carried;  // under g_skinLock
 
+        // a_npc wears what a preset gave it: that skin itself, or the copy of it The New Gentleman made (all its pieces, a genital
+        // piece added, put on the record in its place while the body is built). The caller holds g_skinLock.
+        bool WearsCarried(RE::TESNPC* a_npc, const CarriedSkin& a_carried)
+        {
+            const auto now = a_npc->skin;
+            if (!a_carried.on || now == a_carried.worn) {
+                return a_carried.on;
+            }
+            if (!now || now == a_carried.under || !(static_cast<std::uint32_t>(now->GetSlotMask()) & (1u << 22))) {
+                return false;
+            }
+            return !a_carried.worn || std::ranges::all_of(a_carried.worn->armorAddons, [&](const auto* a_piece) {
+                return std::ranges::find(now->armorAddons, a_piece) != now->armorAddons.end();
+            });
+        }
+
         // Its record skin, never the one of a preset (the caller holds g_skinLock).
         RE::TESObjectARMO* RecordSkin(RE::TESNPC* a_npc)
         {
             const auto it = g_carried.find(a_npc->GetFormID());
-            return it != g_carried.end() && it->second.on && a_npc->skin == it->second.worn ? it->second.under : a_npc->skin;
+            return it != g_carried.end() && WearsCarried(a_npc, it->second) ? it->second.under : a_npc->skin;
         }
 
         // The slots of a skin's pieces that show on a_race.
@@ -6071,7 +6161,7 @@ namespace RaceSwitch
         void CarriedOff(RE::TESNPC* a_npc)
         {
             if (const auto it = g_carried.find(a_npc->GetFormID()); it != g_carried.end()) {
-                if (it->second.on && a_npc->skin == it->second.worn) {
+                if (WearsCarried(a_npc, it->second)) {
                     a_npc->skin = it->second.under;
                 }
                 it->second.on = false;
@@ -6192,7 +6282,11 @@ namespace RaceSwitch
             return false;
         }
         const bool fits = SkinFits(own, race);
-        const bool sibling = SiblingWithSkin(plugin, race, own);
+        // A skin of a plugin whose looks are made for one NPC each (Redguarddiaspora): on "Breton DZ" that NPC gets the race's own
+        // face, and the skin does not match it. Kept only on its own race and its vampires (the same name).
+        const auto file = own->GetFile(0);
+        const bool fitted = file && _stricmp(std::string(file->GetFilename()).c_str(), "RedguarddiasporaRefinedSeries.esp") == 0;
+        const bool sibling = SiblingWithSkin(plugin, race, own) && (!fitted || LowName(plugin) == LowName(race));
         const bool want = fits && (race == plugin || sibling || !plugin);
         if (want && kept != g_skinKept.end() && !base->skin) {
             base->skin = own;
@@ -6387,7 +6481,7 @@ namespace RaceSwitch
     {
         std::lock_guard guard(g_skinLock);
         for (const auto& [id, carried] : g_carried) {
-            if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id); npc && carried.on && npc->skin == carried.worn) {
+            if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id); npc && WearsCarried(npc, carried)) {
                 npc->skin = carried.under;
             }
         }

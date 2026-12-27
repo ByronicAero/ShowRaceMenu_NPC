@@ -86,6 +86,35 @@ namespace SharePack
                util::Lower(a_name).ends_with(a_ending);
     }
 
+    // The FaceGen colours file a_path names: its plugin and the NPC's ID in it. None for any other file (a pack's text is not trusted).
+    inline std::optional<std::pair<std::string, std::uint32_t>> FaceTintOf(const std::string& a_path)
+    {
+        constexpr std::string_view kFolder = "textures\\actors\\character\\facegendata\\facetint\\";
+        auto                       low = util::Lower(a_path);
+        std::ranges::replace(low, '/', '\\');
+        if (!low.starts_with(kFolder) || low.find("..") != std::string::npos) {
+            return std::nullopt;
+        }
+        const auto cut = low.find('\\', kFolder.size());
+        const auto file = cut != std::string::npos ? low.substr(cut + 1) : std::string();
+        if (cut == kFolder.size() || file.size() != 12 || !file.ends_with(".dds") || file.find_first_not_of("0123456789abcdef") != 8) {
+            return std::nullopt;
+        }
+        return std::pair{ a_path.substr(kFolder.size(), cut - kFolder.size()), static_cast<std::uint32_t>(std::stoul(file.substr(0, 8), nullptr, 16)) };
+    }
+
+    // The face file the colours of a look were edited on: another NPC's when its preset was put on, else a_own (the NPC's).
+    inline std::string EditedFace(const nlohmann::ordered_json& a_look, const std::string& a_own)
+    {
+        if (a_look.is_object() && a_look.contains("srmnpcBakedTint") && a_look["srmnpcBakedTint"].is_object()) {
+            const auto& baked = a_look["srmnpcBakedTint"];
+            if (baked.contains("file") && baked["file"].is_string() && FaceTintOf(baked["file"].get<std::string>())) {
+                return baked["file"].get<std::string>();
+            }
+        }
+        return a_own;
+    }
+
     inline const char* Text(Colours a_colours) { return a_colours == Colours::kFile ? "file" : a_colours == Colours::kDraw ? "draw" : "face"; }
 
     // Text of any code page as JSON takes it (UTF-8): kept when it is UTF-8, else converted from the Windows code page.

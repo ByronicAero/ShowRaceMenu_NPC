@@ -1,0 +1,430 @@
+// BeardBrowColours - "Facial Hair Color" (Hair tab) and "Brow Color" (Brow tab) in RaceMenu (player + NPC), and where the picked colours
+// are kept. Both follow Hair Color until one is picked. The colouring itself: PartColours.
+//   panel   one slider each right below its part: 0 = the hair's colour, 1 and up = the hair colours of the race as in Hair Color's own
+//           slider, with RaceMenu's colour square + picker. The panel takes an entry as a
+//           coloured one when it answers hasColor / isColorEnabled and has a tint type; ours are numbers RaceMenu does not use, so the
+//           picked colour comes back as RSM_TintColorChange with that number (ModEventFilter -> PartColourEvent).
+//   looks   "srmnpcPartColors" in the NPC's look file, race / sex looks, undo steps and presets. A look without it: the hair's colour.
+//   player  in the save, a record of its own (RaceSwitch)
+
+#include "Internal.h"
+
+namespace RealMenu
+{
+    namespace
+    {
+        constexpr const char* kPartColours = "srmnpcPartColors";
+
+        // One of the two entries.
+        struct Entry
+        {
+            const char*           label;
+            int                   tab;       // RaceMenu's tab: HAIR 256, BROW 64
+            const char*           callback;
+            const char*           edit;      // name of its undo step
+            int                   tintType;  // RaceMenu's own go up to 259
+            PartColours::Colour   PartColours::Colours::*colour;
+        };
+
+        constexpr std::array<Entry, 2> kEntries{ { { "Facial Hair Color", 256, "SRMNPC_BeardColor", "RSM_BeardColorChange", 300, &PartColours::Colours::beard },
+            { "Brow Color", 64, "SRMNPC_BrowColor", "RSM_BrowColorChange", 301, &PartColours::Colours::brows } } };
+
+        std::atomic<bool>    g_entriesShown{ false };
+        std::string          g_entriesState;  // UI thread: what the entries show now
+        std::mutex           g_atOpenLock;
+        PartColours::Colours g_atOpen;        // as RaceMenu opened
+
+        // Answers "yes" / "no" for the panel (hasColor, isColorEnabled / hasGlow).
+        class Answer : public RE::GFxFunctionHandler
+        {
+        public:
+            explicit Answer(bool a_yes) :
+                _yes(a_yes) {}
+
+            void Call(Params& a_params) override
+            {
+                if (a_params.retVal) {
+                    a_params.retVal->SetBoolean(_yes);
+                }
+            }
+
+        private:
+            const bool _yes;
+        };
+
+        // The hair colour a_actor has now, 0xRRGGBB.
+        std::uint32_t HairNow(RE::Actor* a_actor)
+        {
+            const auto base = a_actor->GetActorBase();
+            const auto form = base && base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
+            if (form) {
+                return static_cast<std::uint32_t>(form->color.red) << 16 | static_cast<std::uint32_t>(form->color.green) << 8 | form->color.blue;
+            }
+            return ShownHairColor(a_actor).value_or(0);
+        }
+
+        // The hair colours of a_actor's race + sex, in the order of the Hair Color slider.
+        std::vector<std::uint32_t> RaceHairColours(RE::Actor* a_actor)
+        {
+            std::vector<std::uint32_t> out;
+            const auto                 base = a_actor->GetActorBase();
+            const auto                 race = a_actor->GetRace();
+            const auto                 face = base && race ? race->faceRelatedData[base->IsFemale() ? RE::SEXES::kFemale : RE::SEXES::kMale] : nullptr;
+            if (face && face->availableHairColors) {
+                for (const auto form : *face->availableHairColors) {
+                    if (form) {
+                        out.push_back(static_cast<std::uint32_t>(form->color.red) << 16 | static_cast<std::uint32_t>(form->color.green) << 8 | form->color.blue);
+                    }
+                }
+            }
+            return out;
+        }
+
+        // The slider value of a_colour: its place in a_list, or the nearest one's (from the picker). a_now stays if it is right already.
+        int SliderValue(const PartColours::Colour& a_colour, const std::vector<std::uint32_t>& a_list, int a_now)
+        {
+            if (!a_colour) {
+                return 0;
+            }
+            if (a_now >= 1 && a_now <= static_cast<int>(a_list.size()) && a_list[a_now - 1] == *a_colour) {
+                return a_now;
+            }
+            int best = 1, least = INT_MAX;
+            for (std::size_t i = 0; i < a_list.size(); ++i) {
+                int away = 0;
+                for (const int shift : { 0, 8, 16 }) {
+                    const int d = static_cast<int>((a_list[i] >> shift) & 0xFF) - static_cast<int>((*a_colour >> shift) & 0xFF);
+                    away += d * d;
+                }
+                if (away < least) {
+                    least = away;
+                    best = static_cast<int>(i) + 1;
+                }
+            }
+            return best;
+        }
+
+        // The panel's list and its entries. False: no menu.
+        bool PanelList(RE::GFxValue& a_list, RE::GFxValue& a_entries)
+        {
+            const auto ui = RE::UI::GetSingleton();
+            const auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+            const auto movie = menu ? menu->uiMovie : nullptr;
+            return movie && movie->GetVariable(&a_list, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance.itemList") && a_list.IsObject() &&
+                   a_list.GetMember("entryList", &a_entries) && a_entries.IsArray();
+        }
+
+        // Where the slider of the part a_e colours is in a_entries (-1: none): in its tab the head part sliders are Hair + Facial Hair, or
+        // Brow Type. By that, not by name: the names are translated.
+        int PartSlider(RE::GFxValue& a_entries, const Entry& a_e)
+        {
+            int skip = a_e.colour == &PartColours::Colours::beard ? 1 : 0;
+            for (std::uint32_t i = 0; i < a_entries.GetArraySize(); ++i) {
+                RE::GFxValue entry, callback, flag;
+                if (a_entries.GetElement(i, &entry) && entry.IsObject() && entry.GetMember("callbackName", &callback) && callback.IsString() &&
+                    std::strcmp(callback.GetString(), "ChangeHeadPart") == 0 && entry.GetMember("filterFlag", &flag) && flag.IsNumber() &&
+                    (static_cast<std::uint32_t>(flag.GetNumber()) & static_cast<std::uint32_t>(a_e.tab)) != 0 && skip-- == 0) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        }
+
+        // a_actor has facial hair to colour: RaceMenu has the slider for it, or a part is worn. Not where that slot holds ears.
+        bool HasFacialHair(RE::Actor* a_actor)
+        {
+            if (g_active && OnlyEarsInFacialSlot(a_actor)) {
+                return false;
+            }
+            const auto part = a_actor->GetActorBase()->GetCurrentHeadPartByType(RE::BGSHeadPart::HeadPartType::kFacialHair);
+            if (part && !PartColours::IsFacialHair(part)) {
+                return false;
+            }
+            RE::GFxValue list, entries;
+            return (part && part->GetModel() && *part->GetModel()) || (PanelList(list, entries) && PartSlider(entries, kEntries[0]) >= 0);
+        }
+
+        // UI thread: a_do for each of our entries in the open menu's list. False: no menu / none there.
+        bool ForEntries(const std::function<void(RE::GFxMovieView*, RE::GFxValue&, const Entry&)>& a_do)
+        {
+            const auto   ui = RE::UI::GetSingleton();
+            const auto   menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+            const auto   movie = menu ? menu->uiMovie : nullptr;
+            RE::GFxValue list, entries;
+            if (!movie || !PanelList(list, entries)) {
+                return false;
+            }
+            bool found = false;
+            for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+                RE::GFxValue entry, callback;
+                if (!entries.GetElement(i, &entry) || !entry.IsObject() || !entry.GetMember("callbackName", &callback) || !callback.IsString()) {
+                    continue;
+                }
+                for (const auto& e : kEntries) {
+                    if (std::strcmp(callback.GetString(), e.callback) == 0) {
+                        a_do(movie.get(), entry, e);
+                        found = true;
+                    }
+                }
+            }
+            if (found) {
+                list.Invoke("requestUpdate");
+            }
+            return found;
+        }
+
+        // The entry's square and slider as a_colours says.
+        void ShowOn(RE::GFxValue& a_entry, const Entry& a_e, const PartColours::Colours& a_colours, std::uint32_t a_hair, const std::vector<std::uint32_t>& a_list)
+        {
+            const auto&  own = a_colours.*a_e.colour;
+            RE::GFxValue now;
+            const int    at = a_entry.GetMember("position", &now) && now.IsNumber() ? static_cast<int>(now.GetNumber()) : 0;
+            a_entry.SetMember("fillColor", static_cast<double>(0xFF000000u | own.value_or(a_hair)));
+            a_entry.SetMember("position", static_cast<double>(SliderValue(own, a_list, at)));
+        }
+
+        // Our entries from the list's end to right below the slider of their part.
+        void PlaceEntries()
+        {
+            RE::GFxValue list, entries;
+            if (!PanelList(list, entries)) {
+                return;
+            }
+            for (const auto& e : kEntries) {
+                const int target = PartSlider(entries, e);
+                for (std::uint32_t i = 0; target >= 0 && i < entries.GetArraySize(); ++i) {
+                    RE::GFxValue entry, callback;
+                    if (!entries.GetElement(i, &entry) || !entry.IsObject() || !entry.GetMember("callbackName", &callback) || !callback.IsString() ||
+                        std::strcmp(callback.GetString(), e.callback) != 0) {
+                        continue;
+                    }
+                    if (static_cast<int>(i) > target + 1) {
+                        const std::array<RE::GFxValue, 2> out{ RE::GFxValue(static_cast<double>(i)), RE::GFxValue(1.0) };
+                        entries.Invoke("splice", nullptr, out.data(), out.size());
+                        const std::array<RE::GFxValue, 3> in{ RE::GFxValue(static_cast<double>(target + 1)), RE::GFxValue(0.0), entry };
+                        entries.Invoke("splice", nullptr, in.data(), in.size());
+                    }
+                    break;
+                }
+            }
+            list.Invoke("requestInvalidate");
+        }
+
+        // Main thread, in RaceMenu: a_actor's part of a_e gets a_colour (none: the hair's again).
+        void Pick(RE::Actor* a_actor, const Entry& a_e, const PartColours::Colour& a_colour)
+        {
+            const auto base = a_actor->GetActorBase();
+            auto       colours = PartColours::Of(base);
+            if (colours.*a_e.colour == a_colour) {
+                return;
+            }
+            colours.*a_e.colour = a_colour;
+            PartColours::Put(base, colours);
+            PartColours::Follow(a_actor);
+        }
+    }
+
+    PartColours::Colours PartColoursOf(const nlohmann::ordered_json& a_look)
+    {
+        return a_look.is_object() && a_look.contains(kPartColours) && a_look[kPartColours].is_string() ?
+                   PartColours::FromLine(a_look[kPartColours].get_ref<const std::string&>()) :
+                   PartColours::Colours{};
+    }
+
+    void PartColoursInto(nlohmann::ordered_json& a_look, RE::TESNPC* a_npc)
+    {
+        if (const auto colours = PartColours::Of(a_npc); colours.any()) {
+            a_look[kPartColours] = PartColours::Line(colours);
+        } else {
+            a_look.erase(kPartColours);
+        }
+    }
+
+    void PartColoursFromLook(RE::TESNPC* a_npc, const nlohmann::ordered_json& a_look)
+    {
+        PartColours::Put(a_npc, PartColoursOf(a_look));
+    }
+
+    void PartColoursIntoFile(const std::filesystem::path& a_file, RE::Actor* a_actor)
+    {
+        const auto base = a_actor ? a_actor->GetActorBase() : nullptr;
+        if (!PartColours::Of(base).any()) {
+            return;  // skee has just written the file new: nothing old in it
+        }
+        try {
+            std::ifstream in(a_file);
+            auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
+            in.close();
+            if (!root.is_object()) {
+                logger::warn("RealMenu: beard / eyebrow colour not written into {} - not readable", PathText(a_file));
+                return;
+            }
+            PartColoursInto(root, base);
+            std::ofstream out(a_file, std::ios::trunc);
+            out << LookText(root, a_file);
+        } catch (const std::exception& e) {
+            logger::warn("RealMenu: beard / eyebrow colour not written into {} - {}", PathText(a_file), e.what());
+        }
+    }
+
+    void PartColoursFromPreset(const std::string& a_path)
+    {
+        const auto actor = MenuActor();
+        const auto base = actor ? actor->GetActorBase() : nullptr;
+        if (!base) {
+            return;
+        }
+        std::ifstream     in(SavedPresetPath(a_path), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), {});
+        nlohmann::ordered_json look;
+        if (text.find(kPartColours) != std::string::npos) {  // most have none: not parsed
+            look = nlohmann::ordered_json::parse(text, nullptr, false);
+        }
+        PartColoursFromLook(base, look);
+    }
+
+    void PartColoursOpened(RE::TESNPC* a_npc)
+    {
+        std::lock_guard lock(g_atOpenLock);
+        g_atOpen = PartColours::Of(a_npc);
+    }
+
+    void PartColoursAsAtOpen(RE::TESNPC* a_npc)
+    {
+        std::lock_guard lock(g_atOpenLock);
+        PartColours::Put(a_npc, g_atOpen);
+    }
+
+    std::string PlayerPartColoursForSave()
+    {
+        const auto colours = PartColours::Of(RE::PlayerCharacter::GetSingleton()->GetActorBase());
+        return colours.any() ? PartColours::Line(colours) : std::string();
+    }
+
+    void PlayerPartColoursFromSave(const std::string& a_line)
+    {
+        PartColours::Put(RE::PlayerCharacter::GetSingleton()->GetActorBase(), PartColours::FromLine(a_line));
+    }
+
+    void AddPartColourEntries()
+    {
+        const auto actor = MenuActor();
+        const auto base = actor ? actor->GetActorBase() : nullptr;
+        const auto ui = RE::UI::GetSingleton();
+        const auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+        const auto movie = menu ? menu->uiMovie : nullptr;
+        RE::GFxValue panels;
+        g_entriesShown = false;
+        if (!base || !movie || !movie->GetVariable(&panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") || !panels.IsObject()) {
+            return;
+        }
+        constexpr int kColoursTab = 8192;  // the panel's colour code works only on entries that are in it too
+        const auto    colours = PartColours::Of(base);
+        const auto    choices = RaceHairColours(actor.get());
+        for (const auto& e : kEntries) {
+            if (e.colour == &PartColours::Colours::beard && !HasFacialHair(actor.get())) {
+                continue;
+            }
+            // Erin's race: RaceMenu calls that slot Eyelash there
+            const bool lashes = e.colour == &PartColours::Colours::beard && IsErinRace(actor->GetRace());
+            const auto text = std::format("{};;{};;{};;0;;{};;1;;{}", lashes ? "Eyelash Color" : e.label, e.tab | kColoursTab, e.callback,
+                std::max<std::size_t>(choices.size(), 1), SliderValue(colours.*e.colour, choices, 0));
+            RE::GFxValue line(text.c_str());
+            panels.Invoke("RSM_AddSliders", nullptr, &line, 1);
+        }
+        const auto hair = HairNow(actor.get());
+        const bool found = ForEntries([&](RE::GFxMovieView* a_movie, RE::GFxValue& a_entry, const Entry& a_e) {
+            RE::GFxValue yes, no;
+            a_movie->CreateFunction(&yes, RE::make_gptr<Answer>(true).get());
+            a_movie->CreateFunction(&no, RE::make_gptr<Answer>(false).get());
+            a_entry.SetMember("hasColor", yes);
+            a_entry.SetMember("isColorEnabled", yes);
+            a_entry.SetMember("hasGlow", no);
+            a_entry.SetMember("tintType", static_cast<double>(a_e.tintType));
+            ShowOn(a_entry, a_e, colours, hair, choices);
+        });
+        PlaceEntries();
+        g_entriesState = std::format("{} {:06X}", PartColours::Line(colours), hair);
+        g_entriesShown = found;
+        static bool logged = false;
+        if (!std::exchange(logged, true)) {
+            logger::info("RealMenu: Facial Hair Color / Brow Color {} RaceMenu, {} hair colour(s) of the race on their sliders (logged once)",
+                found ? "added to" : "could NOT be added to", choices.size());
+        }
+    }
+
+    void PartColoursFrame()
+    {
+        const auto actor = MenuActor();
+        const auto base = actor ? actor->GetActorBase() : nullptr;
+        if (!base) {
+            return;
+        }
+        PartColours::Follow(actor.get());
+        if (!g_entriesShown) {
+            return;
+        }
+        // another hair colour, a preset, undo: the squares follow
+        const auto colours = PartColours::Of(base);
+        const auto hair = HairNow(actor.get());
+        auto       state = std::format("{} {:06X}", PartColours::Line(colours), hair);
+        if (state != g_entriesState) {
+            g_entriesState = std::move(state);
+            const auto choices = RaceHairColours(actor.get());
+            ForEntries([&](RE::GFxMovieView*, RE::GFxValue& a_entry, const Entry& a_e) { ShowOn(a_entry, a_e, colours, hair, choices); });
+        }
+    }
+
+    bool PartColourEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count)
+    {
+        if (a_count < 3 || !a_args[1].IsString() || !a_args[2].IsNumber()) {
+            return false;
+        }
+        const Entry*        entry = nullptr;
+        PartColours::Colour colour;
+        const auto          actor = MenuActor();
+        if (a_event == "RSM_TintColorChange") {
+            const int type = static_cast<int>(a_args[2].GetNumber()) / 1000;
+            const auto it = std::ranges::find(kEntries, type, &Entry::tintType);
+            if (it == kEntries.end()) {
+                return false;
+            }
+            entry = &*it;
+            const auto argb = static_cast<std::uint32_t>(static_cast<std::int64_t>(std::strtod(a_args[1].GetString(), nullptr)));
+            if ((argb >> 24) != 0) {  // nothing left of it: the hair's colour
+                colour = argb & 0xFFFFFF;
+            }
+        } else if (a_event == "RSM_SliderChange") {
+            const std::string_view callback = a_args[1].GetString();
+            const auto             it = std::ranges::find_if(kEntries, [callback](const Entry& a_e) { return callback == a_e.callback; });
+            if (it == kEntries.end()) {
+                return false;
+            }
+            entry = &*it;
+            if (const auto value = static_cast<std::size_t>(std::max(a_args[2].GetNumber(), 0.0) + 0.5); value >= 1 && actor) {
+                const auto choices = RaceHairColours(actor.get());
+                colour = value <= choices.size() ? choices[value - 1] : HairNow(actor.get());  // a race without a list: stays when the hair changes
+            }
+        } else {
+            return false;
+        }
+        if (actor) {
+            // The slider's own step is in RaceMenu Undo already, and the picker's (ModEventFilter). Kept whole only when a picked colour goes:
+            // the slider cannot name it. Writing the look at each step made the slider stutter.
+            const auto old = PartColours::Of(actor->GetActorBase()).*entry->colour;
+            if (a_event == "RSM_SliderChange" && old && std::ranges::count(RaceHairColours(actor.get()), *old) == 0) {
+                RaceSwitch::NoteUndoEdit(entry->edit);
+            }
+            if (g_active) {
+                NoteEdit(entry->edit);
+            }
+            SKSE::GetTaskInterface()->AddTask([handle = actor->GetHandle(), entry, colour]() {
+                const auto now = MenuActor();
+                if (now && now->GetHandle() == handle) {
+                    Pick(now.get(), *entry, colour);
+                }
+            });
+        }
+        return true;
+    }
+}

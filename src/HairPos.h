@@ -1,6 +1,6 @@
 #pragma once
 
-// HairPos - Hair Positioner 2.5 on an NPC. HairPositioner.dll only edits "the player": its player lookup is hooked in
+// HairPos - Hair Positioner 2.5 / 2.6 on an NPC. HairPositioner.dll only edits "the player": its player lookup is hooked in
 // memory and returns the NPC. 0.5.59: with Hair Positioner's own script this plugin does the rest (store swap, re-apply);
 // the patched RaceMenuHairPositioner script, if installed, still does it itself.
 
@@ -28,6 +28,9 @@ namespace HairPos
     // Main thread, session end (menu closed): the NPC's values kept on it, the player's store back, 1.5 s later the DLL
     // back on the player with the player's values (or the patched script's event).
     void SessionEnd(RE::Actor* a_npc);
+
+    // Main thread: the own look of a_npc is on (its head was rebuilt, its values are in RaceMenu's store): they go onto its mesh.
+    void LookIsOn(RE::Actor* a_npc);
 
     // Co-save (from RaceSwitch's callbacks) and after a game load (kPostLoadGame): the repair of a save made inside a swap.
     void OnSave(SKSE::SerializationInterface* a_intfc);

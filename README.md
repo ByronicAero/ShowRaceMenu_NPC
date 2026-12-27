@@ -14,6 +14,9 @@ what the plugin expects, that part just switches itself off and you'll see it li
 
 Please make a save before you try it.
 
+Curious how it does all this? [How it works](HOW-IT-WORKS.md) explains how the mod points RaceMenu at an NPC, and how it
+tells races, sexes and NPC replacers apart.
+
 ## Requirements
 
 | Skyrim | SKSE64 | RaceMenu |
@@ -63,6 +66,8 @@ You don't need any of these. If you have them, the plugin handles them, and Plug
 | Lifecast | 1.8.1 | stays closed while you edit an NPC, because it can only edit your own character. NPCs open in the normal RaceMenu |
 | EVG Conditional Idles | 1.51 | its NPC idles (hands covering, cold, tired and so on) pause while RaceMenu is open on an NPC, so nothing hides what you edit |
 | OSkin NG | not tested in game yet | skins it gives to you or an NPC are left alone and don't end up in a saved look |
+| Mu Dynamic NormalMap | 2.1.13 | the normal maps it makes stay on faces and bodies when you edit an NPC |
+| Hair Positioner | 2.6 | works on the NPC, and moved hair stays in place after loading a save |
 | The New Gentleman | 4.2.7 | size and addon per NPC, kept per race and sex |
 | Expressive Facegen Morphs | 1.0 | edited NPC heads keep the vanilla head shape, so vanilla hair still fits |
 
@@ -83,8 +88,8 @@ The NPC list has five tabs:
 
 - Scan: NPCs near you
 - Find: every actor and NPC record. Dead ones have (dead) after their name and can't be brought to you with Teleport to Me
-- Recent: the last 30 you edited or picked. Clear Recent empties the list
-- Modified: the NPCs you edited and saved with Done. You can export them or reset them all (Revert All) here
+- Recent: the last 30 you edited or picked. Clear Recent empties the list, or right-click an NPC to take just that one off
+- Modified: the NPCs you edited and saved with Done. You can export them or reset them all (Reset All) here, or right-click one and pick Reset NPC
 - Import: packs with edited NPCs, from you or from other people
 
 Each tab has a search box. You can filter by sex, race (including just the races RaceMenu lists), relationship,
@@ -102,7 +107,14 @@ keeps them in your save, so an edited look would stay there even without this mo
 on ones you edited with an older version.
 
 Right-click an NPC to open RaceMenu on it (pick several and they open one after another), reset it, freeze it, teleport it
-to you or yourself to it, or find out which part of its saved look is missing.
+to you or yourself to it. Send Back returns an NPC you brought over.
+
+NPCs with the Location "Not Placed" aren't in the game world yet. You can still use Open RaceMenu, Open Inventory, Teleport
+to Me and Reset NPC on them. If Send Back finds no place an NPC came from, it asks before it removes that NPC.
+
+Some followers, like Cubbi, have horns that belong to their body, so the Hair slider can't remove them. Those NPCs get an
+NPC Horns slider under Hair in RaceMenu: 0 hides the horns, 1 shows them. Press Done to keep it. Your own character gets
+the slider too while you're wearing a preset from one of those NPCs.
 
 ### Your edits and your saves
 
@@ -154,6 +166,8 @@ looks), which of the optional mods are installed, and why RaceMenu isn't answeri
 
 ### Hotkeys page
 
+Enter alone can't be a hotkey for use inside RaceMenu, because RaceMenu uses it too. Ctrl + Enter works.
+
 Every hotkey has a Clear button. Safe Mode also has Reset, which puts it back to Alt + F.
 
 - Open Window (works inside RaceMenu too)
@@ -169,12 +183,12 @@ Every hotkey has a Clear button. Safe Mode also has Reset, which puts it back to
 - Freeze NPC Toggle: stops the NPC in front of you, animations too, so it's easier to target. It's let go when you go
   through a door, a load screen or into another worldspace.
 
-And while RaceMenu is open (on you or an NPC):
+And while RaceMenu is open (on you or an NPC). They do nothing while a text box is open (name, search, preset name):
 
 - Outfit Toggle
 - Helmet Toggle (helmets, hoods including NPC-only ones like Serana's, circlets)
-- Reset Current Look: back to how it looked when you opened the menu, the menu stays open
-- Leave: same, but the menu closes
+- Reset NPC / Reset Player: resets the one you're editing. It asks first, then RaceMenu closes and opens again
+- Leave: back to how it looked when you opened the menu, and the menu closes
 - Undo / Redo (up to 100 steps per session)
 
 ### In the menu
@@ -188,10 +202,20 @@ And while RaceMenu is open (on you or an NPC):
 - Presets load onto the NPC. A preset you save from an NPC replacer also keeps its face shape, textures, body skin, hair
   meshes and height, and you can load it on another NPC or on your own character. One saved from an Erin NPC also brings
   its Erin skin texture and extra colours when you load it on yourself.
-- Ears of NPC replacers are in the Facial Hair slider, so you can change them or take them off.
+- RaceMenu's search box finds sliders in every tab. Type a tab's name, like hair or paint, and you get only what's in that tab.
+- Facial Hair Color (below Facial Hair) and Brow Color (below Brow Type) work for NPCs and your own character. Both match
+  the hair color until you pick another one. Set the slider to 0 to match the hair again.
+- Some followers, like Cubbi, have extra ears. Those NPCs get an NPC Extra Ears slider under Hair, so you can change them or
+  take them off.
+- While a preset or a race or sex change is still being put on, RaceMenu waits a moment. If you press Done too early, it
+  finishes the look first. Click another race while one is still loading and it comes next. If you click several, the last
+  one counts.
+- NPCs with a race of their own, like Gore, have that race in the Race tab, so you can change it and go back.
+- Some custom races, like Frieren, have hair and eyebrows that ignore Hair Color, or a face that ignores Expressions. The mod
+  makes them work on NPCs. The eyebrows follow the hair color until you pick a Brow Color.
 - The NPC doesn't blink while you edit it.
-- NPC replacers keep their face, skin, colours and textures (I tested Northbourne NPCs, Bijin NPCs SE, Chooey's Choice
-  Eudora and Nyrified Riverwood Delphine). Parts that only exist inside a replacer's baked head get pulled out of it,
+- NPC replacers keep their face, skin, colours and textures (I tested Northbourne NPCs, Bijin NPCs SE, Women of
+  Skyrim Refined, Chooey's Choice Eudora and Nyrified Riverwood Delphine). Parts that only exist inside a replacer's baked head get pulled out of it,
   RaceMenu's extra sliders (High Poly Head, ECE, Expressions) work on its head, and a new eye pick sits where the
   replacer's own eyes were.
 - Done saves the look. A regular NPC gets its own look files (`<name>_<id>.jslot` and `.dds` in the
@@ -276,19 +300,19 @@ small text and file name helpers and doesn't need the game.
 Want to open the game's race menu on someone other than the player? The places where Skyrim's race menu reads the player
 are in this repository, tested and working:
 
-- 1.6.1170: the site table in `src/RealMenu.cpp` (115 places)
+- 1.6.1170: `src/SiteTable16.inl` (115 places)
 - 1.5.97: `src/SiteTableSE.inl`
 - 1.7.104: `src/SiteTable17.inl`
 
-`src/Skee.cpp` has the matching places in RaceMenu itself. Use them if they help you, so nobody has to search for them
+`src/RealMenu/PlayerReads.cpp` explains the tables and shows how they are used. `src/Skee.cpp` has the matching places in RaceMenu itself. Use them if they help you, so nobody has to search for them
 again. Just keep the credit and the license (GPL-3.0).
 
 ## Where things are
 
 | Folder | What's in it |
 |---|---|
-| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the RaceMenu session itself: player reads, RaceMenu's skee64, colours, Done, resets), `RaceSwitch.cpp` (race and sex looks, Reset Look, Leave, Undo), `Edit.cpp` (picking the NPC, the queue), `Menu.cpp` and `Logging.cpp` (the pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp`, `BakedTint.cpp` (replacer colours), `GlobalLooks.cpp` (edits the same in every save), `SharePack.cpp` (Export and Import), `CleanSave.cpp` (the save after Clean Everything), `LookPack.cpp` and `ColourStore.cpp` (smaller colour files), `SculptLines.cpp` (Sculpt preview lines), `Addr.cpp` with `AddrTable*.inl` / `SiteTable*.inl` (game addresses per Skyrim version), `Skee.cpp` (RaceMenu versions, Sculpt tab fixes), `LookGuard.cpp` (crash protection, Safe Mode), `AddOns.cpp` (add-ons paused during an NPC edit), `PluginLooks.cpp` (NPC Addon column), `Papyrus.cpp`, `Profile.cpp` (lag sampler, not in the normal build) |
-| `include` | precompiled header, shared helpers (`Util.h`, `TextUtil.h`), `SkseLog.h`, the parts of `src` that need no game code (`*Core.h`, `LookFiles.h`, `LookCache.h`, `EyeMatch.h`, `MaskImage.h`), the SKSE Menu Framework header |
+| `src` | `main.cpp` (SKSE messages), `RealMenu.cpp` (the RaceMenu session itself, from opening to closing) with the `RealMenu` folder (one file per job, listed in `HOW-IT-WORKS.md`; the player reads are in `PlayerReads.cpp`), `RaceSwitch.cpp` (race and sex looks, Leave, Undo), `Edit.cpp` (picking the NPC, the queue), `Menu.cpp` and `Logging.cpp` (the pages), `Hotkey.cpp`, `Probe.cpp` (menu hooks), `HairPos.cpp`, `SkinHair.cpp` and `SkinHorns.cpp` (hair and horns in a body skin), `PartColours.cpp` (own beard and brow colours), `PlainHair.cpp` (hair that ignores the hair colour), `RaceList.cpp` (custom races in the Race tab), `FacePaints.cpp` (keeps NPCs from turning invisible), `BodyLights.cpp` (no grey flash on Weight), `Anims.cpp` (Enhancer idles), `Tint.cpp`, `SkinTrace.cpp` (skin log), `Status.cpp` (Plugin status), `Teleport.cpp`, `Inventory.cpp`, `BakedTint.cpp` (replacer colours), `GlobalLooks.cpp` (edits the same in every save), `SharePack.cpp` (Export and Import), `CleanSave.cpp` (the save after Clean Everything), `LookPack.cpp` and `ColourStore.cpp` (smaller colour files), `SculptLines.cpp` (Sculpt preview lines), `Addr.cpp` with `AddrTable*.inl` / `SiteTable*.inl` (game addresses per Skyrim version), `Skee.cpp` (RaceMenu versions, Sculpt tab fixes), `LookGuard.cpp` (crash protection, Safe Mode), `AddOns.cpp` (add-ons paused during an NPC edit), `PluginLooks.cpp` (NPC Addon column), `Papyrus.cpp`, `Profile.cpp` (lag sampler, not in the normal build) |
+| `include` | precompiled header, shared helpers (`Util.h`, `TextUtil.h`), `SkseLog.h`, the parts of `src` that need no game code (`*Core.h`, `LookFiles.h`, `LookCache.h`, `EyeMatch.h`, `MaskImage.h`, `FaceSliders.h`, `FitsHead.h`, `HeadTilt.h`, `NifHairTints.h`, `TabSearch.h`, `TintableImage.h`), the SKSE Menu Framework header |
 | `tests` | `Tests.cpp` |
 | `cmake` | `PatchCommonLib.cmake` (Skyrim 1.7 support for CommonLib 3.7) |
 
@@ -310,6 +334,7 @@ under the same license, and keep the credits. The libraries it's built with keep
 - Acro for Erin Race
 - Aietos and the OSkin contributors for OSkin NG
 - qtuna for Hair Positioner
+- uniwars for the idea behind Safe Mode in Easy NPC Appearance Edit
 - Ghidra and Frida, which I used for the reverse engineering
 - The authors of all the mods mentioned above
 - The libraries compiled into the DLL (MinHook, nlohmann/json, spdlog / {fmt}, DirectXTex, zlib), see

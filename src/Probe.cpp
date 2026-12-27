@@ -11,6 +11,8 @@
 
 #include "Probe.h"
 
+#include "BodyLights.h"
+
 #include "Addr.h"
 #include "Hotkey.h"
 #ifdef SRMNPC_LAG_RECORDER
@@ -28,6 +30,10 @@ namespace Probe
 {
     namespace
     {
+        // The heap check on or off. It stops every thread for about 10 ms, twice per head part or colour step and twice a second: only for
+        // hunting a crash with a broken heap (0xC0000374).
+        constexpr bool kCheckHeap = false;
+
         std::mutex  g_heapLock;     // HeapCheck state
         bool        g_heapBroken = false;
         bool        g_heapLogged = false;
@@ -36,8 +42,11 @@ namespace Probe
     }
 
     // HeapValidate on the process heap during an NPC session; logs the first check that fails.
-    void HeapCheck(std::string_view a_where)
+    void HeapCheck([[maybe_unused]] std::string_view a_where)
     {
+        if constexpr (!kCheckHeap) {
+            return;
+        }
         // during a session and 20 s after it (Done's look write / reload)
         static std::atomic<std::int64_t> lastActive{ 0 };
         const auto tick = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -579,11 +588,16 @@ namespace Probe
                         DumpPlayerHeadLater("1 s after RaceMenu ChangeHeadPart");
                     }
                 }
+                if (g_raceSexOpen.load() && a_method && RealMenu::HoldsBack(a_method, a_args, a_argCount)) {
+                    return;  // a look is still going on
+                }
                 if (g_raceSexOpen.load() && a_method) {
                     RealMenu::NoteHairCall(a_method);
                     RaceSwitch::NoteMenuCall(a_method, a_args, a_argCount);  // RaceMenu Undo (player + NPC)
                 }
                 if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeWeight") == 0) {
+                    const auto npc = RealMenu::Active() ? RealMenu::SessionActor() : RE::NiPointer<RE::Actor>();
+                    BodyLights::Before(npc.get());
                     const auto start = std::chrono::steady_clock::now();
                     Original(a_this, a_movie, a_method, a_args, a_argCount);
                     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -591,6 +605,7 @@ namespace Probe
                     g_weightMs += ms;
                     g_weightMaxMs = std::max(g_weightMaxMs, ms);
                     g_weightNpc = RealMenu::Active();
+                    BodyLights::After(npc.get());
                     if (g_weightNpc) {
                         RealMenu::NoteEdit(a_method);
                     }
@@ -764,10 +779,17 @@ namespace Probe
                 if (HeadWatch()) {
                     logger::info("HEAD ChangeHeadPart({}, {}) from {}", FormText(a_this), FormText(a_part), CodeText(_ReturnAddress()));
                 }
+                using Clock = std::chrono::steady_clock;
+                const auto start = Clock::now();
                 RealMenu::PrepareHeadPart(a_part);
                 HeapCheck("before ChangeHeadPart");
+                const auto ready = Clock::now();
                 Original(a_this, a_part);
+                const auto done = Clock::now();
                 RealMenu::HeadPartChanged(a_this, a_part);
+                if (const auto own = (ready - start) + (Clock::now() - done); HeadWatch() && own > std::chrono::milliseconds(3)) {
+                    logger::info("Probe: this mod's part of that head part change took {:.0f} ms", std::chrono::duration<double, std::milli>(own).count());
+                }
                 HeapCheck("after ChangeHeadPart");
             }
             static inline Fn Original = nullptr;
@@ -956,6 +978,9 @@ namespace Probe
                         logger::info("Probe: Weight slider ({}) - {} step(s), the game's ChangeWeight took {:.1f} ms each on average, longest {:.1f} ms",
                             g_weightNpc ? "NPC session" : "player's own RaceMenu", g_weightSteps, g_weightMs / g_weightSteps, g_weightMaxMs);
                     }
+                    if (a_event->opening) {
+                        RealMenu::PlayerMenuOpened();
+                    }
                     if (!a_event->opening) {
                         RealMenu::PlayerMenuClosed();
                         g_weightSteps = 0;
@@ -975,6 +1000,12 @@ namespace Probe
         };
     }
 
+    // RaceMenu is open (any thread).
+    bool RaceMenuOpen()
+    {
+        return g_raceSexOpen.load();
+    }
+
     void Install()
     {
         static MenuSink sink;
@@ -989,12 +1020,14 @@ namespace Probe
         REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_FxDelegate[0] };
         CallbackHook::Original = vtbl.write_vfunc(1, CallbackHook::Thunk);
         // The heap checked twice a second during NPC sessions too (other mods' work between our steps)
-        std::thread([]() {
-            for (;;) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                HeapCheck("timer (0.5 s)");
-            }
-        }).detach();
+        if constexpr (kCheckHeap) {
+            std::thread([]() {
+                for (;;) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    HeapCheck("timer (0.5 s)");
+                }
+            }).detach();
+        }
         logger::info("Probe installed (menu events, FxDelegate::Callback hook)");
     }
 

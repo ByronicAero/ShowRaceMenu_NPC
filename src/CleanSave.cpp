@@ -8,6 +8,7 @@
 #include "Logging.h"
 #include "Papyrus.h"
 #include "RealMenu.h"
+#include "Teleport.h"
 #include "Util.h"
 
 namespace CleanSave
@@ -65,7 +66,7 @@ namespace CleanSave
                 After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries, a_queueWait + 1); });
                 return;
             }
-            if (raceMenu || !ui || ui->GameIsPaused()) {
+            if (raceMenu || !ui || ui->GameIsPaused() || Teleport::HiddenCopies() > 0) {  // the resets on hidden copies still run
                 if (a_tries > 0) {
                     After(1000, [a_tries, a_queueWait]() { SaveWhenFree(a_tries - 1, a_queueWait); });
                 } else {

@@ -96,6 +96,9 @@ namespace RealMenu
     // on, then its head is rebuilt. Returns how many went back.
     int PutBackOwnParts(RE::Actor* a_npc);
 
+    // UI thread, RaceMenu Leave: "NPC Horns" of the NPC or the player as when RaceMenu opened.
+    void HornsAsAtOpen();
+
     // For a_ms the player's slider reloads keep her tint list (a race +
     // sex's look was just put back; the menu's reload 0.5 s later reset it to race defaults). 0 = off. Any thread.
     void GuardPlayerReloads(int a_ms);
@@ -115,6 +118,10 @@ namespace RealMenu
     // next OnGameReload -> LoadDefaults doesn't save the just-loaded race defaults over its colour copy. a_moment: log text.
     void GuardTintTypes(std::string_view a_moment);
 
+    // Main thread, a save was loaded: the player's hair colour and makeup from RaceMenu.psc's copy, at once. The script puts them on itself,
+    // but only after its whole start-up: seconds of black hair and the race's default face colours on screen.
+    void PlayerColoursAtLoad();
+
     // What a replacer's preset gave the player (eyes, face textures, face colours, body skin) as text for the save, "" = none;
     // read back from it ("" = none in this save); put on again after the load. Main thread.
     std::string PlayerLookForSave();
@@ -127,7 +134,8 @@ namespace RealMenu
 
     // Reset Player (hotkey, Logging page): an NPC's preset off the player and the own look from before it back on.
     // Main thread, RaceMenu closed.
-    void ResetPlayer();
+    // a_stay: the RaceMenu it needs for the own look stays open afterwards (Reset Player pressed inside RaceMenu).
+    void ResetPlayer(bool a_stay = false);
     // What it would do now: nothing, a normal head of the race (no own look kept), the own look. Any thread.
     enum class PlayerReset
     {
@@ -147,7 +155,9 @@ namespace RealMenu
     void KeepOwnFaceForChange();
     // The kept own look on again through the player's RaceMenu, which opens and closes by itself once this mod's window is
     // closed. False: none kept. PlayerResetting: that runs or waits. Any thread.
-    bool PutOwnFaceBack();
+    bool PutOwnFaceBack(bool a_stay = false);
+    // Main thread: a_actor has an own look that is not on it yet in this loaded game (it waits or is on its way).
+    bool OwnLookComes(RE::Actor* a_actor);
     bool PlayerResetting();
     // The kept own look as text for the save ("" = none) / back from it.
     std::string OwnFaceForSave();
@@ -155,6 +165,9 @@ namespace RealMenu
     // Main thread. Returns how many there were.
     std::size_t CleanOverlayParts(RE::TESNPC* a_npc);
     void        OwnFaceFromSave(const std::string& a_text);
+
+    // A RaceMenu opened: notes which NPCs near the player are not drawn already.
+    void PlayerMenuOpened();
 
     // The player's own RaceMenu closed (nothing in an NPC session).
     void PlayerMenuClosed();
@@ -171,6 +184,22 @@ namespace RealMenu
     // RaceMenu.psc's Makeup list (RSM_AddTints, built from the player's tints) about to reach the menu: in a session
     // its strings (one argument each) are replaced with her tint list (0.4.31). True if replaced.
     bool FillMakeupList(RE::GFxMovie* a_movie, const RE::GFxValue* a_args, std::uint32_t a_count);
+
+    // Main thread: the name RaceMenu is closed with while this lives. The game closes the menu only on a name and writes it to the
+    // NPC's record: an NPC without one gets a stand-in for the call and is nameless again when this ends.
+    class NameToClose
+    {
+    public:
+        explicit NameToClose(RE::Actor* a_actor);
+        ~NameToClose();
+        NameToClose(const NameToClose&) = delete;
+        NameToClose& operator=(const NameToClose&) = delete;
+
+        std::string name;  // "" = no actor
+
+    private:
+        RE::TESNPC* nameless = nullptr;  // its record had no name
+    };
 
     // Game -> panel GameDelegate call (0.4.94, user: no name box on an NPC; 0.4.95 from the FxDelegate::Invoke hook):
     // a_method + its arguments. In a session ShowTextEntry(true) after Done is swallowed (true) and the panel's
@@ -264,6 +293,8 @@ namespace RealMenu
     std::string SessionErinPreset();
     // An NPC's first visit to a race / sex: the game's own face sliders + shapes as that race starts with (its first preset,
     // else 0). The game does this for the player; an NPC kept the old race's.
+    // The face the game shares among all NPCs without face sliders of their own: emptied if something wrote into it. Any thread.
+    void KeepFaceEmpty(std::string_view a_when);
     void FaceFollowsRace(RE::Actor* a_npc, std::string_view a_why);
 
     // Main thread, the same for an NPC back on its plugin race + sex: its own face sliders. False: it gets the race's defaults there
@@ -285,8 +316,13 @@ namespace RealMenu
     HeadNow HeadFromLook(RE::Actor* a_npc, const nlohmann::ordered_json& a_look);
     // The session NPC gets a_head back on its record (the next head build shows it). False: nothing changed.
     bool PutHead(RE::Actor* a_npc, const HeadNow& a_head, std::string_view a_why);
+    // Right after RaceMenu loaded the session NPC's look on its plugin race: the parts of a_before it left out go back on the
+    // record: marked for the other sex only (some mods give a woman hair marked as men's), on a fitted head any (COtR's eyes and brows).
+    void PutBackLeftOutParts(RE::Actor* a_npc, const std::vector<RE::BGSHeadPart*>& a_before);
     // Her plugin's race + sex (female) as kept at data load; none for an NPC made while playing.
     std::optional<std::pair<RE::FormID, bool>> OwnRaceSex(RE::TESNPC* a_npc);
+    // a_race has no face texture set for a_npc's sex (the race's look is on its head part) and is not a_npc's plugin race + sex.
+    bool NoFaceSetOn(RE::TESNPC* a_npc, RE::TESRace* a_race);
 
     // kPostLoadGame (0.4.172, user: rescue saves made before 0.4.171): a save with no preset file list
     // (RaceSwitch::LoadedOldSave) - 3 s later each Lazy Follower whose preset is her original one (no .srmnpc.bak) but
@@ -377,4 +413,39 @@ namespace RealMenu
 
     // Any thread: the files this mod made that Clean Everything can delete, each with the space it takes on the drive.
     std::map<std::filesystem::path, std::uintmax_t> MadeFiles();
+
+    // ResetInMenu.cpp: Reset NPC / Reset Player pressed in RaceMenu (Yes / No, closes without saving, resets, opens again). Main thread.
+    void ResetInMenu(bool a_player);
+    bool ResettingInMenu();  // that is going on: no other RaceMenu now. Any thread.
+
+    // LookHold.cpp: RaceMenu's panel waits while a look goes on (race / sex change, preset), the player's too.
+    // For a_ms from now (longer if it is held longer already); nothing if RaceMenu is closed. Any thread.
+    void HoldMenu(int a_ms, std::string_view a_why);
+    // The race / sex a preset needs is being changed (true) ... the preset is on (false).
+    void HoldMenuForPreset(bool a_onItsWay);
+    bool MenuHeld();
+    // The player's own beard / eyebrow colour for the game save ("" = none) and from it.
+    std::string PlayerPartColoursForSave();
+    void        PlayerPartColoursFromSave(const std::string& a_line);
+    // Main thread: a bright copy of a_texture when that is too dark to take a hair tint. Null: not needed, not possible, or not read yet
+    // (ask again).
+    RE::NiPointer<RE::NiSourceTexture> TintableTexture(RE::NiSourceTexture* a_texture);
+    // UI thread: RaceMenu's panel still has to reload its sliders for the look loaded last (0.5 s after it).
+    bool PanelReloading();
+    // "Please wait" in RaceMenu's status line.
+    void TellWaiting();
+    // UI thread, a call of the panel to the game: true = not now (Done and a race are sent again later).
+    bool HoldsBack(std::string_view a_method, const RE::GFxValue* a_args, std::uint32_t a_argCount);
+    // UI thread: RaceMenu opened / each of its frames.
+    void MenuHoldOpened(RE::IMenu* a_menu);
+    void MenuHoldFrame();
+
+    // While one exists, calls through the panel's GameDelegate are this plugin's own and go through (UI thread).
+    struct OwnMenuCall
+    {
+        OwnMenuCall();
+        ~OwnMenuCall();
+        OwnMenuCall(const OwnMenuCall&) = delete;
+        OwnMenuCall& operator=(const OwnMenuCall&) = delete;
+    };
 }

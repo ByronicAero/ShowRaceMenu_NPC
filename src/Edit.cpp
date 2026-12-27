@@ -150,7 +150,7 @@ namespace Edit
                             break;
                         }
                     }
-                    if (menuUp() || SKSEMenuFramework::IsAnyBlockingWindowOpened() || g_openPending.load() || g_openPlayerPending.load()) {
+                    if (menuUp() || RealMenu::ResettingInMenu() || SKSEMenuFramework::IsAnyBlockingWindowOpened() || g_openPending.load() || g_openPlayerPending.load()) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(250));
                         continue;
                     }
@@ -337,13 +337,15 @@ namespace Edit
                 });
                 return;
             }
-            Teleport::BringThen(
-                notNear,
-                [](RE::Actor* a_actor) {
-                    SetTargetNow(a_actor, "Actors right-click (not near you)");
-                    RealMenu::Open(a_actor);
-                },
-                -1, "RaceMenu");
+            const auto open = [](RE::Actor* a_actor) {
+                SetTargetNow(a_actor, "Actors right-click (not near you)");
+                RealMenu::Open(a_actor);
+            };
+            if (RE::TESForm::LookupByID<RE::TESNPC>(notNear)) {  // no actor in the game
+                Teleport::PlaceThen(notNear, open, -1, "RaceMenu");
+            } else {
+                Teleport::BringThen(notNear, open, -1, "RaceMenu");
+            }
             return;
         }
         if (g_openPlayerPending.exchange(false)) {

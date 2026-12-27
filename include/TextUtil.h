@@ -87,6 +87,83 @@ namespace util
         return a_text;
     }
 
+    // A mesh or morph file as the game opens it. A head part's path is below Meshes; some mods write "meshes\\" in front of it already.
+    inline std::string InMeshes(const std::string& a_path)
+    {
+        const auto low = Lower(a_path.substr(0, 7));
+        return low == "meshes\\" || low == "meshes/" ? a_path : "Meshes\\" + a_path;
+    }
+
+    // Every word with a capital letter: "Body paint" -> "Body Paint".
+    inline std::string Capitals(std::string a_text)
+    {
+        for (std::size_t i = 0; i < a_text.size(); ++i) {
+            if (i == 0 || a_text[i - 1] == ' ') {
+                a_text[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(a_text[i])));
+            }
+        }
+        return a_text;
+    }
+
+    // a_word ("nord", "darkelf"; lower case) is a word of the file name a_name, or two next to each other: "Xina_Nord_UBE 2.0",
+    // "Dark Elf 3", "XinaNordUBE". Not inside a word: "orc" is not in "Sorceress".
+    inline bool NamesWord(std::string_view a_name, std::string_view a_word)
+    {
+        std::vector<std::string> words;
+        bool                     open = false;  // the last word goes on
+        for (std::size_t i = 0; i < a_name.size(); ++i) {
+            const auto c = static_cast<unsigned char>(a_name[i]);
+            if (!std::isalpha(c)) {
+                open = false;
+                continue;
+            }
+            const bool upper = std::isupper(c) != 0;
+            const bool afterLower = i > 0 && std::islower(static_cast<unsigned char>(a_name[i - 1])) != 0;
+            if (!open || (upper && afterLower)) {
+                words.emplace_back();
+                open = true;
+            }
+            words.back() += static_cast<char>(std::tolower(c));
+        }
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            if (words[i] == a_word || (i + 1 < words.size() && words[i] + words[i + 1] == a_word)) {
+                return !a_word.empty();
+            }
+        }
+        return false;
+    }
+
+    // Some face files name their textures with the full path on their author's computer ("E:\\Games\\Skyrim\\data\\textures\\a.dds",
+    // "\\\\server\\..."). The part from "textures\\" on; any other path comes back as it is.
+    inline std::string WithoutAuthorFolders(std::string a_path)
+    {
+        const auto slash = [](char a_c) { return a_c == '\\' || a_c == '/'; };
+        const bool drive = a_path.size() > 2 && std::isalpha(static_cast<unsigned char>(a_path[0])) != 0 && a_path[1] == ':' && slash(a_path[2]);
+        const bool share = a_path.size() > 2 && slash(a_path[0]) && slash(a_path[1]);
+        if (!drive && !share) {
+            return a_path;
+        }
+        auto key = Lower(a_path);
+        std::ranges::replace(key, '/', '\\');
+        constexpr std::string_view kInData = "\\data\\textures\\", kTextures = "\\textures\\";
+        if (const auto at = key.find(kInData); at != std::string::npos) {
+            return a_path.substr(at + kInData.size() - kTextures.size() + 1);
+        }
+        const auto at = key.rfind(kTextures);
+        return at != std::string::npos ? a_path.substr(at + 1) : a_path;
+    }
+
+    // Mu Dynamic NormalMap shows a normal map of its own on a mesh: "[MDNM]<actor>::<n>::<the file it was made from>". That file; empty for
+    // any other texture.
+    inline std::string DynamicNormalSource(const std::string& a_name)
+    {
+        if (!Lower(a_name).starts_with("[mdnm]")) {
+            return {};
+        }
+        const auto at = a_name.rfind("::");
+        return at != std::string::npos ? a_name.substr(at + 2) : std::string();
+    }
+
     // A texture path of one of OSkin NG's skin packs (textures\\OSkin\\<pack>\\...), in any spelling the game uses.
     inline bool IsOSkinPath(std::string_view a_path)
     {
@@ -198,6 +275,20 @@ namespace util
             out += (out.empty() ? "" : ", ") + a_names[i];
         }
         return a_names.size() > a_max ? std::format("{} and {} more", out, a_names.size() - a_max) : out;
+    }
+
+    // A stored Hair Positioner value that moves something: "HPOS_..." names end with C0 - C5 (position / tilt, 0 = unchanged) or
+    // C6 - C8 (size, 1 or nothing = unchanged). Its "values stored" flag, the pivot and the switches move nothing by themselves.
+    inline bool HairValueMoves(std::string_view a_name, float a_value)
+    {
+        if (a_name.size() < 2 || (a_name[a_name.size() - 2] != 'C' && a_name[a_name.size() - 2] != 'c')) {
+            return false;
+        }
+        const char channel = a_name.back();
+        if (channel >= '6' && channel <= '8') {
+            return a_value > 0.0f && a_value != 1.0f;
+        }
+        return channel >= '0' && channel <= '5' && a_value != 0.0f;
     }
 
     // Now in steady_clock milliseconds.

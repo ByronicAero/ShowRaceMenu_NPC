@@ -1,6 +1,6 @@
-// HairPos - Hair Positioner 2.5 (another author's mod, Nexus 190944) on an NPC edited with the real RaceMenu (0.4.4).
+// HairPos - Hair Positioner 2.5 / 2.6 (another author's mod, Nexus 190944) on an NPC edited with the real RaceMenu (0.4.4).
 // HairPositioner.dll keeps one set of values and applies it to RE::PlayerCharacter::GetSingleton(), which it reads
-// through one function of its own (+0x465A0, 21 callers; Ghidra: they only use Actor data / virtuals, nothing of
+// through one function of its own (kVersions, 21 callers; Ghidra: they only use Actor data / virtuals, nothing of
 // PlayerCharacter's own). That function is hooked (MinHook, in memory): it returns the actor the patched
 // RaceMenuHairPositioner script names (ModEvent SRMNPC_HPUse, form ID in hex, "" = the player), else the player.
 // The script keeps every actor's values in that actor's RaceMenu store (body morph key "HairPositioner"), switches
@@ -11,6 +11,7 @@
 
 #include "RaceSwitch.h"
 #include "RealMenu.h"
+#include "TextUtil.h"
 
 #include <MinHook.h>
 #include <deque>
@@ -20,9 +21,26 @@ namespace HairPos
 {
     namespace
     {
-        constexpr std::uintptr_t kGetPlayer = 0x465A0;  // HairPositioner.dll 2.5: PlayerCharacter::GetSingleton()
-        constexpr const char*    kGetPlayerBytes = "4883ec380f1005c5f80500488d4c2420";
-        constexpr std::uintptr_t kPlayerId = 0xA5E70;   // its RelocationID(517014, 403521)
+        // One HairPositioner.dll version: its functions (RVA + first bytes) and where its mesh record holds what CommitThunk reads.
+        struct Version
+        {
+            const char*    name;
+            std::uintptr_t getPlayer;  // PlayerCharacter::GetSingleton()
+            const char*    getPlayerBytes;
+            std::uintptr_t playerId;  // where it names the player's address IDs (517014, 403521)
+            const char*    playerIdBytes;
+            std::uintptr_t commit;  // MeshPatch::CommitDynamic
+            const char*    commitBytes;
+            std::size_t    recFod;   // bool: the part is written through its FaceGen base
+            std::size_t    recRest;  // vector<NiPoint3>: rest positions
+        };
+        constexpr Version kVersions[] = {
+            { "2.5", 0x465A0, "4883ec380f1005c5f80500488d4c2420", 0xA5E70, "96e30700000000004128060000000000", 0x35470,
+                "4c894c24204889542410555356574154415541564157488d", 0x24, 0x28 },
+            { "2.6", 0x4E140, "40534883ec208b0d24790a0065488b042558000000ba34000000488b", 0x4E1C7, "bb96e30700eb05bb41280600", 0x38540,
+                "40555356574154415541564157488d6c24e14881ecb8000000488b05", 0x44, 0x50 },
+        };
+        const Version* g_version = nullptr;  // the installed one, set once before the hooks go in
 
         using Getter = void* (*)();
         Getter                   g_original = nullptr;
@@ -122,6 +140,7 @@ namespace HairPos
         bool             g_patched = false;  // the patched script (has _npcAllowed) - it does the work itself
         std::atomic<bool> g_busy{ false };   // a re-apply / session end is running
         std::deque<RE::FormID> g_queue;      // NPCs waiting for a re-apply (g_lock)
+        std::atomic<bool> g_waiting{ false };  // the queue looks again once the game is ready
 
         // A swap that is on: the player's real store values (while the store holds an NPC's) / the DLL still on an NPC.
         struct Swap
@@ -138,6 +157,12 @@ namespace HairPos
         bool HasPresent(const Values& a_values)
         {
             return std::ranges::any_of(a_values, [](const auto& a_v) { return _stricmp(a_v.first.c_str(), kPresent) == 0 && a_v.second > 0.5f; });
+        }
+
+        // Values that move hair, beard or gear (not only the "stored" flag every NPC opened in RaceMenu once has).
+        bool MovesSomething(const Values& a_values)
+        {
+            return HasPresent(a_values) && std::ranges::any_of(a_values, [](const auto& a_v) { return util::HairValueMoves(a_v.first, a_v.second); });
         }
 
         // Main thread: the quest with Hair Positioner's script, and whether it is the patched one.
@@ -179,7 +204,7 @@ namespace HairPos
             logger::info("HairPos: Hair Positioner's script {} - {}", g_quest ? std::format("on quest {:08X}", g_quest->GetFormID()) : std::string("not found"),
                 !g_quest ? std::string("its sliders stay player-only") :
                 g_patched ? std::string("the patched one (ShowRaceMenu NPC - Hair Positioner Patch) does the NPC work") :
-                            std::string("its own (2.5) one: this plugin does the NPC work (no patch needed)"));
+                            std::string("its own one: this plugin does the NPC work (no patch needed)"));
         }
 
         bool HookMode()
@@ -310,6 +335,16 @@ namespace HairPos
             if (g_busy.load() || RealMenu::Active()) {
                 return;
             }
+            if (!Papyrus::GameReady()) {  // still behind a loading screen: the queue is kept
+                std::lock_guard lock(g_lock);
+                if (!g_queue.empty() && !g_waiting.exchange(true)) {
+                    Later(500, []() {
+                        g_waiting = false;
+                        RunNextApply();
+                    });
+                }
+                return;
+            }
             RE::FormID next = 0;
             {
                 std::lock_guard lock(g_lock);
@@ -321,6 +356,24 @@ namespace HairPos
             }
             g_busy = true;
             ApplyNpc(next);
+        }
+
+        // Main thread, hook mode: a_actor's stored values go onto its mesh when it is its turn.
+        void QueueApply(RE::Actor* a_actor)
+        {
+            if (!a_actor || a_actor->IsPlayerRef() || !HookMode() || !MovesSomething(RaceSwitch::KeyMorphs(a_actor, kKey))) {
+                return;
+            }
+            {
+                std::lock_guard lock(g_lock);
+                if (g_actor.get() == a_actor) {
+                    return;  // Hair Positioner is on it now and does a rebuilt mesh by itself
+                }
+                if (std::ranges::find(g_queue, a_actor->GetFormID()) == g_queue.end()) {
+                    g_queue.push_back(a_actor->GetFormID());
+                }
+            }
+            RunNextApply();
         }
 
         // An edited NPC's 3D loaded (cell change, she walked in, ...).
@@ -338,19 +391,13 @@ namespace HairPos
                     if (edited) {
                         RequestApply(a_event->formID);  // the patched script
                     } else if (a_event->formID != 0x14) {
-                        // 0.5.59 hook mode: any NPC with stored values (checked on the main thread)
+                        // Hook mode: any NPC with stored values (checked on the main thread). One whose own look is still to
+                        // come gets them after it (LookIsOn): the look brings the values and rebuilds the head.
                         SKSE::GetTaskInterface()->AddTask([id = a_event->formID]() {
                             auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
-                            if (!actor || !HookMode() || !HasPresent(RaceSwitch::KeyMorphs(actor, kKey))) {
-                                return;
+                            if (actor && !RealMenu::OwnLookComes(actor)) {
+                                QueueApply(actor);
                             }
-                            {
-                                std::lock_guard lock(g_lock);
-                                if (std::ranges::find(g_queue, id) == g_queue.end()) {
-                                    g_queue.push_back(id);
-                                }
-                            }
-                            RunNextApply();
                         });
                     }
                 }
@@ -359,16 +406,13 @@ namespace HairPos
         };
 
         // Face sliders vs Hair Positioner's "beard" part (Facial Hair slot = UBE lashes). Its CommitDynamic
-        // (+0x35470, Ghidra) writes rest position + offset into the part's FaceGen base ("FOD") every 33 ms in RaceMenu
+        // (Version::commit) writes rest position + offset into the part's FaceGen base ("FOD") every 33 ms in RaceMenu
         // and after a head rebuild (rest positions carried over) - so a face slider's morph on that part (Eye Height ->
         // lashes) was undone at once and stayed undone until a game load. Before each of its writes, what the game
         // changed in the FOD since its last write (a face slider morph / a rebuild with the new face) is added to its
         // rest positions; its own offset still goes on top. Only when its rest positions are the ones it used last
         // time (same record or carried over). 0.4.205: a fresh capture on a new mesh does NOT hold the current shape
         // (a baked FaceGen head's beard differs) - its rest positions are set to the mesh's FOD first.
-        constexpr std::uintptr_t kCommitDynamic = 0x35470;
-        constexpr const char*    kCommitDynamicBytes = "4c894c24204889542410555356574154415541564157488d";
-
         using Commit = std::uint64_t (*)(std::byte*, RE::BSGeometry*, RE::BSDynamicTriShape*, const float*);
         Commit g_commit = nullptr;
 
@@ -409,17 +453,16 @@ namespace HairPos
             return {};
         }
 
-        // Hooked HP CommitDynamic(record, geometry, dynamic shape, offset). Record +0x24 = FaceGen base path,
-        // +0x28 / +0x30 = rest positions (NiPoint3 vector).
+        // Hooked HP CommitDynamic(record, geometry, dynamic shape, offset).
         std::uint64_t CommitThunk(std::byte* a_rec, RE::BSGeometry* a_geom, RE::BSDynamicTriShape* a_dyn, const float* a_offset)
         {
             float*        rest = nullptr;
             std::size_t   n = 0;
             float*        fod = nullptr;
             std::string   key;
-            if (a_rec && a_geom && *reinterpret_cast<std::uint8_t*>(a_rec + 0x24) != 0) {
-                rest = *reinterpret_cast<float**>(a_rec + 0x28);
-                const auto end = *reinterpret_cast<float**>(a_rec + 0x30);
+            if (a_rec && a_geom && *reinterpret_cast<std::uint8_t*>(a_rec + g_version->recFod) != 0) {
+                rest = *reinterpret_cast<float**>(a_rec + g_version->recRest);
+                const auto end = *reinterpret_cast<float**>(a_rec + g_version->recRest + 8);
                 n = rest && end > rest ? static_cast<std::size_t>(end - rest) : 0;  // floats (3 per vertex)
                 std::uint32_t count = 0;
                 fod = FodVertices(a_geom, count);
@@ -482,8 +525,8 @@ namespace HairPos
         // Hooks HP's CommitDynamic (bytes checked); without it face sliders don't move a Facial Hair part live.
         void HookCommit(std::uintptr_t a_module)
         {
-            const auto want = Hex(kCommitDynamicBytes);
-            auto       target = reinterpret_cast<void*>(a_module + kCommitDynamic);
+            const auto want = Hex(g_version->commitBytes);
+            auto       target = reinterpret_cast<void*>(a_module + g_version->commit);
             if (std::memcmp(target, want.data(), want.size()) != 0) {
                 logger::warn("HairPos: Hair Positioner's mesh write not found - face sliders may not move lashes (Facial Hair) live");
                 return;
@@ -496,7 +539,7 @@ namespace HairPos
             logger::info("HairPos: Hair Positioner's mesh write hooked - face sliders keep moving its Facial Hair part (lashes)");
         }
 
-        // Hooks HairPositioner.dll's player lookup if it is version 2.5's (bytes + its address IDs checked).
+        // Hooks HairPositioner.dll's player lookup if it is a known version (bytes + its address IDs checked).
         bool HookGetter()
         {
             const auto module = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"HairPositioner.dll"));
@@ -504,19 +547,24 @@ namespace HairPos
                 logger::info("HairPos: HairPositioner.dll not loaded - nothing to do");
                 return false;
             }
-            const auto          want = Hex(kGetPlayerBytes);
-            const std::uint64_t ids[2] = { 517014, 403521 };
-            if (std::memcmp(reinterpret_cast<const void*>(module + kGetPlayer), want.data(), want.size()) != 0 ||
-                std::memcmp(reinterpret_cast<const void*>(module + kPlayerId), ids, sizeof(ids)) != 0) {
-                logger::warn("HairPos: HairPositioner.dll is not version 2.5 (code differs) - its sliders stay player-only");
+            const auto is = [module](std::uintptr_t a_rva, const char* a_bytes) {
+                const auto want = Hex(a_bytes);
+                return std::memcmp(reinterpret_cast<const void*>(module + a_rva), want.data(), want.size()) == 0;
+            };
+            const auto found = std::ranges::find_if(kVersions, [&](const Version& a_v) {
+                return is(a_v.getPlayer, a_v.getPlayerBytes) && is(a_v.playerId, a_v.playerIdBytes);
+            });
+            if (found == std::end(kVersions)) {
+                logger::warn("HairPos: HairPositioner.dll is not version 2.5 or 2.6 (code differs) - its sliders stay player-only");
                 return false;
             }
+            g_version = found;
             const auto init = MH_Initialize();  // already done by Probe -> MH_ERROR_ALREADY_INITIALIZED
             if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
                 logger::error("HairPos: MinHook did not start");
                 return false;
             }
-            auto target = reinterpret_cast<void*>(module + kGetPlayer);
+            auto target = reinterpret_cast<void*>(module + g_version->getPlayer);
             if (MH_CreateHook(target, reinterpret_cast<void*>(&GetPlayerThunk), reinterpret_cast<void**>(&g_original)) != MH_OK ||
                 MH_EnableHook(target) != MH_OK) {
                 logger::error("HairPos: could not hook HairPositioner.dll's player lookup");
@@ -536,7 +584,7 @@ namespace HairPos
         static LoadSink loadSink;
         SKSE::GetModCallbackEventSource()->AddEventSink(&modSink);
         RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESObjectLoadedEvent>(&loadSink);
-        logger::info("HairPos: HairPositioner.dll 2.5 player lookup hooked (NPC support: this plugin, or the patched script if installed)");
+        logger::info("HairPos: HairPositioner.dll {} player lookup hooked (NPC support: this plugin, or the patched script if installed)", g_version->name);
     }
 
     bool KeepScriptOnPlayer(RE::BSScript::Object* a_script)
@@ -592,6 +640,8 @@ namespace HairPos
                 own ? std::format("{} values", values.size()) : std::string("none yet: starts unchanged"));
         });
     }
+
+    void LookIsOn(RE::Actor* a_npc) { QueueApply(a_npc); }
 
     void SessionEnd(RE::Actor* a_npc)
     {

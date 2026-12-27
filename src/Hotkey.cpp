@@ -10,6 +10,7 @@
 #include "Inventory.h"
 #include "Menu.h"
 #include "Papyrus.h"
+#include "Probe.h"
 #include "RaceSwitch.h"
 #include "RealMenu.h"
 
@@ -33,7 +34,6 @@ namespace Hotkey
             { Key::kNpcMenu, "showRaceMenuNpc", "ShowRaceMenu NPC" },
             { Key::kRestore, "restoreOriginal", "Reset NPC" },  // one reset for both (was "Reset Lazy Follower")
             { Key::kResetNpc, "resetNpc", "Reset NPC (old key)" },
-            { Key::kRaceReset, "resetRaceLook", "RaceMenu Reset Current Look" },  // 0.5.120 renamed (user; key id kept)
             { Key::kLeaveUndo, "leaveUndo", "RaceMenu Leave" },
             { Key::kUndo, "raceMenuUndo", "RaceMenu Undo" },
             { Key::kRedo, "raceMenuRedo", "RaceMenu Redo" },
@@ -48,7 +48,7 @@ namespace Hotkey
             { Key::kSafeMode, "safeMode", "Safe Mode" },
         };
 
-        std::array<std::atomic<std::uint64_t>, 17> g_keys{};  // vk | mods << 32, per Key
+        std::array<std::atomic<std::uint64_t>, 16> g_keys{};  // vk | mods << 32, per Key
         std::atomic<std::int64_t>                  g_safeHeldAt{ 0 };  // when the Safe Mode key was last seen held (util::NowMs)
         std::array<std::atomic<bool>, 7>          g_options{};  // per Option, all off until the settings file says otherwise
         constexpr const char*                     kOptionIds[7] = { "confirmPresets", "keepLooksInNewGame",
@@ -107,6 +107,28 @@ namespace Hotkey
             }
         }
 
+        // Plain Enter (the numpad's too) on a key that works inside RaceMenu: RaceMenu uses Enter itself (naming the character), so
+        // the hotkey went off with it. Ctrl / Shift / Alt + Enter is fine.
+        bool ClashesWithRaceMenu(Key a_key, const Binding& a_binding)
+        {
+            if (a_binding.vk != VK_RETURN || a_binding.mods != 0) {
+                return false;
+            }
+            switch (a_key) {
+            case Key::kRestore:
+            case Key::kResetNpc:
+            case Key::kResetPlayer:
+            case Key::kLeaveUndo:
+            case Key::kUndo:
+            case Key::kRedo:
+            case Key::kOutfit:
+            case Key::kHelmet:
+                return true;
+            default:
+                return false;
+            }
+        }
+
         // Reads the hotkeys from the settings file (missing = none).
         void Load()
         {
@@ -155,7 +177,12 @@ namespace Hotkey
                 for (const auto& e : kEntries) {
                     const auto& k = root["hotkeys"];
                     if (k.contains(e.id) && k[e.id].is_object()) {
-                        g_keys[static_cast<std::size_t>(e.key)] = Pack({ k[e.id].value("vk", 0u), k[e.id].value("mods", 0u) });
+                        const Binding b{ k[e.id].value("vk", 0u), k[e.id].value("mods", 0u) };
+                        if (ClashesWithRaceMenu(e.key, b)) {
+                            logger::info("Hotkey: {} was set to Enter - ignored, RaceMenu uses that key itself", e.name);
+                            continue;
+                        }
+                        g_keys[static_cast<std::size_t>(e.key)] = Pack(b);
                     }
                 }
             } catch (const std::exception& e) {
@@ -218,8 +245,86 @@ namespace Hotkey
             return !SKSEMenuFramework::IsAnyBlockingWindowOpened();
         }
 
+        std::atomic<std::int64_t> g_typedAt{ 0 };  // when a text box of RaceMenu was last seen open (util::NowMs)
+
+        // UI thread: a text box is open in RaceMenu - the name box, or any field that has the typing focus (search, preset name, colour code).
+        bool TypingInRaceMenu()
+        {
+            auto ui = RE::UI::GetSingleton();
+            auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+            auto movie = menu ? menu->uiMovie.get() : nullptr;
+            if (!movie) {
+                return false;
+            }
+            RE::GFxValue name;
+            if (movie->GetVariable(&name, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance.textEntry._visible") && name.IsBool() && name.GetBool()) {
+                return true;
+            }
+            RE::GFxValue selection, focus, type;
+            if (!movie->GetVariable(&selection, "_global.Selection") || !selection.IsObject() || !selection.Invoke("getFocus", &focus) || !focus.IsString()) {
+                return false;
+            }
+            const std::string path = focus.GetString();
+            return !path.empty() && movie->GetVariable(&type, (path + ".type").c_str()) && type.IsString() && std::string_view(type.GetString()) == "input";
+        }
+
+        // Poll thread, every poll: notes ten times a second whether a text box is open in RaceMenu. The key that closes one (Enter) is still
+        // down when its hotkey is looked at, the box is gone by then.
+        void WatchTyping()
+        {
+            static int polls = 0;
+            if (!Probe::RaceMenuOpen() || ++polls < 10) {
+                return;
+            }
+            polls = 0;
+            SKSE::GetTaskInterface()->AddUITask([]() {
+                if (TypingInRaceMenu()) {
+                    g_typedAt = util::NowMs();
+                }
+            });
+        }
+
         // A binding the poll can read.
         bool Usable(const Binding& a_b) { return a_b.IsSet() && a_b.vk < 256; }
+
+        // Main thread: the NPC without a name you look at. The game never puts one under the crosshair (nothing to show there), so
+        // it is found with the camera: near you, and the middle of the screen on its body.
+        RE::Actor* NamelessNpc()
+        {
+            const auto player = RE::PlayerCharacter::GetSingleton();
+            const auto lists = RE::ProcessLists::GetSingleton();
+            const auto camera = RE::PlayerCamera::GetSingleton();
+            const auto root = camera ? camera->cameraRoot.get() : nullptr;
+            if (!player || !lists || !root) {
+                return nullptr;
+            }
+            const auto& from = root->world.translate;
+            float       fx = root->world.rotate.entry[0][1], fy = root->world.rotate.entry[1][1];  // where it looks, on the ground
+            const float length = std::sqrt(fx * fx + fy * fy);
+            if (length < 0.1f) {
+                return nullptr;  // straight up or down
+            }
+            fx /= length;
+            fy /= length;
+            constexpr float kNear = 250.0f, kBody = 40.0f;  // game units: about 3.5 m away, half a body wide
+            RE::Actor*      best = nullptr;
+            float           bestAhead = 0.0f;
+            for (auto& handle : lists->highActorHandles) {
+                const auto  actor = handle.get();
+                const char* name = actor ? actor->GetDisplayFullName() : nullptr;
+                if (!actor || actor->IsPlayerRef() || (name && name[0]) || actor->IsDisabled() || !actor->Is3DLoaded() ||
+                    actor->GetPosition().GetDistance(player->GetPosition()) > kNear) {
+                    continue;
+                }
+                const auto  to = actor->GetPosition() - from;
+                const float ahead = to.x * fx + to.y * fy;
+                if (ahead > 0.0f && std::abs(to.x * fy - to.y * fx) < kBody && (!best || ahead < bestAhead)) {
+                    best = actor.get();
+                    bestAhead = ahead;
+                }
+            }
+            return best;
+        }
 
         // Main thread: the NPC a hotkey acts on - the actor under the crosshair (becomes the target). 0.4.170 (user: the
         // hotkey opened the menu on an earlier target nowhere in sight): no NPC under the crosshair = nothing happens
@@ -228,6 +333,11 @@ namespace Hotkey
         {
             if (auto actor = Edit::CrosshairActor(); actor && !actor->IsPlayerRef()) {
                 Edit::SetTargetNow(actor, "hotkey crosshair");
+                return actor;
+            }
+            if (auto actor = Edit::CrosshairActor() ? nullptr : NamelessNpc()) {
+                logger::info("Hotkey: the NPC in front has no name, so it is never under the crosshair - {:08X} taken", actor->GetFormID());
+                Edit::SetTargetNow(actor, "hotkey, no name");
                 return actor;
             }
             logger::info("Hotkey: no NPC under the crosshair - nothing done");  // shows the key reached this plugin
@@ -271,7 +381,7 @@ namespace Hotkey
         // Main thread: the hotkey's action.
         void Run(Key a_key)
         {
-            if (RealMenu::Active()) {
+            if (RealMenu::Active() || RealMenu::ResettingInMenu()) {
                 return;
             }
             switch (a_key) {
@@ -296,8 +406,7 @@ namespace Hotkey
                 logger::info("Hotkey: Reset Player");
                 RealMenu::ResetPlayer();
                 break;
-            case Key::kRaceReset:  // inside the menu only (Poll)
-            case Key::kLeaveUndo:
+            case Key::kLeaveUndo:  // inside the menu only (Poll)
             case Key::kUndo:
             case Key::kRedo:
             case Key::kOpenWindow:  // in Poll (it also closes the window)
@@ -325,6 +434,8 @@ namespace Hotkey
             }
         }
 
+        void RunFired(const std::vector<Key>& a_fired);  // below
+
         // One poll: binding capture while a key button waits for a key, else the hotkeys.
         void Poll()
         {
@@ -334,6 +445,7 @@ namespace Hotkey
             }
             std::array<bool, 256> now{};
             const bool            capturing = g_capturing.load();
+            WatchTyping();
             if (capturing) {
                 for (int vk = 1; vk < 256; ++vk) {
                     now[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -357,8 +469,9 @@ namespace Hotkey
                         g_capturing = false;
                         break;
                     }
-                    if (Bindable(vk)) {
-                        Set(g_captureFor.load(), { static_cast<std::uint32_t>(vk), HeldMods(now) });
+                    const Binding pressed{ static_cast<std::uint32_t>(vk), HeldMods(now) };
+                    if (Bindable(vk) && !ClashesWithRaceMenu(g_captureFor.load(), pressed)) {  // else it waits for another key
+                        Set(g_captureFor.load(), pressed);
                         g_capturing = false;
                         break;
                     }
@@ -396,70 +509,108 @@ namespace Hotkey
                 }
             }
             g_prev = now;
-            if (!fired.empty()) {
-                // The menu / pause check runs on the main thread (the UI is not read from this thread).
-                SKSE::GetTaskInterface()->AddTask([fired = std::move(fired)]() {
-                    // Reset race look works only while RaceMenu is open (0.4.167: the player's own too; the others never then)
-                    auto ui = RE::UI::GetSingleton();
-                    if (std::ranges::find(fired, Key::kRaceReset) != fired.end() && ui &&
-                        ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Reset Current Look");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::ResetToStartLook(); });
+            if (fired.empty()) {
+                return;
+            }
+            if (!Probe::RaceMenuOpen()) {
+                SKSE::GetTaskInterface()->AddTask([fired = std::move(fired)]() { RunFired(fired); });
+                return;
+            }
+            SKSE::GetTaskInterface()->AddUITask([fired = std::move(fired)]() {
+                const auto typed = g_typedAt.load();
+                if (TypingInRaceMenu() || (typed != 0 && util::NowMs() - typed < 400)) {
+                    logger::info("Hotkey: key ignored - a text box is open in RaceMenu");
+                    return;
+                }
+                SKSE::GetTaskInterface()->AddTask([fired]() { RunFired(fired); });
+            });
+        }
+
+        // Main thread: the hotkeys whose key was just pressed (the menu / pause check is made here, the poll thread does not read the UI).
+        void RunFired(const std::vector<Key>& a_fired)
+        {
+            auto ui = RE::UI::GetSingleton();
+            if (RealMenu::MenuHeld()) {  // a look is still going on; Leave still works, and undo presses during an undo wait in line
+                const auto waits = [](Key a_key) {
+                    return a_key == Key::kRestore || a_key == Key::kResetNpc || a_key == Key::kResetPlayer || a_key == Key::kOutfit || a_key == Key::kHelmet ||
+                           (a_key == Key::kLeaveUndo && RealMenu::PlayerResetting()) ||
+                           ((a_key == Key::kUndo || a_key == Key::kRedo) && !RaceSwitch::UndoRunning());
+                };
+                auto fired = a_fired;
+                if (std::erase_if(fired, waits) > 0) {
+                    logger::info("Hotkey: RaceMenu key ignored - a look is still going on");
+                    RealMenu::TellWaiting();
+                    if (!fired.empty()) {
+                        RunFired(fired);
                     }
-                    if (std::ranges::find(fired, Key::kLeaveUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Leave");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::LeaveAndUndo(); });
-                    }
-                    if (std::ranges::find(fired, Key::kUndo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Undo");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Undo(); });
-                    }
-                    if (std::ranges::find(fired, Key::kRedo) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Redo");
-                        SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Redo(); });
-                    }
-                    // Outfit Toggle - RaceMenu open only (yours or on an NPC), not over the console
-                    if (std::ranges::find(fired, Key::kOutfit) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
-                        !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Outfit Toggle");
-                        RealMenu::ToggleOutfit();
-                    }
-                    // Helmet Toggle - RaceMenu open only, not over the console
-                    if (std::ranges::find(fired, Key::kHelmet) != fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
-                        !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
-                        logger::info("Hotkey: RaceMenu Helmet Toggle");
-                        RealMenu::ToggleHelmet();
-                    }
-                    // Open Window closes our window any time, opens it only when hotkeys may fire
-                    // It opens in
-                    // RaceMenu too (the game is paused there, so Allowed() is false) - not over the console / a blocking window
-                    if (std::ranges::find(fired, Key::kOpenWindow) != fired.end()) {
-                        const bool inRaceMenu = ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) && !ui->IsMenuOpen(RE::Console::MENU_NAME) &&
-                                                !SKSEMenuFramework::IsAnyBlockingWindowOpened();
-                        const bool mayOpen = Allowed() || inRaceMenu;
-                        SKSE::GetTaskInterface()->AddUITask([mayOpen]() { Menu::ToggleWindow(mayOpen); });
-                    }
-                    // Stop RaceMenu Queue - any time but over the console (the queue runs between RaceMenu sessions)
-                    if (std::ranges::find(fired, Key::kStopQueue) != fired.end() && !(ui && ui->IsMenuOpen(RE::Console::MENU_NAME))) {
-                        logger::info("Hotkey: Stop RaceMenu Queue");
-                        SKSE::GetTaskInterface()->AddTask([]() {
-                            const auto waiting = Edit::QueueNames().size();
-                            Edit::StopQueue();
-                            RE::DebugNotification(waiting ? "ShowRaceMenu NPC: RaceMenu queue stopped" : "ShowRaceMenu NPC: no RaceMenu queue to stop");
-                        });
-                    }
-                    // Open Inventory again while the inventory it opened is up (the game is paused then) closes it
-                    if (std::ranges::find(fired, Key::kOpenInventory) != fired.end() && Inventory::CloseOpened()) {
-                        logger::info("Hotkey: Open NPC Inventory - closed the inventory it opened");
-                        return;
-                    }
-                    if (!Allowed()) {
-                        return;
-                    }
-                    for (const auto key : fired) {
-                        Run(key);
-                    }
+                    return;
+                }
+            }
+            // The resets for the actor RaceMenu is open on
+            if (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) && !ui->IsMenuOpen(RE::Console::MENU_NAME) &&
+                !ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME)) {
+                const auto pressed = [&a_fired](Key a_key) { return std::ranges::find(a_fired, a_key) != a_fired.end(); };
+                if (pressed(Key::kRestore) || pressed(Key::kResetNpc) || pressed(Key::kResetPlayer)) {
+                    const bool player = pressed(Key::kResetPlayer);
+                    logger::info("Hotkey: {} in RaceMenu", player ? "Reset Player" : "Reset NPC");
+                    RealMenu::ResetInMenu(player);
+                }
+            }
+            if (std::ranges::find(a_fired, Key::kLeaveUndo) != a_fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                logger::info("Hotkey: RaceMenu Leave");
+                SKSE::GetTaskInterface()->AddUITask([]() {
+                    RealMenu::HornsAsAtOpen();
+                    RaceSwitch::LeaveAndUndo();
                 });
+            }
+            if (std::ranges::find(a_fired, Key::kUndo) != a_fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                logger::info("Hotkey: RaceMenu Undo");
+                SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Undo(); });
+            }
+            if (std::ranges::find(a_fired, Key::kRedo) != a_fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME)) {
+                logger::info("Hotkey: RaceMenu Redo");
+                SKSE::GetTaskInterface()->AddUITask([]() { RaceSwitch::Redo(); });
+            }
+            // Outfit Toggle - RaceMenu open only (yours or on an NPC), not over the console
+            if (std::ranges::find(a_fired, Key::kOutfit) != a_fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
+                !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+                logger::info("Hotkey: RaceMenu Outfit Toggle");
+                RealMenu::ToggleOutfit();
+            }
+            // Helmet Toggle - RaceMenu open only, not over the console
+            if (std::ranges::find(a_fired, Key::kHelmet) != a_fired.end() && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) &&
+                !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+                logger::info("Hotkey: RaceMenu Helmet Toggle");
+                RealMenu::ToggleHelmet();
+            }
+            // Open Window closes our window any time, opens it only when hotkeys may fire
+            // It opens in
+            // RaceMenu too (the game is paused there, so Allowed() is false) - not over the console / a blocking window
+            if (std::ranges::find(a_fired, Key::kOpenWindow) != a_fired.end()) {
+                const bool inRaceMenu = ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) && !ui->IsMenuOpen(RE::Console::MENU_NAME) &&
+                                        !SKSEMenuFramework::IsAnyBlockingWindowOpened();
+                const bool mayOpen = Allowed() || inRaceMenu;
+                SKSE::GetTaskInterface()->AddUITask([mayOpen]() { Menu::ToggleWindow(mayOpen); });
+            }
+            // Stop RaceMenu Queue - any time but over the console (the queue runs between RaceMenu sessions)
+            if (std::ranges::find(a_fired, Key::kStopQueue) != a_fired.end() && !(ui && ui->IsMenuOpen(RE::Console::MENU_NAME))) {
+                logger::info("Hotkey: Stop RaceMenu Queue");
+                SKSE::GetTaskInterface()->AddTask([]() {
+                    const auto waiting = Edit::QueueNames().size();
+                    Edit::StopQueue();
+                    RE::DebugNotification(waiting ? "ShowRaceMenu NPC: RaceMenu queue stopped" : "ShowRaceMenu NPC: no RaceMenu queue to stop");
+                });
+            }
+            // Open Inventory again while the inventory it opened is up (the game is paused then) closes it
+            if (std::ranges::find(a_fired, Key::kOpenInventory) != a_fired.end() && Inventory::CloseOpened()) {
+                logger::info("Hotkey: Open NPC Inventory - closed the inventory it opened");
+                return;
+            }
+            if (!Allowed()) {
+                return;
+            }
+            for (const auto key : a_fired) {
+                Run(key);
             }
         }
     }
@@ -486,9 +637,9 @@ namespace Hotkey
         }).detach();
         logger::info("Hotkey: Inventory Equip Toggle: {}, Reset Player: {}, Safe Mode: {}", Name(Get(Key::kEquipKey)), Name(Get(Key::kResetPlayer)),
             Name(Get(Key::kSafeMode)));
-        logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Reset Current Look: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm presets and sculpts: {}; full inventory: player {}, NPC {})",
+        logger::info("Hotkey reader started (Open Window: {}, Open NPC Inventory: {}, ShowRaceMenu Player: {}, ShowRaceMenu NPC: {}, Reset NPC: {}, Reset NPC old key: {}, RaceMenu Leave: {}, RaceMenu Undo: {}, RaceMenu Redo: {}, Stop RaceMenu Queue: {}, Freeze NPC Toggle: {}, RaceMenu Outfit Toggle: {}, RaceMenu Helmet Toggle: {}; confirm presets and sculpts: {}; full inventory: player {}, NPC {})",
             Name(Get(Key::kOpenWindow)), Name(Get(Key::kOpenInventory)), Name(Get(Key::kPlayerMenu)), Name(Get(Key::kNpcMenu)), Name(Get(Key::kRestore)), Name(Get(Key::kResetNpc)),
-            Name(Get(Key::kRaceReset)), Name(Get(Key::kLeaveUndo)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
+            Name(Get(Key::kLeaveUndo)), Name(Get(Key::kUndo)), Name(Get(Key::kRedo)), Name(Get(Key::kStopQueue)), Name(Get(Key::kFreeze)), Name(Get(Key::kOutfit)), Name(Get(Key::kHelmet)), GetOption(Option::kConfirmPresets) ? "on" : "off",
             GetOption(Option::kFullInvPlayer) ? "on" : "off", GetOption(Option::kFullInvNpc) ? "on" : "off");
     }
 

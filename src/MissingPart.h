@@ -10,6 +10,7 @@ struct MissingPart
     std::string plugin;  // "" for a texture
     std::string text;    // what follows
     std::string detail;  // only for the log: IDs, mesh files
+    std::string layer;   // a makeup texture nobody picked (as TintKey): the race may name it itself
 
     std::string Line() const { return kind + " - " + plugin + text; }
 };

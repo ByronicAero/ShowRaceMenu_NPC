@@ -31,7 +31,21 @@ namespace Teleport
         std::unordered_map<RE::FormID, RE::FormID> g_homes;  // actor ref -> marker where she stood before Teleport to Me
         // Actors being sent back now, and until when that counts at the latest (an answer that never comes). Main thread only.
         std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_leaving;
-        std::set<RE::FormID>                       g_placed;  // actors PlaceAtPlayer made this game run (main thread)
+        std::map<RE::FormID, RE::FormID>           g_placed;  // actors this plugin placed -> their NPC record; in the save too. Under g_homeLock
+
+        // a_actor is a copy this plugin placed; it is forgotten then (it is about to go).
+        bool TakePlaced(RE::Actor* a_actor)
+        {
+            std::lock_guard lock(g_homeLock);
+            const auto      it = g_placed.find(a_actor->GetFormID());
+            if (it == g_placed.end()) {
+                return false;
+            }
+            const auto base = a_actor->GetActorBase();
+            const bool same = base && base->GetFormID() == it->second;  // else the game gave its ID to another one
+            g_placed.erase(it);
+            return same;
+        }
 
         // A Papyrus call that needs no answer.
         void NoAnswer(const Papyrus::Variable&) {}
@@ -294,7 +308,7 @@ namespace Teleport
             // (FF... reference) has no editor location - the move went nowhere. One this plugin placed (its record had no
             // actor) is taken out of the game again; any other one stays where it is (another mod's actor).
             if (!markerId && (a_actor->GetFormID() >> 24) == 0xFF) {
-                if (g_placed.erase(a_actor->GetFormID()) > 0) {
+                if (TakePlaced(a_actor)) {
                     const auto name = Name(a_actor);
                     auto       chain = Papyrus::Chain::Make();
                     chain->Then([a_actor](Papyrus::Done d) { return Papyrus::CallMethod(a_actor, "ObjectReference", "Disable", d, false); });
@@ -500,6 +514,62 @@ namespace Teleport
         }
     }
 
+    // Main thread: a new actor of the NPC record a_base next to the player (0 = could not be placed).
+    static RE::FormID PlaceOne(RE::PlayerCharacter* a_player, RE::FormID a_base)
+    {
+        auto npc = RE::TESForm::LookupByID<RE::TESNPC>(a_base);
+        auto placed = npc ? a_player->PlaceObjectAtMe(npc, false) : RE::NiPointer<RE::TESObjectREFR>();
+        if (placed) {
+            const auto      actor = placed->As<RE::Actor>();
+            const auto      base = actor ? actor->GetActorBase() : nullptr;  // a record made from a template gets one of its own
+            std::lock_guard lock(g_homeLock);
+            g_placed[placed->GetFormID()] = base ? base->GetFormID() : a_base;  // Send Back takes it out again
+        }
+        logger::info("Teleport: {} [{:08X}] had no actor in the game - {}", npc && npc->GetFullName() ? npc->GetFullName() : "?", a_base,
+            placed ? std::format("a new one placed next to you ({:08X})", placed->GetFormID()) : std::string("could not be placed"));
+        return placed ? placed->GetFormID() : 0;
+    }
+
+    void OnSave(SKSE::SerializationInterface* a_intfc)
+    {
+        std::lock_guard lock(g_homeLock);
+        if (g_placed.empty()) {
+            return;
+        }
+        const auto count = static_cast<std::uint32_t>(g_placed.size());
+        bool       ok = a_intfc->OpenRecord(kPlacedRecord, 1) && a_intfc->WriteRecordData(&count, sizeof(count));
+        for (const auto& [ref, base] : g_placed) {
+            ok = ok && a_intfc->WriteRecordData(&ref, sizeof(ref)) && a_intfc->WriteRecordData(&base, sizeof(base));
+        }
+        if (!ok) {
+            logger::warn("Teleport: the copies placed next to you were not written to this save - Send Back won't remove them after you load it");
+        }
+    }
+
+    void OnLoadRecord(SKSE::SerializationInterface* a_intfc)
+    {
+        std::lock_guard lock(g_homeLock);
+        std::uint32_t   count = 0;
+        a_intfc->ReadRecordData(&count, sizeof(count));
+        for (std::uint32_t i = 0; i < count; ++i) {
+            RE::FormID ref = 0, base = 0;
+            if (a_intfc->ReadRecordData(&ref, sizeof(ref)) != sizeof(ref) || a_intfc->ReadRecordData(&base, sizeof(base)) != sizeof(base)) {
+                break;
+            }
+            // a copy's own ID stays (FF...); its record's moves with the load order
+            if (base >= 0xFF000000 || a_intfc->ResolveFormID(base, base)) {
+                g_placed[ref] = base;
+            }
+        }
+        logger::info("Teleport: {} placed copies known from this save", g_placed.size());
+    }
+
+    void OnRevert()
+    {
+        std::lock_guard lock(g_homeLock);
+        g_placed.clear();
+    }
+
     void PlaceAtPlayer(std::vector<RE::FormID> a_bases)
     {
         if (a_bases.empty()) {
@@ -511,13 +581,7 @@ namespace Teleport
                 return;
             }
             for (const auto id : a_bases) {
-                auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
-                auto placed = npc ? player->PlaceObjectAtMe(npc, false) : RE::NiPointer<RE::TESObjectREFR>();
-                if (placed) {
-                    g_placed.insert(placed->GetFormID());  // Send Back takes it out again
-                }
-                logger::info("Teleport: {} [{:08X}] had no actor in the game - {}", npc && npc->GetFullName() ? npc->GetFullName() : "?", id,
-                    placed ? std::format("a new one placed next to you ({:08X})", placed->GetFormID()) : std::string("could not be placed"));
+                PlaceOne(player, id);
             }
             Logging::RescanSoon(2000);
         });
@@ -570,6 +634,35 @@ namespace Teleport
         return it != g_leaving.end() && std::chrono::steady_clock::now() < it->second;
     }
 
+    bool HasNoPlace(RE::FormID a_ref)
+    {
+        if (a_ref < 0xFF000000 || HomeOf(a_ref)) {
+            return false;
+        }
+        std::lock_guard lock(g_homeLock);
+        return !g_placed.contains(a_ref);
+    }
+
+    void Remove(std::vector<RE::FormID> a_refs)
+    {
+        SKSE::GetTaskInterface()->AddTask([refs = std::move(a_refs)]() {
+            for (const auto id : refs) {
+                const auto actor = RE::TESForm::LookupByID<RE::Actor>(id);
+                const auto base = actor ? actor->GetActorBase() : nullptr;
+                if (!base || actor->IsPlayerRef() || !HasNoPlace(id) || RealMenu::IsEditing(id)) {
+                    logger::info("Teleport: {:08X} not removed (gone, has a place now, or RaceMenu is open on it)", id);
+                    continue;
+                }
+                logger::info("Teleport: {} [{:08X}] - the user said Yes to removing it", Name(actor), id);
+                {
+                    std::lock_guard lock(g_homeLock);
+                    g_placed[id] = base->GetFormID();
+                }
+                SendBackOne(actor);
+            }
+        });
+    }
+
     bool HasSpot(RE::FormID a_ref)
     {
         return HomeOf(a_ref) != 0;
@@ -590,11 +683,71 @@ namespace Teleport
         });
     }
 
-    void BringThen(RE::FormID a_ref, std::function<void(RE::Actor*)> a_then, int a_sendBackSeconds, std::string a_what)
+    void PlaceThen(RE::FormID a_base, std::function<void(RE::Actor*)> a_then, int a_sendBackSeconds, std::string a_what)
     {
-        logger::info("Teleport: {:08X} not near you - brought here for {}", a_ref, a_what);
-        ToPlayer({ a_ref }, false);  // RaceMenu stands it up itself
-        std::thread([a_ref, a_then = std::move(a_then), a_sendBackSeconds, a_what]() {
+        SKSE::GetTaskInterface()->AddTask([a_base, a_then = std::move(a_then), a_sendBackSeconds, a_what = std::move(a_what)]() {
+            auto       player = RE::PlayerCharacter::GetSingleton();
+            const auto ref = player ? PlaceOne(player, a_base) : 0;
+            if (!ref) {
+                RE::DebugNotification("ShowRaceMenu NPC: couldn't bring that NPC here");
+                return;
+            }
+            Logging::RescanSoon(2000);
+            BringThen(ref, a_then, a_sendBackSeconds, a_what, true);
+        });
+    }
+
+    static std::atomic<int> g_hidden{ 0 };  // hidden copies in the game
+
+    int HiddenCopies() { return g_hidden.load(); }
+
+    // Main thread, once a second: the hidden copy a_id of a_base is deleted once the game ran for a_seconds.
+    static void EndHiddenCopy(RE::FormID a_id, RE::FormID a_base, int a_seconds)
+    {
+        Later(1.0f, [a_id, a_base, a_seconds]() {
+            const auto ui = RE::UI::GetSingleton();
+            const bool ran = ui && !ui->GameIsPaused();
+            if (a_seconds > 0) {
+                EndHiddenCopy(a_id, a_base, ran ? a_seconds - 1 : a_seconds);
+                return;
+            }
+            const auto copy = RE::TESForm::LookupByID<RE::Actor>(a_id);
+            const auto base = copy ? copy->GetActorBase() : nullptr;
+            if (base && base->GetFormID() == a_base && copy->IsDisabled()) {  // another game loaded meanwhile: the ID can be someone else's
+                Papyrus::CallMethod(copy, "ObjectReference", "Delete", NoAnswer);
+                logger::info("Teleport: hidden copy {:08X} taken out of the game again", a_id);
+            }
+            Later(1.0f, []() { --g_hidden; });
+            Logging::RescanSoon(2000);
+        });
+    }
+
+    bool OnHiddenCopy(RE::FormID a_base, const std::function<void(RE::Actor*)>& a_do, std::string_view a_what)
+    {
+        auto       player = RE::PlayerCharacter::GetSingleton();
+        auto       npc = RE::TESForm::LookupByID<RE::TESNPC>(a_base);
+        const auto placed = player && npc ? player->PlaceObjectAtMe(npc, false) : RE::NiPointer<RE::TESObjectREFR>();
+        const auto copy = placed ? placed->As<RE::Actor>() : nullptr;
+        if (!copy) {
+            logger::warn("Teleport: no hidden copy of {:08X} - {} not done", a_base, a_what);
+            return false;
+        }
+        copy->Disable();  // in the same frame: it gets no 3D
+        logger::info("Teleport: {} [{:08X}] has no actor in the game - {} on a hidden copy ({:08X})", Name(copy), a_base, a_what, copy->GetFormID());
+        ++g_hidden;
+        const auto base = copy->GetActorBase();  // a record made from a template gets one of its own
+        EndHiddenCopy(copy->GetFormID(), base ? base->GetFormID() : a_base, 10);
+        a_do(copy);
+        return true;
+    }
+
+    void BringThen(RE::FormID a_ref, std::function<void(RE::Actor*)> a_then, int a_sendBackSeconds, std::string a_what, bool a_here)
+    {
+        if (!a_here) {
+            logger::info("Teleport: {:08X} not near you - brought here for {}", a_ref, a_what);
+            ToPlayer({ a_ref }, false);  // RaceMenu stands it up itself
+        }
+        std::thread([a_ref, a_then = std::move(a_then), a_sendBackSeconds, a_what, a_here]() {
             for (int i = 0; i < 60; ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 auto loaded = std::make_shared<std::promise<bool>>();  // shared: a late answer after a timeout stays valid
@@ -634,10 +787,11 @@ namespace Teleport
                     // Opened on it again within the 2 s: from the start. Asked and sent back in one step on the main thread, where
                     // sessions start too.
                     for (bool sent = false; !sent;) {
-                        while (RealMenu::Active()) {
+                        while (RealMenu::Active() || RealMenu::ResettingInMenu()) {
                             std::this_thread::sleep_for(std::chrono::milliseconds(500));
                         }
-                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                        // a placed copy is deleted, not moved: its look has to be written and on it first
+                        std::this_thread::sleep_for(std::chrono::seconds(a_here ? 6 : 2));
                         auto gone = std::make_shared<std::atomic<int>>(0);  // 1 = on its way, 2 = RaceMenu is open on it again
                         SKSE::GetTaskInterface()->AddTask([a_ref, gone]() {
                             if (RealMenu::IsEditing(a_ref)) {

@@ -12,8 +12,7 @@ namespace Hotkey
         kPlayerMenu,
         kNpcMenu,
         kRestore,   // "Reset Lazy Follower"
-        kResetNpc,  // "Reset NPC" (0.4.71)
-        kRaceReset,  // "Reset race look" (0.4.166; 0.5.120 "RaceMenu Reset Current Look"): while RaceMenu is open only; 0.5.120: Default Race/Sex Reset key removed
+        kResetNpc,  // "Reset NPC" (0.4.71). The resets also work in RaceMenu, on the actor it is open on (RealMenu::ResetInMenu)
         kLeaveUndo,  // "Leave and undo" (0.4.167): while RaceMenu is open only
         kUndo,          // "RaceMenu Undo" (0.4.191): while RaceMenu is open only
         kRedo,          // "RaceMenu Redo" (0.4.191): while RaceMenu is open only

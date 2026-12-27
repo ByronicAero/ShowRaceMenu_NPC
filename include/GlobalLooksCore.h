@@ -66,6 +66,13 @@ namespace GlobalLooks
         return { !a_original || a_slot == a_original ? a_look : 0, 0 };  // else another race was picked in Lazy Followers NG
     }
 
+    // The sex an edited Lazy Follower gets: a_now = as Lazy Followers NG has it, a_look = the edit's, a_from = before the edit. An edit that
+    // changed it counts as long as Lazy Followers NG has the one from before.
+    inline bool SexFor(bool a_now, bool a_look, bool a_from) { return a_now == a_from ? a_look : a_now; }
+
+    // The sex a save gets for it: the one from before the edit while the edit's is on, else as it is.
+    inline bool SexForSave(bool a_now, bool a_look, bool a_from) { return a_now == a_look ? a_from : a_now; }
+
     // "_<plugin>_<id>" -> plugin file name + form ID in it; "" when it is none.
     inline std::pair<std::string, std::uint32_t> FormOfOwner(const std::string& a_owner)
     {

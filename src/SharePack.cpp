@@ -9,6 +9,7 @@
 
 #include "BakedTint.h"
 #include "Logging.h"
+#include "PluginLooks.h"
 #include "RealMenu.h"
 #include "SharePackCore.h"
 #include "Tint.h"
@@ -141,8 +142,16 @@ namespace SharePack
                     npc.dds = stem + ".dds";
                     add(npc.dds, dds);
                 }
-                if (root.contains("srmnpcBakedTint") && root["srmnpcBakedTint"].is_object() && !job.face.empty()) {
-                    root["srmnpcBakedTint"]["file"] = job.face;  // an older look can name its own .dds there
+                const auto face = EditedFace(root, job.face);  // an older look can name its own .dds there
+                if (root.contains("srmnpcBakedTint") && root["srmnpcBakedTint"].is_object() && !face.empty()) {
+                    root["srmnpcBakedTint"]["file"] = face;
+                }
+                if (const auto from = npc.colours == Colours::kDraw && util::Lower(face) != util::Lower(job.face) ? FaceTintOf(face) : std::nullopt) {
+                    const auto data = RE::TESDataHandler::GetSingleton();
+                    const auto other = data ? data->LookupForm<RE::TESNPC>(from->second & 0xFFFFFF, from->first) : nullptr;
+                    const auto mod = other ? PluginLooks::LookAddonOf(other) : std::string();
+                    needed[mod.empty() ? from->first : mod].insert(npc.name);  // the mod with that face file
+                    logger::info("SharePack: the face colours of {} are drawn on {} ({})", npc.name, face, mod.empty() ? from->first : mod);
                 }
                 root.erase(kFromPack);
                 root.erase("srmnpcOBody");  // the body it had here before the edit
@@ -211,7 +220,7 @@ namespace SharePack
                     return data;
                 }
             }
-            return BakedTint::DrawLook(a_look, a_npc.colours == Colours::kDraw ? a_face : std::string());
+            return BakedTint::DrawLook(a_look, a_npc.colours == Colours::kDraw ? EditedFace(a_look, a_face) : std::string());
         }
 
         // The pack folders there are.
@@ -358,7 +367,7 @@ namespace SharePack
                             auto       now = npc->GetFile(-1);
                             const auto winner = now ? std::string(now->GetFilename()) : std::string();
                             if (!n.madeWith.empty() && util::Lower(n.madeWith) != util::Lower(winner)) {
-                                e.note = std::format("made with {}", n.madeWith);
+                                e.note = std::format("Made With {}", n.madeWith);
                             }
                         }
                         info.npcs.push_back(std::move(e));

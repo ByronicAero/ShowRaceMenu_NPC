@@ -56,7 +56,10 @@ namespace RaceSwitch
     // 0.4.167 (user: a hotkey to leave the menu and undo everything), UI thread, while RaceMenu is open (player or NPC):
     // sex and race back to the ones the menu opened on, their start look, then the menu closes like Done (no name box)
     // and this session's race / sex looks are not kept. Steps ~2.5 s apart.
-    void LeaveAndUndo();
+    // False: not now (no menu, or no start look yet).
+    bool LeaveAndUndo();
+    // UI thread: the menu closes at once and nothing of it is saved; the look stays as it is (a reset follows). False: it could not.
+    bool CloseWithoutSaving();
 
     // How long SwitchThen waits after each change: kFull = as long as every step of it takes, kShort = without the start look,
     // kFast = also the race change right after the sex change (the player).
@@ -75,9 +78,9 @@ namespace RaceSwitch
     // UI thread: RaceMenu closed like Done, without the name box. a_what: log text.
     void CloseMenu(std::string_view a_what);
 
-    // Back to her look at the menu's open - sex, race, then that
-    // race's start look; the menu stays open. UI thread.
-    void ResetToStartLook();
+    // UI thread, RaceMenu open: the look the player has now counts as the one the menu opened with (Leave and undo, Reset race
+    // look go back to it); undo steps and race / sex looks from before are gone.
+    void StartFromNow();
 
     // Any thread - a change in the open
     // RaceMenu (a_what: the menu call / mod event, for the log). When nothing changes for a moment her look is kept as
@@ -97,6 +100,8 @@ namespace RaceSwitch
     // UI thread, RaceMenu open (hotkeys): the look one step back / forward; a step on another race / sex switches the
     // menu there first (its own ChangeSex / ChangeRace, ~2.5 s each).
     void Undo();
+    bool UndoRunning();  // an undo / redo step is going on: further presses wait in line
+    bool LookOnItsWay();  // the look of the race + sex just picked is not on yet
     void Redo();
 
     // True once if the menu's last close was a Leave and undo (set when the

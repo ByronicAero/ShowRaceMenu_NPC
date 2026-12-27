@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 2.0.2 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 2.0.3 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,11 +38,28 @@ find_package(minhook CONFIG REQUIRED)  # function hooks (Probe: GFxValue::Object
 
 include("${commonlibsse_SOURCE_DIR}/cmake/CommonLibSSE.cmake")
 
+# No source file grows past 3000 lines (RealMenu.cpp once had 24000 and nobody could find anything in it): a new part gets a file
+# of its own. RaceSwitch.cpp is older and longer - it may not grow either.
+file(GLOB_RECURSE SRMNPC_SOURCES src/*.cpp src/*.h)
+foreach(SRMNPC_FILE ${SRMNPC_SOURCES})
+    file(READ "${SRMNPC_FILE}" SRMNPC_TEXT)
+    string(REGEX REPLACE "[^\n]+" "" SRMNPC_TEXT "${SRMNPC_TEXT}")
+    string(LENGTH "${SRMNPC_TEXT}" SRMNPC_LINES)
+    get_filename_component(SRMNPC_NAME "${SRMNPC_FILE}" NAME)
+    set(SRMNPC_LIMIT 3000)
+    if(SRMNPC_NAME STREQUAL "RaceSwitch.cpp")
+        set(SRMNPC_LIMIT 6600)
+    endif()
+    if(SRMNPC_LINES GREATER SRMNPC_LIMIT)
+        message(FATAL_ERROR "${SRMNPC_NAME} has ${SRMNPC_LINES} lines (limit ${SRMNPC_LIMIT}) - move a part of it into a file of its own, do not raise the limit")
+    endif()
+endforeach()
+
 add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 2.0.2
+    VERSION 2.0.3
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -54,6 +71,38 @@ add_commonlibsse_plugin(
         src/Menu.cpp
         src/Logging.cpp
         src/RealMenu.cpp
+        src/RealMenu/ApplyLook.cpp
+        src/RealMenu/BakedParts.cpp
+        src/RealMenu/BakedTextures.cpp
+        src/RealMenu/BeardBrowColours.cpp
+        src/RealMenu/BodyColour.cpp
+        src/RealMenu/EmptyFace.cpp
+        src/RealMenu/FaceShape.cpp
+        src/RealMenu/FittedParts.cpp
+        src/RealMenu/Followers.cpp
+        src/RealMenu/HeadBuild.cpp
+        src/RealMenu/LookHold.cpp
+        src/RealMenu/LookList.cpp
+        src/RealMenu/LooksAndSaves.cpp
+        src/RealMenu/MenuCamera.cpp
+        src/RealMenu/MenuHooks.cpp
+        src/RealMenu/NpcControls.cpp
+        src/RealMenu/OriginalLook.cpp
+        src/RealMenu/PanelEvents.cpp
+        src/RealMenu/PartMeshes.cpp
+        src/RealMenu/PlayerLook.cpp
+        src/RealMenu/PlayerReads.cpp
+        src/RealMenu/PresetColours.cpp
+        src/RealMenu/PresetPrompts.cpp
+        src/RealMenu/PresetRace.cpp
+        src/RealMenu/RaceMorph.cpp
+        src/RealMenu/ResetInMenu.cpp
+        src/RealMenu/ResetNpc.cpp
+        src/RealMenu/SaveLook.cpp
+        src/RealMenu/SessionColours.cpp
+        src/RealMenu/SliderFiles.cpp
+        src/RealMenu/TintRenders.cpp
+        src/RealMenu/TintableTextures.cpp
         src/HairPos.cpp
         src/Anims.cpp
         src/Hotkey.cpp
@@ -73,6 +122,13 @@ add_commonlibsse_plugin(
         src/GlobalLooks.cpp
         src/AddOns.cpp
         src/SharePack.cpp
+        src/SkinHair.cpp
+        src/SkinHorns.cpp
+        src/PartColours.cpp
+        src/PlainHair.cpp
+        src/FacePaints.cpp
+        src/RaceList.cpp
+        src/BodyLights.cpp
 )
 
 # 0.5.115 (Skyrim 1.7.104): SKSE 2.3.1 loads a plugin on 1.7 only with versionIndependenceEx bit 1 (AddressLibraryV5);

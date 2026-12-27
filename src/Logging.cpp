@@ -195,7 +195,7 @@ namespace Logging
             Row  r;
             r.record = a_actor->GetActorBase() ? a_actor->GetActorBase()->GetFormID() : 0;
             r.ref = a_actor->GetFormID();
-            r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(no name)";
+            r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(No Name)";
             r.sex = base && base->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_actor->GetRace());
             r.unique = base && base->IsUnique();
@@ -225,7 +225,7 @@ namespace Logging
             r.record = a_npc ? a_npc->GetFormID() : 0;
             r.ref = a_ref;
             r.loaded = false;
-            r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(no name)";
+            r.actor = a_npc->GetFullName() && a_npc->GetFullName()[0] ? a_npc->GetFullName() : "(No Name)";
             r.sex = a_npc->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_npc->race);
             r.unique = a_npc->IsUnique();
@@ -236,7 +236,7 @@ namespace Logging
             r.lookAddon = PluginLooks::LookAddonOf(a_npc);
             r.baseId = std::format("{:08X}", a_npc->GetFormID());
             r.refId = a_ref ? std::format("{:08X}", a_ref) : "-";
-            r.location = "not loaded";
+            r.location = "Not Loaded";
             r.dead = a_ref && Teleport::IsDeadBody(RE::TESForm::LookupByID<RE::Actor>(a_ref));
             r.state = "Modified";
             r.lf = a_lf;
@@ -289,6 +289,35 @@ namespace Logging
                     if (auto actor = form->As<RE::Actor>(); Listed(actor, player, true)) {  // disabled too
                         out.push_back(actor);
                     }
+                }
+            }
+            return out;
+        }
+
+        // Main thread: base / face NPC -> an actor reference of it the game holds.
+        std::unordered_map<RE::FormID, RE::FormID> RefsByBase()
+        {
+            std::unordered_map<RE::FormID, RE::FormID> out;
+            for (auto actor : AllActors()) {
+                if (auto base = actor->GetActorBase()) {
+                    out.emplace(base->GetFormID(), actor->GetFormID());
+                    if (auto face = base->GetRootFaceNPC(); face && face != base) {
+                        out.emplace(face->GetFormID(), actor->GetFormID());
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Main thread: the NPC records with an edited look -> a Lazy Follower.
+        std::unordered_map<RE::FormID, bool> EditedRecords()
+        {
+            std::unordered_map<RE::FormID, bool> out;
+            for (const auto& m : RealMenu::ModifiedForms()) {
+                auto form = RE::TESForm::LookupByID(m.id);
+                auto actor = form ? form->As<RE::Actor>() : nullptr;
+                if (auto npc = actor ? actor->GetActorBase() : form ? form->As<RE::TESNPC>() : nullptr) {
+                    out.emplace(npc->GetFormID(), m.lf);
                 }
             }
             return out;
@@ -372,14 +401,7 @@ namespace Logging
             }
             if (!refsMade) {
                 refsMade = true;
-                for (auto a : AllActors()) {
-                    if (auto b = a->GetActorBase()) {
-                        refs.emplace(b->GetFormID(), a->GetFormID());
-                        if (auto face = b->GetRootFaceNPC(); face && face != b) {
-                            refs.emplace(face->GetFormID(), a->GetFormID());
-                        }
-                    }
-                }
+                refs = RefsByBase();
             }
             const auto ref = refs.find(npc->GetFormID());
             rows.push_back(BaseRow(npc, false, ref != refs.end() ? ref->second : 0));
@@ -418,17 +440,14 @@ namespace Logging
                     } else if (npc) {
                         if (!actor && !refsMade) {
                             refsMade = true;
-                            for (auto a : AllActors()) {
-                                if (auto b = a->GetActorBase()) {
-                                    refs.emplace(b->GetFormID(), a->GetFormID());
-                                    if (auto face = b->GetRootFaceNPC(); face && face != b) {
-                                        refs.emplace(face->GetFormID(), a->GetFormID());
-                                    }
-                                }
-                            }
+                            refs = RefsByBase();
                         }
                         const auto it = refs.find(npc->GetFormID());
                         rows.push_back(BaseRow(npc, m.lf, actor ? actor->GetFormID() : it != refs.end() ? it->second : 0));
+                        if (rows.back().ref == 0 && !m.lf && npc->GetFormID() < 0xFF000000) {  // as in the Find list: Teleport to Me places one
+                            rows.back().base = npc->GetFormID();
+                            rows.back().location = "Not Placed";
+                        }
                         rowActors.push_back(actor);  // a known actor (not loaded) finds its own look file best
                         rowNpcs.push_back(npc);
                     }
@@ -465,10 +484,11 @@ namespace Logging
                 for (std::size_t i = 0; i < actors.size(); ++i) {
                     rows.push_back(ActorRow(actors[i], i < states.size() ? states[i] : "?", i < lf.size() && lf[i], actors[i]->Is3DLoaded()));
                     if (actors[i]->IsDisabled()) {
-                        rows.back().location += " (disabled)";  // listed, marked
+                        rows.back().location += " (Disabled)";  // listed, marked
                     }
                 }
-                FillMissing(rows, actors, {});
+                const auto               edited = EditedRecords();
+                std::vector<RE::TESNPC*> rowNpcs(rows.size(), nullptr);  // the record of each 'not placed' row
                 // 0.5.36 (user video 2026-12-09 22-32-04: COR_AllRace.esp's preset NPCs not findable - ModExplorer lists
                 // records): every NPC record no actor of the game uses (never placed) as a 'not placed' row - Teleport to Me
                 // places one next to you. Not the player record, children, or bases made while playing.
@@ -488,14 +508,17 @@ namespace Logging
                             (npc->race && npc->race->data.flags.all(RE::RACE_DATA::Flag::kChild))) {
                             continue;
                         }
-                        Row r = BaseRow(npc, false, 0);
+                        const auto edit = edited.find(npc->GetFormID());
+                        Row        r = BaseRow(npc, edit != edited.end() && edit->second, 0);
                         r.base = npc->GetFormID();
-                        r.location = "not placed";
-                        r.state = "-";
+                        r.location = "Not Placed";
+                        r.state = edit != edited.end() ? "Modified" : "Default";
                         rows.push_back(std::move(r));
+                        rowNpcs.push_back(npc);
                         ++notPlaced;
                     }
                 }
+                FillMissing(rows, actors, rowNpcs);
                 logger::info("Logging: Find list - {} NPC record(s) with no actor added as 'not placed'", notPlaced);
                 std::ranges::sort(rows, [](const Row& a_l, const Row& a_r) { return a_l.actor < a_r.actor; });
                 const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -516,12 +539,30 @@ namespace Logging
         if (!g_pageShown.load()) {
             return;  // nobody looked at the lists yet - their first view scans
         }
-        std::thread([a_ms]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+        // Asked for many times at once (Reset All): one scan per quarter of a second is enough
+        using Quarter = std::chrono::duration<long long, std::ratio<1, 4>>;
+        static std::mutex          lock;
+        static std::set<long long> planned;
+        const auto                 due = std::chrono::ceil<Quarter>(std::chrono::steady_clock::now() + std::chrono::milliseconds(a_ms));
+        {
+            std::lock_guard guard(lock);
+            if (!planned.insert(due.time_since_epoch().count()).second) {
+                return;
+            }
+        }
+        std::thread([due]() {
+            std::this_thread::sleep_until(due);
+            {
+                std::lock_guard guard(lock);
+                planned.erase(due.time_since_epoch().count());
+            }
             Rescan();
             ScanModified();
             if (g_allBuilt.load()) {
                 ScanAll();  // the Find list's State after a Done / reset too
+            }
+            if (!RecentRows().empty()) {
+                ScanRecent();
             }
         }).detach();
     }
@@ -582,6 +623,19 @@ namespace Logging
 
     bool ScanningRecent() { return g_recentScanning.load(); }
 
+    namespace
+    {
+        // g_recent as the settings file keeps it. Under g_recentLock.
+        std::string RecentText()
+        {
+            std::string text;
+            for (const auto& [ref, base] : g_recent) {
+                text += std::format("{}{:08X}:{:08X}", text.empty() ? "" : ",", ref, base);
+            }
+            return text;
+        }
+    }
+
     void NoteRecent(RE::FormID a_ref, RE::FormID a_base)
     {
         if (!a_ref && !a_base) {
@@ -596,9 +650,7 @@ namespace Logging
             if (g_recent.size() > kRecentMax) {
                 g_recent.resize(kRecentMax);
             }
-            for (const auto& [ref, base] : g_recent) {
-                text += std::format("{}{:08X}:{:08X}", text.empty() ? "" : ",", ref, base);
-            }
+            text = RecentText();
         }
         Hotkey::SetText("recentNpcs", text);
     }
@@ -617,8 +669,11 @@ namespace Logging
             }
             std::vector<Row> rows;
             try {
-                std::vector<RE::Actor*> rowActors;  // of each row, null = not in the game now
-                const auto              loaded = LoadedByBase();
+                std::vector<RE::Actor*>  rowActors;  // of each row, null = not in the game now
+                std::vector<RE::TESNPC*> rowNpcs;
+                const auto               loaded = LoadedByBase();
+                std::optional<std::unordered_map<RE::FormID, RE::FormID>> refs;    // made when the first one is needed
+                std::optional<std::unordered_map<RE::FormID, bool>>       edited;  // the same
                 for (const auto& [ref, base] : list) {
                     auto actor = ref ? RE::TESForm::LookupByID<RE::Actor>(ref) : nullptr;
                     if (actor && (actor->IsDeleted() || actor->IsPlayerRef())) {
@@ -627,22 +682,37 @@ namespace Logging
                     if (!actor && base) {
                         if (auto it = loaded.find(base); it != loaded.end()) {
                             actor = it->second;
+                        } else {
+                            if (!refs) {
+                                refs = RefsByBase();
+                            }
+                            if (const auto known = refs->find(base); known != refs->end()) {
+                                actor = RE::TESForm::LookupByID<RE::Actor>(known->second);
+                            }
                         }
                     }
                     if (actor) {
                         std::vector<bool> lf;
                         const auto        states = RealMenu::LookStates({ actor }, &lf);
                         rows.push_back(ActorRow(actor, states.empty() ? "?" : states[0], !lf.empty() && lf[0], actor->Is3DLoaded()));
+                        rows.back().base = base;  // as listed: Clear Recent finds it, also when another actor of it stands in
                         rowActors.push_back(actor);
+                        rowNpcs.push_back(nullptr);
                     } else if (auto npc = base ? RE::TESForm::LookupByID<RE::TESNPC>(base) : nullptr) {
-                        auto r = BaseRow(npc, false, 0);
-                        r.state = "?";
+                        if (!edited) {
+                            edited = EditedRecords();
+                        }
+                        const auto edit = edited->find(base);
+                        auto       r = BaseRow(npc, edit != edited->end() && edit->second, 0);
+                        r.state = edit != edited->end() ? "Modified" : "Default";
+                        r.location = "Not Placed";
                         r.base = base;
                         rows.push_back(std::move(r));
                         rowActors.push_back(nullptr);
+                        rowNpcs.push_back(npc);
                     }
                 }
-                FillMissing(rows, rowActors, {});
+                FillMissing(rows, rowActors, rowNpcs);
             } catch (const std::exception& e) {
                 logger::warn("Logging: Recent list failed - {}", e.what());
             }
@@ -669,6 +739,29 @@ namespace Logging
                 g_recentRows.clear();
             }
             logger::info("Logging: Recent list cleared");
+        });
+    }
+
+    void ClearRecent(std::vector<std::pair<RE::FormID, RE::FormID>> a_npcs)
+    {
+        SKSE::GetTaskInterface()->AddTask([npcs = std::move(a_npcs)]() {
+            const auto listed = [&](RE::FormID a_ref, RE::FormID a_base) {
+                return std::ranges::any_of(npcs, [&](const auto& a_n) { return (a_ref && a_n.first == a_ref) || (a_base && a_n.second == a_base); });
+            };
+            std::string text;
+            std::size_t gone = 0;
+            {
+                std::lock_guard lock(g_recentLock);
+                ReadRecent();
+                gone = std::erase_if(g_recent, [&](const auto& a_e) { return listed(a_e.first, a_e.second); });
+                text = RecentText();
+            }
+            Hotkey::SetText("recentNpcs", text);
+            {
+                std::lock_guard lock(g_lock);
+                std::erase_if(g_recentRows, [&](const Row& a_r) { return listed(a_r.ref, a_r.base); });
+            }
+            logger::info("Logging: {} NPC(s) taken off the Recent list", gone);
         });
     }
 
@@ -715,6 +808,11 @@ namespace Logging
         };
     }
 
+    bool ResetUnplaced(RE::FormID a_base, const char* a_what)
+    {
+        return !RealMenu::Active() && Teleport::OnHiddenCopy(a_base, [](RE::Actor* a_copy) { RealMenu::RestoreErinSkin(a_copy); }, a_what);
+    }
+
     namespace
     {
         std::atomic<Uninstall>   g_uninstall{ Uninstall::kNone };
@@ -723,9 +821,9 @@ namespace Logging
         std::atomic<std::size_t>    g_uninstallFiles{ 0 };    // files it deleted
         std::atomic<std::uintmax_t> g_uninstallBytes{ 0 };
 
-        std::atomic<bool>        g_reverting{ false };       // Revert All runs
+        std::atomic<bool>        g_reverting{ false };       // Reset All runs
         std::atomic<std::size_t> g_revertSkipped{ 0 };
-        std::atomic<std::size_t> g_revertUnplaced{ 0 };  // ... and NPCs with no actor in the world
+        std::atomic<std::size_t> g_revertUnplaced{ 0 };  // ... and Lazy Followers with no actor in the world
 
         // Worker thread: the Modified list made again, then every NPC on it reset. a_skipped (one of the statics above) counts
         // the ones that can't be reset now. Returns {resets asked for, resets that ran}.
@@ -740,12 +838,23 @@ namespace Logging
             auto        ran = std::make_shared<std::atomic<std::size_t>>(0);
             auto        reset = std::make_shared<std::atomic<std::size_t>>(0);
             std::size_t queued = 0;
-            std::size_t noActor = 0;  // not placed anywhere: never can be reset, its look file just goes
+            std::size_t noActor = 0;  // a Lazy Follower with no actor: its look belongs to the actor
             // Only a LOADED NPC's reset rebuilds its 3D, so only loaded
             // ones keep 2 s between them; a not-loaded one is data only (shown on its next load) - 0.1 s apart
             auto lastLoaded = std::chrono::steady_clock::time_point{};
             for (const auto& r : rows) {
-                if (r.ref == 0) {  // not placed anywhere: nothing to reset
+                if (r.ref == 0 && !r.lf && r.base != 0) {  // no actor in the game: on a hidden copy, data only
+                    if (queued > 0) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    ++queued;
+                    SKSE::GetTaskInterface()->AddTask([base = r.base, ran, reset, a_what, &a_skipped]() {
+                        ++(ResetUnplaced(base, a_what) ? *reset : a_skipped);
+                        ++*ran;
+                    });
+                    continue;
+                }
+                if (r.ref == 0) {
                     ++noActor;
                     logger::info("Logging: {} - {} skipped (no placed actor)", a_what, r.actor);
                     continue;
@@ -858,9 +967,9 @@ namespace Logging
         }
         g_revertSkipped = 0;
         g_revertUnplaced = 0;
-        logger::info("Logging: Revert All - Modified list made again, then every Modified NPC reset");
+        logger::info("Logging: Reset All - Modified list made again, then every Modified NPC reset");
         std::thread([]() {
-            ResetEveryModified("Revert All", g_revertSkipped, &g_revertUnplaced);
+            ResetEveryModified("Reset All", g_revertSkipped, &g_revertUnplaced);
             g_reverting = false;
         }).detach();
     }

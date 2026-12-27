@@ -42,5 +42,6 @@ namespace Edit
 
     // Once the window closes a_ref is brought to you
     // (Teleport::BringThen), RaceMenu opens on her, and she is sent back when it closes. Main thread.
+    // a_ref can be an NPC record with no actor in the game: a copy is placed for it and taken out again.
     void RequestOpenFar(RE::FormID a_ref);
 }

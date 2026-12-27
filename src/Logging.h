@@ -83,6 +83,8 @@ namespace Logging
     std::vector<Row> RecentRows();
     // Any thread: empties the Recent list, also in the settings file. The NPCs and their looks stay as they are.
     void ClearRecent();
+    // Any thread: takes these NPCs (ref, base; one of them may be 0) off the Recent list.
+    void ClearRecent(std::vector<std::pair<RE::FormID, RE::FormID>> a_npcs);
 
     // A scan is running.
     bool Scanning();
@@ -109,12 +111,15 @@ namespace Logging
     // Ignored while one runs.
     void UninstallAll();
 
+    // Main thread: Reset NPC on an NPC record with no actor in the game, done on a hidden copy. False: could not be done.
+    bool ResetUnplaced(RE::FormID a_base, const char* a_what);
+
     // Any thread: Reset NPC on every Modified NPC (the list is made again first); nothing else is deleted, no game save.
     // Ignored while it or Clean Everything runs. RevertSkipped: NPCs of the last run that could not be reset.
     void        RevertAll();
     bool        Reverting();
     std::size_t RevertSkipped();
-    std::size_t RevertUnplaced();  // ... and NPCs that are not placed in the world
+    std::size_t RevertUnplaced();  // ... and Lazy Followers that are not in the world
 
     // Any thread: the state and how many Modified rows could not be reset (not in memory now / RaceMenu was open).
     Uninstall    UninstallState();
