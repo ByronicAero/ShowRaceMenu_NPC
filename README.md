@@ -386,6 +386,7 @@ under the same license, and keep the credits. The libraries it's built with keep
 - uniwars for the idea behind Safe Mode in Easy NPC Appearance Edit
 - Awrawra for the idea behind undoing one slider at a time in Lifecast
 - Ghidra and Frida, which I used for the reverse engineering
+- Differential Equation for the mathematics in reverse engineering
 - The authors of all the mods mentioned above
 - The libraries compiled into the DLL (MinHook, nlohmann/json, spdlog / {fmt}, DirectXTex, zlib), see
   `THIRD-PARTY-NOTICES.md`
