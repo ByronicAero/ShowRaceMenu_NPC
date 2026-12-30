@@ -2,6 +2,8 @@
 
 Use the real RaceMenu on NPCs, live.
 
+**[Download on Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/201902)**
+
 This SKSE plugin opens the game's own RaceMenu on an NPC instead of on you. Sliders, presets, makeup, overlays and
 RaceMenu add-ons all work on the NPC just like they do on your character, and you see the changes while you drag.
 There's no stand-in and nothing gets copied onto the player. While the menu is open, everything RaceMenu reads about
