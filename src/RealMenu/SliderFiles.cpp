@@ -560,6 +560,7 @@ namespace RealMenu
         std::string                name;     // file name part
         TriFile                    own;      // its expression tri (mesh data)
         std::vector<std::array<std::pair<std::uint32_t, float>, 4>> nearest;  // own vertex -> the donor vertices next to it, their share
+        std::vector<std::string>   extras;   // RaceMenu's extra slider files of the COtR part
     };
 
     std::map<std::string, CarriedTri> g_carried;  // its new face slider tri (lower case) -> where it is from. Filled at kDataLoaded, only read after it
@@ -628,6 +629,28 @@ namespace RealMenu
         return out;
     }
 
+    // a_tri without its movements: they are in memory (BorrowedSliders), but RaceMenu's sculpting reads a part's points and triangles from its
+    // face slider file.
+    TriFile ShapeOnly(const TriFile& a_tri)
+    {
+        TriFile out;
+        out.head = a_tri.head;
+        out.head[7] = 0;
+        out.geometry = a_tri.geometry;
+        return out;
+    }
+
+    // The face slider file a_path with its movements, also where those are only in memory.
+    std::optional<TriFile> SliderTri(const std::string& a_path)
+    {
+        const auto it = g_morphCallsHooked ? g_carried.find(Lower(a_path)) : g_carried.end();
+        if (it == g_carried.end()) {
+            return ReadTri(a_path);
+        }
+        const auto donor = ReadTri(it->second.donor);
+        return donor ? std::optional(CarryMorphs(*donor, it->second)) : std::nullopt;
+    }
+
     // Main thread, kDataLoaded: Redguarddiaspora's women's mouths, eyes and lashes name no face slider tri, so face sliders and RaceMenu's
     // Expressions leave them behind. They are COtR's parts: lashes with the same vertices get COtR's tri, mouth and eyes
     // (more vertices, the same place) a copy of it made for them. Needs the COtR addon; without it they stay as they are.
@@ -660,7 +683,7 @@ namespace RealMenu
                 logger::info("RealMenu: fitted part {} [{:08X}] - face slider morphs '{}' used ({} vertices)", id, part->GetFormID(), from->second, n);
                 continue;
             }
-            CarriedTri c{ from->second, d, id, std::move(*own), {} };
+            CarriedTri c{ from->second, d, id, std::move(*own), {}, {} };
             c.nearest.resize(n);
             std::vector<RE::NiPoint3> mine(n), theirs(d);
             std::memcpy(mine.data(), c.own.geometry.data(), n * sizeof(RE::NiPoint3));
@@ -713,7 +736,10 @@ namespace RealMenu
                 continue;
             }
             const auto rel = std::format("ShowRaceMenuNPC\\Fitted\\{}_Chargen.tri", id);
-            if (!WriteExprTri(CarryMorphs(*donor, c), "", std::filesystem::path("Data/meshes/ShowRaceMenuNPC/Fitted") / std::format("{}_Chargen.tri", id))) {
+            if (g_morphCallsHooked) {
+                BorrowCarried(part, Lower(rel));
+            }
+            if (!WriteExprTri(g_morphCallsHooked ? ShapeOnly(c.own) : CarryMorphs(*donor, c), "", std::filesystem::path("Data/meshes/ShowRaceMenuNPC/Fitted") / std::format("{}_Chargen.tri", id))) {
                 logger::warn("RealMenu: {} could not be written - face sliders and expressions leave this part behind", rel);
                 continue;
             }
@@ -724,7 +750,7 @@ namespace RealMenu
         }
     }
 
-    // A mod's own race whose face names no face slider file (Frieren): RaceMenu knows a part's extra sliders by that file's path, so
+    // A mod's face that names no face slider file (Frieren): the game moves only parts that name one with a slider, so
     // Expressions did nothing. Its parts get their expression file there too. It has no face slider's morphs: nothing else changes.
     void GiveOwnFacesMorphs()
     {
@@ -733,17 +759,14 @@ namespace RealMenu
             const char* path = a_part->morphs[a_slot].GetModel();
             return path && *path;
         };
-        std::set<const RE::TESFile*> withRace, own;
-        for (auto race : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::TESRace>()) {
-            if (race && race->data.flags.all(RE::RACE_DATA::Flag::kFaceGenHead) && race->GetFile(0) && !RaceList::OfTheGame(race->GetFile(0))) {
-                withRace.insert(race->GetFile(0));
-            }
-        }
+        std::set<const RE::TESFile*>  own;
+        std::vector<RE::BGSHeadPart*> faces;
         auto& parts = RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSHeadPart>();
         for (auto part : parts) {
-            if (part && part->type.get() == RE::BGSHeadPart::HeadPartType::kFace && withRace.contains(part->GetFile(0)) &&
+            if (part && part->type.get() == RE::BGSHeadPart::HeadPartType::kFace && part->GetFile(0) && !RaceList::OfTheGame(part->GetFile(0)) &&
                 names(part, M::kDefaultMorph) && !names(part, M::kChargenMorph)) {
                 own.insert(part->GetFile(0));
+                faces.push_back(part);
             }
         }
         // Hair and its hairlines are fitted to the head's plain shape: they keep naming none
@@ -761,7 +784,17 @@ namespace RealMenu
             const std::string expr = part->morphs[M::kDefaultMorph].GetModel();
             if (const auto tri = ReadTri(expr); tri && !tri->morphs.empty()) {
                 part->morphs[M::kChargenMorph].SetModel(expr.c_str());
-                logger::info("RealMenu: head part {} [{:08X}] of a mod's own race names no face slider file - its '{}' named there for Expressions",
+                if (g_morphCallsHooked) {
+                    const bool men = part->flags.all(RE::BGSHeadPart::Flag::kMale) && !part->flags.all(RE::BGSHeadPart::Flag::kFemale);
+                    const auto face = std::ranges::find_if(faces, [&](RE::BGSHeadPart* a_f) {
+                        return a_f->GetFile(0) == part->GetFile(0) && (a_f == part || part->type.get() != RE::BGSHeadPart::HeadPartType::kFace) &&
+                               men == (a_f->flags.all(RE::BGSHeadPart::Flag::kMale) && !a_f->flags.all(RE::BGSHeadPart::Flag::kFemale));
+                    });
+                    if (face != faces.end()) {
+                        BorrowForFace(part, *face);
+                    }
+                }
+                logger::info("RealMenu: head part {} [{:08X}] names no face slider file - its '{}' named there for Expressions",
                     part->GetFormEditorID(), part->GetFormID(), expr);
             }
         }
@@ -784,19 +817,54 @@ namespace RealMenu
         }
         auto part = file;  // under another name first: a half written file never counts as made
         part += ".new";
-        const auto donor = ReadTri(it->second.donor);
-        const bool ok = donor && WriteExprTri(CarryMorphs(*donor, it->second), "", part);
+        const auto donor = g_morphCallsHooked ? std::nullopt : ReadTri(it->second.donor);
+        const bool ok = g_morphCallsHooked ? WriteExprTri(ShapeOnly(it->second.own), "", part) : donor && WriteExprTri(CarryMorphs(*donor, it->second), "", part);
         if (ok) {
             std::filesystem::rename(part, file, ec);
         }
         logger::info("RealMenu: head part {} - its face slider file was deleted, {}", it->second.name, ok && !ec ? "made again" : "it could NOT be made again");
     }
 
+    std::vector<float> CarriedSteps(const std::string& a_carried, const std::string& a_name)
+    {
+        const auto         it = g_carried.find(a_carried);
+        std::vector<float> out;
+        if (it == g_carried.end()) {
+            return out;
+        }
+        const auto& c = it->second;
+        const auto  from = [&](const std::string& a_file) {
+            const auto tri = TriFileOf(a_file.c_str());
+            if (!tri || tri->head[0] != c.donorVertices) {
+                return false;
+            }
+            const auto morph = std::ranges::find_if(tri->morphs, [&](const TriMorph& a_m) { return _stricmp(a_m.name.c_str(), a_name.c_str()) == 0; });
+            if (morph == tri->morphs.end()) {
+                return false;
+            }
+            out.assign(c.nearest.size() * 3, 0.0f);
+            for (std::size_t i = 0; i < c.nearest.size(); ++i) {
+                for (const auto& [vertex, share] : c.nearest[i]) {
+                    std::int16_t d[3];
+                    std::memcpy(d, morph->data.data() + static_cast<std::size_t>(vertex) * 6, 6);
+                    for (int k = 0; k < 3; ++k) {
+                        out[i * 3 + k] += static_cast<float>(d[k]) * share * morph->mult;
+                    }
+                }
+            }
+            return true;
+        };
+        if (!from(c.donor)) {
+            [[maybe_unused]] const bool extra = std::ranges::any_of(c.extras, from);
+        }
+        return out;
+    }
+
     // RaceMenu's extra sliders (lips, eyes, face) of the COtR part for each tri of GiveFittedPartsMorphs: copies made for it, and
     // their 'extension' lines. Expressions are left out - the part has its own (MakeExprTris).
     void CarryExtraSliders(const std::filesystem::path& a_root, const ExprLists& a_lists, std::vector<std::string>& a_lines, std::set<std::wstring>& a_usedTris)
     {
-        for (const auto& [chargen, c] : g_carried) {
+        for (auto& [chargen, c] : g_carried) {
             const auto list = a_lists.listed.find(Lower(c.donor));
             if (list == a_lists.listed.end()) {
                 continue;
@@ -808,6 +876,11 @@ namespace RealMenu
                     std::ranges::any_of(tri->morphs, [](const TriMorph& a_m) { return _strnicmp(a_m.name.c_str(), "EXPR", 4) == 0; })) {
                     continue;
                 }
+                if (g_morphCallsHooked) {
+                    c.extras.push_back("actors\\character\\FaceGenMorphs\\morphs\\" + entry);
+                    ++made;
+                    continue;
+                }
                 auto stem = entry.substr(entry.find_last_of("\\/") == std::string::npos ? 0 : entry.find_last_of("\\/") + 1);
                 const auto rel = std::format("ShowRaceMenuNPC\\Fitted\\{}_{}", c.name, stem);
                 const auto path = a_root / "morphs" / PathOf(std::format("ShowRaceMenuNPC/Fitted/{}_{}", c.name, stem));
@@ -817,7 +890,7 @@ namespace RealMenu
                     ++made;
                 }
             }
-            logger::info("RealMenu: fitted part {} - {} extra slider file(s) made for it", c.name, made);
+            logger::info("RealMenu: fitted part {} - {} extra slider file(s) {} it", c.name, made, g_morphCallsHooked ? "read for" : "made for");
         }
     }
 
@@ -826,7 +899,7 @@ namespace RealMenu
     {
         RE::BGSHeadPart*    part = nullptr;
         std::string         expr, chargen, folder, name;
-        bool                female = false;
+        bool                female = false, male = false;  // whose sliders move it; a part its mod marked for no sex: both
         std::vector<float>  verts;  // the expression tri's reference vertices
     };
 
@@ -866,6 +939,10 @@ namespace RealMenu
             c.chargen = chargen;
             c.folder = file->GetFilename();
             c.female = part->flags.all(RE::BGSHeadPart::Flag::kFemale);
+            c.male = part->flags.all(RE::BGSHeadPart::Flag::kMale);
+            if (!c.female && !c.male) {
+                c.female = c.male = true;
+            }
             const char* edid = part->GetFormEditorID();
             for (const char ch : std::string(edid ? edid : "")) {
                 c.name += std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' ? ch : '_';
@@ -977,27 +1054,35 @@ namespace RealMenu
                 continue;
             }
             const auto n = static_cast<std::uint32_t>(first.verts.size() / 3);
-            const auto rel = std::format("ShowRaceMenuNPC\\{}\\{}_{}.tri", first.folder, first.name, n);
-            const auto triPath = root / "morphs" / std::filesystem::path(std::u8string(rel.begin(), rel.end()));
-            std::error_code ec;
-            const bool      isNew = !std::filesystem::exists(triPath, ec);
-            if (!WriteExprTri(firstTri.at(gkey), first.female ? "EXPR_" : "EXPR1_", triPath)) {
-                continue;
-            }
-            // Skyrim does not find a file made after its start: in this run a new one is read from a spare file that was there
-            auto named = rel;
-            if (isNew && spares < kSpareTris) {
-                const auto spare = SpareTri(spares++);
-                if (std::filesystem::copy_file(triPath, root / "morphs" / PathOf(spare), std::filesystem::copy_options::overwrite_existing, ec)) {
-                    named = spare;
+            const bool women = std::ranges::any_of(cands, &ExprCand::female);
+            const bool men = std::ranges::any_of(cands, &ExprCand::male);
+            for (const bool female : { true, false }) {  // RaceMenu names the morphs of women and men differently: a file for each
+                if (female ? !women : !men) {
+                    continue;
                 }
+                const char* prefix = female ? "EXPR_" : "EXPR1_";
+                const auto  rel = std::format("ShowRaceMenuNPC\\{}\\{}_{}{}.tri", first.folder, first.name, n, women && !female ? "_men" : "");
+                const auto triPath = root / "morphs" / std::filesystem::path(std::u8string(rel.begin(), rel.end()));
+                std::error_code ec;
+                const bool      isNew = !std::filesystem::exists(triPath, ec);
+                if (!WriteExprTri(firstTri.at(gkey), prefix, triPath)) {
+                    continue;
+                }
+                // Skyrim does not find a file made after its start: in this run a new one is read from a spare file that was there
+                auto named = rel;
+                if (isNew && spares < kSpareTris) {
+                    const auto spare = SpareTri(spares++);
+                    if (std::filesystem::copy_file(triPath, root / "morphs" / PathOf(spare), std::filesystem::copy_options::overwrite_existing, ec)) {
+                        named = spare;
+                    }
+                }
+                lines.push_back(std::format("extension = {}, {}", first.chargen, named));
+                usedTris.insert(TriKey(triPath));
+                ++made;
+                logger::info("RealMenu: head part {} [{:08X}] (+{} more on its path) - no expression tri of its {} vertices for '{}': its own '{}' "
+                             "renamed {}* for RaceMenu's Expressions",
+                    first.name, first.part->GetFormID(), cands.size() - 1, n, first.chargen, first.expr, prefix);
             }
-            lines.push_back(std::format("extension = {}, {}", first.chargen, named));
-            usedTris.insert(TriKey(triPath));
-            ++made;
-            logger::info("RealMenu: head part {} [{:08X}] (+{} more on its path) - no expression tri of its {} vertices for '{}': its own '{}' "
-                         "renamed {}* for RaceMenu's Expressions",
-                first.name, first.part->GetFormID(), cands.size() - 1, n, first.chargen, first.expr, first.female ? "EXPR_" : "EXPR1_");
         }
         return made;
     }
@@ -1033,6 +1118,18 @@ namespace RealMenu
         return unused;
     }
 
+    // The spare files hold copies of an earlier start: empty again, nothing names them now.
+    void EmptySpareTris(const std::filesystem::path& a_root)
+    {
+        std::error_code ec;
+        for (int i = 0; i < kSpareTris; ++i) {
+            const auto file = a_root / "morphs" / PathOf(SpareTri(i));
+            if (const auto size = std::filesystem::file_size(file, ec); !ec && size > 64) {
+                std::ofstream(file, std::ios::binary | std::ios::trunc) << "ShowRaceMenu NPC spare file";
+            }
+        }
+    }
+
     // Main thread, kDataLoaded (end of FillMissingMorphs). The work itself (AddReplacerExpressions catches any error).
     void AddReplacerExpressionsImpl()
     {
@@ -1057,7 +1154,16 @@ namespace RealMenu
         const int                sameMesh = AddSameMeshLists(lists, sameMeshLines);
         std::map<std::string, std::vector<ExprCand>> groups;   // chargen path + vertex count -> its parts
         std::map<std::string, TriFile>               firstTri;  // group -> the first part's tri
-        CollectExprCandidates(lists, groups, firstTri);
+        // The parts' own expression files are read as they are (TriReader). Renamed copies of them only where that can't work
+        const bool direct = g_morphCallsHooked;
+        if (direct) {
+            StartTriReader(lists.covered);
+            EmptySpareTris(root);
+            logger::info("TriReader: on - Expressions read the .tri a head part talks with ({} face slider file(s) have add-on files)", lists.covered.size());
+        } else {
+            logger::warn("TriReader: off (a face morph call is not hooked) - Expressions use renamed copies of the .tri files");
+            CollectExprCandidates(lists, groups, firstTri);
+        }
         // Our lines (chargen path + our tri), all in one file of ours
         std::vector<std::string> lines;
         // The tris those lines name (as written - lower case, '\\'), for the clean-up below
@@ -1110,7 +1216,8 @@ namespace RealMenu
     // a_hidden: faces left out, men / women.
     using HiddenFaces = std::array<std::set<std::string>, 2>;
 
-    std::string ExprSliderText(const HiddenFaces& a_hidden = {})
+    // a_more: faces only this race has, the same way.
+    std::string ExprSliderText(const HiddenFaces& a_hidden = {}, const HiddenFaces& a_more = {})
     {
         constexpr const char* kFaces[] = { "Aah", "BigAah", "BlinkLeft", "BlinkRight", "BMP", "BrowDownLeft", "BrowDownRight", "BrowInLeft", "BrowInRight",
             "BrowUpLeft", "BrowUpRight", "ChJSh", "CombatAnger", "CombatShout", "DialogueAnger", "DialogueDisgusted", "DialogueFear", "DialogueHappy",
@@ -1125,6 +1232,9 @@ namespace RealMenu
                     continue;
                 }
                 sliders += std::format("EXPR_{} = 1024, Slider, None, {}{}\n", face, prefix, face);  // 1024 = the Expressions tab
+            }
+            for (const auto& face : a_more[prefix == std::string_view("EXPR_") ? 1 : 0]) {
+                sliders += std::format("EXPR_{} = 1024, Slider, None, {}{}\n", face, prefix, face);
             }
         }
         return sliders;
@@ -1153,7 +1263,8 @@ namespace RealMenu
 
     // The dialogue faces of a mod's race that do nothing on its default head: the author left them empty (Ms. Marvel's moods). A mood that
     // moves only the lash or brow part counts as empty too. None when the head's files can't be read.
-    std::set<std::string> DeadFaces(RE::TESRace* a_race, bool a_female)
+    // a_more: movements its author added that RaceMenu has no slider for.
+    std::set<std::string> DeadFaces(RE::TESRace* a_race, bool a_female, std::set<std::string>& a_more)
     {
         using T = RE::BGSHeadPart::HeadPartType;
         std::set<std::string>        dead;
@@ -1195,16 +1306,59 @@ namespace RealMenu
             const auto it = a_moves.find(a_name);
             return it == a_moves.end() || it->second < 0.02f;
         };
-        std::istringstream lines(ExprSliderText());
+        std::set<std::string> known;  // lower case
+        std::istringstream    lines(ExprSliderText());
         for (std::string line; std::getline(lines, line);) {
             if (line.starts_with("EXPR_")) {
                 const auto name = line.substr(5, line.find(' ') - 5);
+                known.insert(Lower(name));
                 if (still(face, name) && (name.starts_with("Mood") || still(rest, name))) {
                     dead.insert(name);
                 }
             }
         }
+        for (const auto& [name, reach] : face) {
+            if (reach >= 0.02f && a_more.size() < 40 && util::IsExpressionName(name) && known.insert(Lower(name)).second) {
+                a_more.insert(name);
+            }
+        }
         return dead;
+    }
+
+    std::set<std::string> g_ownExpressions;  // main thread: movements of authors that got a slider, as the file names them
+
+    void NameOwnExpressions()
+    {
+        const auto   ui = g_ownExpressions.empty() ? nullptr : RE::UI::GetSingleton();
+        const auto   menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+        const auto   movie = menu ? menu->uiMovie : nullptr;
+        RE::GFxValue list, entries;
+        if (!movie || !movie->GetVariable(&list, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance.itemList") || !list.IsObject() ||
+            !list.GetMember("entryList", &entries) || !entries.IsArray()) {
+            return;
+        }
+        constexpr std::string_view kStart = "$EXPR_";
+        bool                       named = false;
+        for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+            RE::GFxValue entry, text;
+            if (!entries.GetElement(i, &entry) || !entry.IsObject() || !entry.GetMember("text", &text) || !text.IsString()) {
+                continue;
+            }
+            const std::string_view shown = text.GetString();
+            if (!shown.starts_with(kStart)) {
+                continue;
+            }
+            const std::string face(shown.substr(kStart.size()));
+            if (g_ownExpressions.contains(face)) {
+                RE::GFxValue label;
+                movie->CreateString(&label, util::ExpressionLabel(face).c_str());
+                entry.SetMember("text", label);
+                named = true;
+            }
+        }
+        if (named) {
+            list.Invoke("requestInvalidate");
+        }
     }
 
     // Slider file number a_i for a race with dead faces, next to exprsliders.ini.
@@ -1227,11 +1381,21 @@ namespace RealMenu
         std::vector<std::string> own;  // the slider files of races with dead faces, by number
         const auto  sliderFolder = std::filesystem::path(kRaceList.data).parent_path();
         const auto  fileFor = [&](RE::TESRace* a_race) -> std::string {
-            const HiddenFaces hidden = RaceList::Custom(a_race) ? HiddenFaces{ DeadFaces(a_race, false), DeadFaces(a_race, true) } : HiddenFaces{};
-            if (hidden[0].empty() && hidden[1].empty()) {
+            // a mod's race, also one that can be picked for the player (Frieren's)
+            HiddenFaces hidden, more;
+            if (!RaceList::OfTheGame(a_race->GetFile(0))) {
+                hidden = { DeadFaces(a_race, false, more[0]), DeadFaces(a_race, true, more[1]) };
+            }
+            if (hidden[0].empty() && hidden[1].empty() && more[0].empty() && more[1].empty()) {
                 return kExprSliders;
             }
-            const auto text = ExprSliderText(hidden);
+            for (const auto& faces : more) {
+                for (const auto& face : faces) {
+                    g_ownExpressions.insert(face);
+                    logger::info("RealMenu: {} - its author's own expression '{}' gets a slider", a_race->GetFormEditorID(), face);
+                }
+            }
+            const auto text = ExprSliderText(hidden, more);
             auto       at = std::ranges::find(own, text);
             if (at == own.end()) {
                 if (own.size() >= kOwnSliderFiles || !WriteIfNew(sliderFolder / OwnSliderFile(static_cast<int>(own.size())), text)) {
@@ -1905,6 +2069,11 @@ namespace RealMenu
                         part->GetFormEditorID(), part->GetFormID(), slot == M::kRaceMorph ? "race" : "face slider", was, named, count, use);
                     continue;
                 }
+                if (!sameOrder(use, expr)) {  // another shape with as many points (Frieren's eyes, the Khajit UBE race's)
+                    logger::info("RealMenu: head part {} [{:08X}] names no {} morphs - '{}' has as many points but another shape, not used",
+                        part->GetFormEditorID(), part->GetFormID(), slot == M::kRaceMorph ? "race" : "face slider", use);
+                    continue;
+                }
                 part->morphs[slot].SetModel(use.c_str());
                 ++added;
                 logger::info("RealMenu: head part {} [{:08X}] names no {} morphs - '{}' used ({} vertices, like its expression morphs '{}')",
@@ -1919,6 +2088,7 @@ namespace RealMenu
         GiveOwnFacesMorphs();
         FindFittedLashes();
         GiveFittedHeadSliders();
+        ClearUnseenSliders();
         AddReplacerExpressions();  // after the fills (the chargen paths are final now)
         SKSE::GetTaskInterface()->AddTask([]() { SafeStep("GiveRacesExpressions", [] { GiveRacesExpressions(); }); });  // RaceMenu reads its files in between
         try {

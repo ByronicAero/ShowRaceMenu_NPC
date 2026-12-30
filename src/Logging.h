@@ -24,6 +24,7 @@ namespace Logging
         RE::FormID  record = 0;     // its NPC record, every row (Export)
         bool        loaded = true;  // 3D loaded - only then target / reset from the row
         std::string actor;
+        std::string ownName;   // its record's name, when a quest shows another one (Serana as "Mysterious Woman") - search only
         std::string sex;
         std::string race;
         std::string plugin;    // the plugin of her NPC record (else of her placed reference) - the Actors filter

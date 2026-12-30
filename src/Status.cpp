@@ -154,6 +154,42 @@ namespace Status
         }
     }
 
+    bool EnhancerSwitchesRace()
+    {
+        static std::chrono::steady_clock::time_point next{};
+        static bool                                  now = false;
+        const auto                                   time = std::chrono::steady_clock::now();
+        if (time < next) {
+            return now;
+        }
+        next = time + std::chrono::seconds(1);
+        // Without ShowRaceMenu NG it offers the switch only in a new game's character creation
+        static const bool installed = GetModuleHandleW(L"FUCK-RACE.dll") && GetModuleHandleW(L"ShowRaceMenu-NG.dll");
+        if (!installed) {
+            return now;
+        }
+        // The first file that has the key counts. It writes only what differs from its defaults, and all three are on there.
+        const auto on = [](std::initializer_list<const char*> a_files, const char* a_section, const char* a_key) {
+            for (const auto* file : a_files) {
+                std::ifstream     in(file, std::ios::binary);
+                const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (const auto value = util::IniSwitch(text, a_section, a_key)) {
+                    return *value;
+                }
+            }
+            return true;
+        };
+        const auto widget = [&](const char* a_key) {
+            return on({ "Data/FUCKs/FUCK-RACE/settings_user.ini", "Data/FUCKs/FUCK-RACE/settings.ini" }, "Widget", a_key);
+        };
+        const bool was = now;
+        now = widget("ReplacePresets") && widget("MatchRaceSex") && on({ "Data/SKSE/Plugins/ShowRaceMenu-NG.ini" }, "General", "bEnabled");
+        if (now != was) {
+            logger::info("Status: RaceMenu Enhancer's own race / sex switch for presets is {}", now ? "on - Auto Correct Apply Preset greyed out" : "off");
+        }
+        return now;
+    }
+
     std::vector<std::string> UnknownAddons()
     {
         std::lock_guard lock(g_addonLock);
@@ -177,7 +213,8 @@ namespace Status
             { { "Lazy Followers NG", "its Lazy Followers preset is saved and reset (Reset NPC)" }, L"LazyFollowersNG.dll", nullptr },
             { { "Mu Skeleton Editor", "MuSE bone settings are taken off and put back on race changes" }, L"MuSkeletonEditor.dll", nullptr },
             { { "Mu Dynamic NormalMap", "its normal maps stay on faces and bodies when you edit an NPC" }, L"MuDynamicNormalMap.dll", nullptr },
-            // Hair Positioner hidden here until its author allows the patched script (HairPos.cpp still runs)
+            { { "Hair Positioner", "works on the NPC, and moved hair stays in place after loading a save" }, L"HairPositioner.dll", nullptr },
+            { { "The New Gentleman", "each NPC keeps its own size and addon, also per race and sex" }, L"TheNewGentleman.dll", nullptr },
             { { "RaceMenu Enhancer + FLICK", "camera and idle buttons work on the NPC" }, L"FUCK.dll", nullptr },
             { { "Lifecast", "stays closed while you edit an NPC (it can only edit you) - you get the normal RaceMenu there" }, L"Lifecast.dll", nullptr },
             // Any patcher works (its changes are adopted); SkyPatcher is named here because it is the common one

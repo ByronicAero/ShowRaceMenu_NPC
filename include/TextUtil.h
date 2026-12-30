@@ -87,6 +87,43 @@ namespace util
         return a_text;
     }
 
+    // A movement in the file a face talks with that can be a slider of its own: not the neck's, a head turn or an eye shape, and a name
+    // RaceMenu's slider files can hold.
+    inline bool IsExpressionName(std::string_view a_name)
+    {
+        const auto low = Lower(std::string(a_name));
+        if (low.empty() || low.size() > 40 || !std::ranges::all_of(low, [](unsigned char c) { return std::isalnum(c) || c == '_'; }) ||
+            low.find("morph") != std::string::npos) {
+            return false;
+        }
+        for (const std::string_view other : { "eyetype", "eyestype", "smalleyes", "bigeyes", "headpitch", "headroll", "headyaw" }) {
+            if (low.starts_with(other)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Such a name as a slider's text: "BlinkLeft_alt" -> "Blink Left Alt".
+    inline std::string ExpressionLabel(std::string_view a_name)
+    {
+        std::string out;
+        for (std::size_t i = 0; i < a_name.size(); ++i) {
+            const auto c = static_cast<unsigned char>(a_name[i]);
+            if (c == '_') {
+                continue;
+            }
+            const bool start = i == 0 || a_name[i - 1] == '_';
+            const bool word = !start && ((std::isupper(c) && !std::isupper(static_cast<unsigned char>(a_name[i - 1]))) ||
+                                            (std::isdigit(c) && !std::isdigit(static_cast<unsigned char>(a_name[i - 1]))));
+            if ((start || word) && !out.empty()) {
+                out += ' ';
+            }
+            out += static_cast<char>(start ? std::toupper(c) : c);
+        }
+        return out;
+    }
+
     // A mesh or morph file as the game opens it. A head part's path is below Meshes; some mods write "meshes\\" in front of it already.
     inline std::string InMeshes(const std::string& a_path)
     {
@@ -263,6 +300,43 @@ namespace util
                 continue;
             }
             out += line;
+        }
+        return out;
+    }
+
+    // An .ini text's on / off value of a_key in [a_section] (names in any case; true / yes / on / 1 and false / no / off / 0).
+    // Nothing = not there or something else. The last line with the key counts.
+    inline std::optional<bool> IniSwitch(std::string_view a_text, std::string_view a_section, std::string_view a_key)
+    {
+        const auto trim = [](std::string_view a_part) {
+            const auto from = a_part.find_first_not_of(" \t\r");
+            return from == std::string_view::npos ? std::string_view() : a_part.substr(from, a_part.find_last_not_of(" \t\r") - from + 1);
+        };
+        if (a_text.starts_with("\xEF\xBB\xBF")) {
+            a_text.remove_prefix(3);
+        }
+        const auto          section = "[" + Lower(std::string(a_section)) + "]";
+        const auto          key = Lower(std::string(a_key));
+        std::optional<bool> out;
+        bool                here = false;
+        while (!a_text.empty()) {
+            const auto end = a_text.find('\n');
+            const auto line = trim(a_text.substr(0, end));
+            a_text.remove_prefix(end == std::string_view::npos ? a_text.size() : end + 1);
+            if (line.starts_with('[')) {
+                here = Lower(std::string(line)) == section;
+                continue;
+            }
+            const auto is = line.find('=');
+            if (!here || is == std::string_view::npos || Lower(std::string(trim(line.substr(0, is)))) != key) {
+                continue;
+            }
+            const auto value = Lower(std::string(trim(line.substr(is + 1))));
+            if (value == "true" || value == "yes" || value == "on" || value == "1") {
+                out = true;
+            } else if (value == "false" || value == "no" || value == "off" || value == "0") {
+                out = false;
+            }
         }
         return out;
     }

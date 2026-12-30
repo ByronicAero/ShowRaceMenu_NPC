@@ -6,6 +6,7 @@
 //           picked colour comes back as RSM_TintColorChange with that number (ModEventFilter -> PartColourEvent).
 //   looks   "srmnpcPartColors" in the NPC's look file, race / sex looks, undo steps and presets. A look without it: the hair's colour.
 //   player  in the save, a record of its own (RaceSwitch)
+//   Hair Color  RaceMenu's own square there waits for its scripts (~0.1 s); while that slider moves it is set with ours, in step
 
 #include "Internal.h"
 
@@ -31,6 +32,13 @@ namespace RealMenu
 
         std::atomic<bool>    g_entriesShown{ false };
         std::string          g_entriesState;  // UI thread: what the entries show now
+        std::string          g_entriesFor;    // UI thread: the race, sex and entries they were made for
+        std::uint32_t        g_entriesTried = 0;  // UI thread: the list's length after the last try to add them
+        std::array<int, kEntries.size()> g_entryAt{ -1, -1 };  // UI thread: where they are in the list
+        constexpr const char* kHairSlider = "ChangeHairColorPreset";
+        constexpr std::int64_t kHairSquareMs = 1000;  // RaceMenu's scripts are through by then
+        std::int64_t         g_hairSquareUntil = 0;  // UI thread: the Hair Color slider has just moved
+        int                  g_hairAt = -1;          // UI thread: where it is in the list
         std::mutex           g_atOpenLock;
         PartColours::Colours g_atOpen;        // as RaceMenu opened
 
@@ -173,6 +181,101 @@ namespace RealMenu
             return found;
         }
 
+        // a_entries has the slider a_callback at a_at.
+        bool SliderAt(RE::GFxValue& a_entries, int a_at, const char* a_callback)
+        {
+            RE::GFxValue entry, callback;
+            return a_at >= 0 && a_at < static_cast<int>(a_entries.GetArraySize()) && a_entries.GetElement(a_at, &entry) && entry.IsObject() &&
+                   entry.GetMember("callbackName", &callback) && callback.IsString() && std::strcmp(callback.GetString(), a_callback) == 0;
+        }
+
+        // a_entries has our entry a_e at a_at.
+        bool EntryAt(RE::GFxValue& a_entries, int a_at, const Entry& a_e)
+        {
+            return SliderAt(a_entries, a_at, a_e.callback);
+        }
+
+        // Each frame for a moment after a step of the Hair Color slider: its square in a_hair. Again when RaceMenu's scripts, a few steps
+        // behind, put an earlier colour on it.
+        void HairSquareNow(std::uint32_t a_hair)
+        {
+            RE::GFxValue list, entries, entry, fill;
+            if (NowMs() > g_hairSquareUntil || !PanelList(list, entries)) {
+                return;
+            }
+            if (!SliderAt(entries, g_hairAt, kHairSlider)) {
+                g_hairAt = -1;
+                for (int i = 0; g_hairAt < 0 && i < static_cast<int>(entries.GetArraySize()); ++i) {
+                    if (SliderAt(entries, i, kHairSlider)) {
+                        g_hairAt = i;
+                    }
+                }
+            }
+            if (g_hairAt < 0 || !entries.GetElement(g_hairAt, &entry)) {
+                return;
+            }
+            const bool same = entry.GetMember("fillColor", &fill) && fill.IsNumber() &&
+                              (static_cast<std::uint32_t>(static_cast<std::int64_t>(fill.GetNumber())) & 0xFFFFFF) == a_hair;
+            if (!same) {
+                entry.SetMember("fillColor", static_cast<double>(0xFF000000u | a_hair));
+                list.Invoke("requestUpdate");
+            }
+        }
+
+        // Where our entries are now, kept in g_entryAt. False: none there.
+        bool FindEntries(RE::GFxValue& a_entries)
+        {
+            g_entryAt.fill(-1);
+            bool found = false;
+            for (int i = 0; i < static_cast<int>(a_entries.GetArraySize()); ++i) {
+                for (std::size_t e = 0; e < kEntries.size(); ++e) {
+                    if (EntryAt(a_entries, i, kEntries[e])) {
+                        g_entryAt[e] = i;
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        // Our entries out of the list.
+        void TakeOutEntries()
+        {
+            RE::GFxValue list, entries;
+            while (PanelList(list, entries) && FindEntries(entries)) {
+                const std::array<RE::GFxValue, 2> out{ RE::GFxValue(static_cast<double>(std::ranges::max(g_entryAt))), RE::GFxValue(1.0) };
+                if (!entries.Invoke("splice", nullptr, out.data(), out.size())) {
+                    return;
+                }
+            }
+        }
+
+        // Each frame of the menu: the list is there, or the menu has just filled it anew, and ours are not in it yet. RaceMenu asks its
+        // scripts for their sliders half a second later; until then the rows below ours jumped down.
+        void EntriesSoon()
+        {
+            RE::GFxValue list, entries;
+            if (!PanelList(list, entries)) {
+                return;
+            }
+            const auto length = entries.GetArraySize();
+            if (length == 0 || length == g_entriesTried) {
+                return;
+            }
+            for (std::size_t e = 0; e < kEntries.size(); ++e) {
+                if (EntryAt(entries, g_entryAt[e], kEntries[e])) {
+                    g_entriesTried = length;  // another script's sliders came to the end of it
+                    return;
+                }
+            }
+            if (PartSlider(entries, kEntries[0]) < 0 && PartSlider(entries, kEntries[1]) < 0) {
+                g_entriesTried = length;  // not the menu's own sliders yet
+                return;
+            }
+            AddUnisexSliders();  // first: Facial Hair may be one of them
+            AddPartColourEntries();
+        }
+
         // The entry's square and slider as a_colours says.
         void ShowOn(RE::GFxValue& a_entry, const Entry& a_e, const PartColours::Colours& a_colours, std::uint32_t a_hair, const std::vector<std::uint32_t>& a_list)
         {
@@ -191,7 +294,10 @@ namespace RealMenu
                 return;
             }
             for (const auto& e : kEntries) {
-                const int target = PartSlider(entries, e);
+                int target = PartSlider(entries, e);
+                for (int i = 0; e.colour == &PartColours::Colours::beard && i < static_cast<int>(entries.GetArraySize()); ++i) {
+                    target = SliderAt(entries, i, kUnisexBeardCallback) ? i : target;  // it is right below Facial Hair, or alone there
+                }
                 for (std::uint32_t i = 0; target >= 0 && i < entries.GetArraySize(); ++i) {
                     RE::GFxValue entry, callback;
                     if (!entries.GetElement(i, &entry) || !entry.IsObject() || !entry.GetMember("callbackName", &callback) || !callback.IsString() ||
@@ -321,8 +427,17 @@ namespace RealMenu
         constexpr int kColoursTab = 8192;  // the panel's colour code works only on entries that are in it too
         const auto    colours = PartColours::Of(base);
         const auto    choices = RaceHairColours(actor.get());
+        const bool    beard = HasFacialHair(actor.get());
+        // Already there from EntriesSoon: made anew only when they are another race's
+        auto made = std::format("{:X} {} {} {}", actor->GetRace() ? actor->GetRace()->GetFormID() : 0, base->IsFemale(), beard, choices.size());
+        RE::GFxValue list, entries;
+        const bool   there = PanelList(list, entries) && FindEntries(entries) && made == g_entriesFor;
+        if (!there) {
+            TakeOutEntries();
+        }
+        g_entriesFor = std::move(made);
         for (const auto& e : kEntries) {
-            if (e.colour == &PartColours::Colours::beard && !HasFacialHair(actor.get())) {
+            if (there || (e.colour == &PartColours::Colours::beard && !beard)) {
                 continue;
             }
             // Erin's race: RaceMenu calls that slot Eyelash there
@@ -344,6 +459,10 @@ namespace RealMenu
             ShowOn(a_entry, a_e, colours, hair, choices);
         });
         PlaceEntries();
+        if (PanelList(list, entries)) {
+            FindEntries(entries);
+            g_entriesTried = entries.GetArraySize();
+        }
         g_entriesState = std::format("{} {:06X}", PartColours::Line(colours), hair);
         g_entriesShown = found;
         static bool logged = false;
@@ -361,12 +480,14 @@ namespace RealMenu
             return;
         }
         PartColours::Follow(actor.get());
+        EntriesSoon();
+        const auto hair = HairNow(actor.get());
+        HairSquareNow(hair);
         if (!g_entriesShown) {
             return;
         }
         // another hair colour, a preset, undo: the squares follow
         const auto colours = PartColours::Of(base);
-        const auto hair = HairNow(actor.get());
         auto       state = std::format("{} {:06X}", PartColours::Line(colours), hair);
         if (state != g_entriesState) {
             g_entriesState = std::move(state);
@@ -377,8 +498,15 @@ namespace RealMenu
 
     bool PartColourEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count)
     {
+        if (a_event == "RSM_HairColorChange") {
+            g_hairSquareUntil = 0;  // the picker has set the square itself, the hair comes after
+        }
         if (a_count < 3 || !a_args[1].IsString() || !a_args[2].IsNumber()) {
             return false;
+        }
+        if (a_event == "RSM_SliderChange" && std::strcmp(a_args[1].GetString(), kHairSlider) == 0) {
+            g_hairSquareUntil = NowMs() + kHairSquareMs;
+            return false;  // RaceMenu's scripts need it too
         }
         const Entry*        entry = nullptr;
         PartColours::Colour colour;

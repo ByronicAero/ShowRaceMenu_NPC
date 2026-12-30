@@ -164,6 +164,130 @@ namespace RaceList
         return nord && a_part->validRaces->HasForm(nord);
     }
 
+    bool StrayPart(RE::BGSHeadPart* a_part, RE::TESRace* a_race)
+    {
+        using T = RE::BGSHeadPart::HeadPartType;
+        const auto file = a_part ? a_part->GetFile(0) : nullptr;
+        if (!file || !a_race || a_part->type.get() == T::kHair || file == a_race->GetFile(0) || OfTheGame(file)) {
+            return false;
+        }
+        const auto defaults = [](RE::TESRace* a_r, const auto& a_do) {
+            for (const auto sex : { RE::SEX::kMale, RE::SEX::kFemale }) {
+                const auto face = a_r->faceRelatedData[sex];
+                for (std::uint32_t i = 0; face && face->headParts && i < face->headParts->size(); ++i) {
+                    if (const auto part = (*face->headParts)[i]) {
+                        a_do(part);
+                    }
+                }
+            }
+        };
+        // Default parts of a race of their own mod whose list leaves that race out
+        static const auto astray = [&]() {
+            std::set<RE::BGSHeadPart*> out;
+            for (auto race : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::TESRace>()) {
+                if (race && !OfTheGame(race->GetFile(0))) {
+                    defaults(race, [&](RE::BGSHeadPart* a_p) {
+                        if (a_p->GetFile(0) == race->GetFile(0) && a_p->validRaces && !a_p->validRaces->HasForm(race)) {
+                            out.insert(a_p);
+                        }
+                    });
+                }
+            }
+            return out;
+        }();
+        const char* mesh = a_part->GetModel();
+        const bool  theirs = std::ranges::any_of(astray, [&](RE::BGSHeadPart* a_own) {
+            const char* ownMesh = a_own->GetModel();
+            return a_own == a_part || (a_own->GetFile(0) == file && a_own->type == a_part->type && mesh && *mesh && ownMesh && _stricmp(mesh, ownMesh) == 0);
+        });
+        bool own = false;  // a_race has it by itself
+        if (theirs) {
+            defaults(a_race, [&](RE::BGSHeadPart* a_p) { own = own || a_p == a_part; });
+        }
+        return theirs && !own;
+    }
+
+    bool OneHead(RE::TESRace* a_race)
+    {
+        if (!a_race || OfTheGame(a_race->GetFile(0))) {
+            return false;
+        }
+        const auto head = [a_race](RE::SEX a_sex) -> RE::BGSHeadPart* {
+            const auto face = a_race->faceRelatedData[a_sex];
+            for (std::uint32_t i = 0; face && face->headParts && i < face->headParts->size(); ++i) {
+                if (const auto part = (*face->headParts)[i]; part && part->type.get() == RE::BGSHeadPart::HeadPartType::kFace) {
+                    return part;
+                }
+            }
+            return nullptr;
+        };
+        const auto men = head(RE::SEX::kMale);
+        return men && men == head(RE::SEX::kFemale);
+    }
+
+    bool NoHairsFor(RE::TESRace* a_race)
+    {
+        constexpr int kFew = 20;
+        if (!a_race || OfTheGame(a_race->GetFile(0))) {
+            return false;
+        }
+        static std::unordered_map<RE::TESRace*, bool> known;
+        const auto [it, fresh] = known.try_emplace(a_race, false);
+        if (fresh) {
+            int count = 0;
+            for (auto part : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSHeadPart>()) {
+                if (part && part->type.get() == RE::BGSHeadPart::HeadPartType::kHair && !part->IsExtraPart() && part->flags.all(RE::BGSHeadPart::Flag::kPlayable) &&
+                    (!part->validRaces || part->validRaces->HasForm(a_race))) {
+                    ++count;
+                }
+            }
+            it->second = count < kFew;
+            if (it->second) {
+                logger::info("RaceList: only {} hair(s) are made for {} - the Hair slider lists all hairs for the player too", count, a_race->GetFormEditorID());
+            }
+        }
+        return it->second;
+    }
+
+    bool ForgottenPartOf(RE::BGSHeadPart* a_part, RE::TESRace* a_race)
+    {
+        using T = RE::BGSHeadPart::HeadPartType;
+        const auto leftOut = [a_race](RE::BGSHeadPart* a_p) { return a_p->validRaces && !a_p->validRaces->HasForm(a_race); };
+        if (!a_part || !a_race || a_part->IsExtraPart() || !a_part->flags.all(RE::BGSHeadPart::Flag::kPlayable) || !leftOut(a_part) ||
+            OfTheGame(a_race->GetFile(0))) {
+            return false;
+        }
+        // The race's default parts that leave it out: parts of the same mod with the same mesh (the other eye colours) belong to it too
+        static std::unordered_map<RE::TESRace*, std::vector<RE::BGSHeadPart*>> known;
+        const auto [it, fresh] = known.try_emplace(a_race);
+        if (fresh) {
+            for (const auto sex : { RE::SEX::kMale, RE::SEX::kFemale }) {
+                const auto face = a_race->faceRelatedData[sex];
+                for (std::uint32_t i = 0; face && face->headParts && i < face->headParts->size(); ++i) {
+                    if (const auto part = (*face->headParts)[i]; part && leftOut(part)) {
+                        it->second.push_back(part);
+                    }
+                }
+            }
+            if (!it->second.empty()) {
+                logger::info("RaceList: {} is left out of the race list of {} of its own head part(s) ({}...) - they and their like count as made for it",
+                    a_race->GetFormEditorID(), it->second.size(), it->second.front()->GetFormEditorID());
+            }
+        }
+        const char* mesh = a_part->GetModel();
+        return std::ranges::any_of(it->second, [&](RE::BGSHeadPart* a_own) {
+            if (a_own == a_part) {
+                return true;
+            }
+            if (a_own->GetFile(0) != a_part->GetFile(0)) {
+                return false;
+            }
+            const char* ownMesh = a_own->GetModel();
+            return a_part->type.get() == T::kHair ? a_part->GetFile(0) == a_race->GetFile(0) :
+                                                    a_own->type == a_part->type && mesh && *mesh && ownMesh && _stricmp(mesh, ownMesh) == 0;
+        });
+    }
+
     bool Add(RE::TESRace* a_race)
     {
         auto ui = RE::UI::GetSingleton();

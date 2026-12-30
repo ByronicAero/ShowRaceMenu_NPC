@@ -4,6 +4,7 @@
 
 #include "PlainHair.h"
 #include "RealMenu.h"
+#include "RealMenu/Internal.h"
 #include "TextUtil.h"
 #include "Upkeep.h"
 
@@ -24,10 +25,12 @@ namespace PartColours
             const RE::BSShaderMaterial*  material = nullptr;  // the one made here (compared only: else it is another mesh by now)
             RE::NiColor                  before;              // the tint it had
             std::optional<std::uint32_t> hair;                // the hair colour then
-            RE::NiPointer<RE::NiSourceTexture> texture;       // the texture it had
+            RE::NiPointer<RE::NiSourceTexture> texture;       // its own texture
+            RE::NiPointer<RE::NiSourceTexture> bright;        // the bright copy put on instead
         };
         std::unordered_map<const RE::BSGeometry*, Painted> g_painted;  // compared only, never used
         std::unordered_set<RE::FormID>                     g_touched;  // actors with such meshes
+        std::atomic<DWORD>                                 g_mainThread{ 0 };  // set once by Start
 
         // The hair colour on a_npc's record.
         std::optional<std::uint32_t> HairOf(RE::TESNPC* a_npc)
@@ -71,6 +74,19 @@ namespace PartColours
                 add(part);
                 for (auto extra : part->extraParts) {
                     add(extra);
+                }
+            }
+            return out;
+        }
+
+        // The names of a_npc's eyebrow meshes.
+        std::set<std::string> BrowMeshes(RE::TESNPC* a_npc)
+        {
+            std::set<std::string> out;
+            for (std::int8_t i = 0; a_npc->headParts && i < a_npc->numHeadParts; ++i) {
+                const auto part = a_npc->headParts[i];
+                if (part && !part->IsExtraPart() && part->type.get() == RE::BGSHeadPart::HeadPartType::kEyebrows && !part->formEditorID.empty()) {
+                    out.emplace(part->formEditorID.c_str());
                 }
             }
             return out;
@@ -125,7 +141,9 @@ namespace PartColours
     {
         const auto base = a_actor && a_actor->Is3DLoaded() ? a_actor->GetActorBase() : nullptr;
         const auto colours = Of(base);
-        if (!base || (!colours.any() && !g_touched.contains(a_actor->GetFormID()))) {
+        // An NPC's eyebrows are to follow a picked hair colour, also those whose texture is too dark to show one by itself
+        const bool browsFollow = base && !a_actor->IsPlayerRef() && !colours.brows && RealMenu::HairColourPicked(base);
+        if (!base || (!colours.any() && !browsFollow && !g_touched.contains(a_actor->GetFormID()))) {
             return;
         }
         const auto node = a_actor->GetFaceNode();
@@ -135,6 +153,7 @@ namespace PartColours
         using Hair = RE::BSLightingShaderMaterialHairTint;
         const auto hair = HairOf(base);
         const auto meshes = Meshes(base, colours);
+        const auto brows = browsFollow ? BrowMeshes(base) : std::set<std::string>{};
         bool       painted = false;
         RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
             const auto mesh = a_geo->name.c_str() ? meshes.find(a_geo->name.c_str()) : meshes.end();
@@ -149,7 +168,20 @@ namespace PartColours
                 return RE::BSVisit::BSVisitControl::kContinue;
             }
             const bool ours = it != g_painted.end() && it->second.material == mat;
-            const auto own = mesh != meshes.end() ? mesh->second : Colour{};
+            // A look puts the NPC's own texture on after the colour: the one on it now is its own unless it is the bright copy
+            if (ours && mat->diffuseTexture != it->second.bright) {
+                it->second.texture = mat->diffuseTexture;
+                it->second.bright = nullptr;
+            }
+            auto own = mesh != meshes.end() ? mesh->second : Colour{};
+            if (!own && hair && brows.contains(a_geo->name.c_str()) && RealMenu::TintableTexture(ours ? it->second.texture.get() : mat->diffuseTexture.get())) {
+                own = hair;
+                static std::unordered_set<RE::FormID> told;
+                if (told.insert(a_actor->GetFormID()).second) {
+                    logger::info("PartColours: {} [{:08X}] - its eyebrows' texture is too dark to follow the picked hair colour, a bright copy does (logged once)",
+                        a_actor->GetDisplayFullName(), a_actor->GetFormID());
+                }
+            }
             if (!own) {
                 if (ours) {  // the hair's colour again
                     static_cast<Hair*>(mat)->tintColor = hair && hair != it->second.hair ? Tint(*hair) : it->second.before;
@@ -164,9 +196,10 @@ namespace PartColours
                 if (!Same(static_cast<Hair*>(mat)->tintColor, want)) {
                     static_cast<Hair*>(mat)->tintColor = want;
                 }
-                if (mat->diffuseTexture == it->second.texture) {  // black lashes: once their bright copy is there
+                if (!it->second.bright) {  // black lashes: once their bright copy is there
                     if (auto bright = RealMenu::TintableTexture(it->second.texture.get())) {
                         mat->diffuseTexture = bright;
+                        it->second.bright = bright;
                     }
                 }
                 return RE::BSVisit::BSVisitControl::kContinue;
@@ -188,7 +221,12 @@ namespace PartColours
             if (g_painted.size() > 500) {
                 g_painted.clear();  // meshes long gone; one still shown is taken up again
             }
-            g_painted[a_geo] = { shader->material, before, hair, static_cast<RE::BSLightingShaderMaterialBase*>(shader->material)->diffuseTexture };
+            const auto made = static_cast<RE::BSLightingShaderMaterialBase*>(shader->material);
+            auto&      entry = g_painted[a_geo] = { made, before, hair, made->diffuseTexture, nullptr };
+            if (auto bright = RealMenu::TintableTexture(entry.texture.get())) {  // made already for the head before
+                made->diffuseTexture = bright;
+                entry.bright = bright;
+            }
             return RE::BSVisit::BSVisitControl::kContinue;
         });
         if (painted) {
@@ -205,8 +243,21 @@ namespace PartColours
         }
     }
 
+    void Now(RE::Actor* a_actor)
+    {
+        if (!a_actor || !g_mainThread) {
+            return;
+        }
+        if (GetCurrentThreadId() == g_mainThread) {
+            Follow(a_actor);
+        } else {
+            SKSE::GetTaskInterface()->AddTask([handle = a_actor->GetHandle()]() { Follow(handle.get().get()); });
+        }
+    }
+
     void Start()
     {
+        g_mainThread = GetCurrentThreadId();  // all data loaded: told on the main thread
         std::thread([]() {
             auto waiting = std::make_shared<std::atomic<bool>>(false);
             for (;;) {
@@ -214,12 +265,6 @@ namespace PartColours
                 if (!waiting->exchange(true)) {  // never more than one in the queue
                     SKSE::GetTaskInterface()->AddTask([waiting]() {
                         *waiting = false;
-                        {
-                            std::lock_guard lock(g_lock);
-                            if (g_colours.empty() && g_touched.empty()) {
-                                return;
-                            }
-                        }
                         const Upkeep::Run run;
                         Follow(RE::PlayerCharacter::GetSingleton());
                         if (const auto lists = RE::ProcessLists::GetSingleton()) {

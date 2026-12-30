@@ -217,6 +217,29 @@ namespace RealMenu
         return best;
     }
 
+    // The sex a preset / look was made on: true = female. As it says itself, else by its face, eyes and eyebrows (hair, beards and scars can
+    // be the other sex's). A face without a mark (UBE's is for both) says nothing. Empty: not known.
+    std::optional<bool> SexOfLook(const nlohmann::ordered_json& a_root, const std::vector<RE::BGSHeadPart*>& a_parts)
+    {
+        for (const char* key : { "srmnpcLook", "srmnpcRace" }) {
+            if (a_root.contains(key) && a_root[key].is_object() && a_root[key].contains("female") && a_root[key]["female"].is_boolean()) {
+                return a_root[key]["female"].get<bool>();
+            }
+        }
+        using Flag = RE::BGSHeadPart::Flag;
+        int votes = 0;  // > 0 female
+        for (const auto* part : a_parts) {
+            const bool face = part && part->type.get() == RE::BGSHeadPart::HeadPartType::kFace;
+            if (!part || (!face && !EyesOrBrows(static_cast<int>(part->type.underlying())))) {
+                continue;
+            }
+            if (const bool women = part->flags.all(Flag::kFemale); women != part->flags.all(Flag::kMale)) {
+                votes += (women ? 1 : -1) * (face ? 5 : 1);
+            }
+        }
+        return votes ? std::optional(votes > 0) : std::nullopt;
+    }
+
     // Main thread, after a preset load in the menu (0.4.68): skee's ApplyPresetData resets her head parts to the race's
     // defaults and puts back only the preset parts valid for her race (ValidRaceFinder) - a hair from another mod
     // (Ciel: BDOr hair on ErinRace) was dropped and she went bald (0.4.67 no longer lets the menu's re-apply put her old
@@ -263,9 +286,12 @@ namespace RealMenu
         for (const auto& entry : root["headParts"]) {
             named.push_back(PresetPart(entry));
         }
+        // a beard or scar of the other sex (Facial Hair Unisex / Scars Unisex) belongs to the look when its face is of this one
+        const bool madeForSex = SexOfLook(root, named).value_or(!base->IsFemale()) == base->IsFemale();
         for (const auto& entry : root["headParts"]) {
             auto part = PresetPart(entry);
-            if (!part || part->IsExtraPart() || (!part->flags.all(sexFlag) && part->type.get() != RE::BGSHeadPart::HeadPartType::kHair) ||
+            if (!part || part->IsExtraPart() || (!part->flags.all(sexFlag) && part->type.get() != RE::BGSHeadPart::HeadPartType::kHair && !(madeForSex && BeardOrScar(part)) &&
+                                                      !(EyesOrBrows(static_cast<int>(part->type.underlying())) && RaceList::OneHead(npc->GetRace()))) ||
                 has(current, part) || has(front, part)) {
                 continue;
             }
@@ -278,7 +304,7 @@ namespace RealMenu
             // hair skee drops (BDOr hair on ErinRace, 0.4.68); a race's own parts (Erin lashes on Erin) are valid.
             // COtR's eyes and brows fit a fitted head on any race, though they are made for the DZ races only
             const bool raceOnly = type != RE::BGSHeadPart::HeadPartType::kHair && !ForFittedHead(base, part) && !RaceList::NordPartFor(part, npc->GetRace()) &&
-                                  !WornOnRace(part, npc->GetRace(), base->IsFemale());
+                                  !WornOnRace(part, npc->GetRace(), base->IsFemale()) && !RaceList::ForgottenPartOf(part, npc->GetRace());
             if (auto race = npc->GetRace(); raceOnly && race && part->validRaces && !part->validRaces->HasForm(race)) {
                 // 0.4.197 (user 2026-11-26: Face Part not the preset's on a default NPC - HPH Nord head on a Breton;
                 // user chose "same mod, her race"): a face part gets the same mod's face part made for her race

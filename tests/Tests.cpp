@@ -14,6 +14,10 @@
 #include "TabSearch.h"
 #include "PartColoursCore.h"
 #include "TintableImage.h"
+#include "CameraEase.h"
+#include "HeightFixCore.h"
+#include "PlayerBonesCore.h"
+#include "MoveCheckCore.h"
 #include "HeadTilt.h"
 #include "LookFiles.h"
 #include "MaskImage.h"
@@ -25,6 +29,11 @@
 #include "GlobalLooksCore.h"
 #include "SharePackCore.h"
 #include "LookCache.h"
+#include "TriMove.h"
+#include "BorrowFace.h"
+#include "HairShell.h"
+#include "PresetPreview.h"
+#include "RaceMenuOverlayOptionsCore.h"
 
 #include <cmath>
 #include <fstream>
@@ -864,6 +873,40 @@ int main()
         CHECK(std::fabs(run(1.4f, 1.0f, tilt)) < 0.01f);  // lying: left alone
     }
 
+    // CameraEase: there after about 0.3 s at any frame rate, never past the goal, no jump after a loading stop
+    for (const float goal : { 14.8f, -6.3f }) {
+        for (const float frame : { 1.0f / 200.0f, 1.0f / 60.0f, 1.0f / 20.0f }) {
+            CameraEase::Axis axis;
+            float            time = 0.0f, most = 0.0f;
+            bool             past = false;
+            while (axis.at != goal && time < 2.0f) {
+                const float before = axis.at;
+                axis.Step(goal, frame);
+                time += frame;
+                most = (std::max)(most, std::fabs(axis.at - before) / frame);
+                past = past || std::fabs(axis.at) > std::fabs(goal) + 0.001f;
+                if (time >= 0.35f) {
+                    CHECK(std::fabs(axis.at - goal) < std::fabs(goal) * 0.05f);
+                }
+            }
+            CHECK(axis.at == goal && axis.speed == 0.0f && time < 0.9f);
+            CHECK(!past);
+            CHECK(most < std::fabs(goal) * 7.0f);  // at 60 frames a second: under an eighth of the way in one
+        }
+        CameraEase::Axis axis;
+        axis.Step(goal, 0.35f);
+        CHECK(std::fabs(axis.at) < std::fabs(goal) * 0.25f);
+    }
+    {
+        CameraEase::Axis axis;  // the goal moves on while it glides: no jump, there in the end
+        for (int i = 0; i < 90; ++i) {
+            const float before = axis.at;
+            axis.Step(i < 6 ? 5.0f : i < 12 ? 14.8f : 13.0f, 1.0f / 60.0f);
+            CHECK(std::fabs(axis.at - before) < 2.0f);
+        }
+        CHECK(axis.at == 13.0f);
+    }
+
     // FaceSliders: below / above zero, nothing for unset values, types by number
     {
         std::array<float, 19> sliders{};
@@ -937,6 +980,18 @@ int main()
         CHECK(Names("paint", "BODY PAINT") == Match::kWord && Names("body 2", "UBE_BODY_2") == Match::kWord && Names("himbo", "HIMBO Morphs") == Match::kWord);
         CHECK(TabSearch::InName("pos", "Hair Position X") && TabSearch::InName("hair pos", "Hair Position X") && !TabSearch::InName("", "Hair") && !TabSearch::InName("brow", "Hair"));
         CHECK(Names("ha", "HAIR") == Match::kNone && Names("", "HAIR") == Match::kNone && Names("air", "HAIR") == Match::kNone && Names("hairs", "HAIR") == Match::kNone);
+        CHECK(Names("bodypaint", "BODY PAINT") == Match::kWhole && Names("extra tint", "ExtraTint") == Match::kWhole && Names("bodypa", "BODY PAINT") == Match::kStart);
+        CHECK(TabSearch::InName("haircolor", "Facial Hair Color") && TabSearch::InName("hairc", "Hair Color") && !TabSearch::InName("sea", "Nose Area"));
+        using TabSearch::MeantFits;
+        CHECK(MeantFits("bodypaint", "BODY PAINT") == 4 && MeantFits("handp", "HAND PAINT") == 3 && MeantFits("body2", "UBE_BODY_2") == 2 && !MeantFits("bodyx", "BODY PAINT"));
+        using TabSearch::SymbolIn;
+        using TabSearch::TabMeant;
+        CHECK(TabMeant("!mak", "!") == "mak" && TabMeant(" mak! ", "!") == "mak" && TabMeant("! body p", "!") == "body p" && TabMeant("!", "!") == "");
+        CHECK(!TabMeant("mak", "!") && !TabMeant("", "!") && !TabMeant("body - hugh", "-") && !TabMeant("!mak", "*") && !TabMeant("mak", ""));
+        CHECK(MeantFits("makeup", "MAKEUP") == 4 && MeantFits("m", "MAKEUP") == 3 && MeantFits("body p", "BODY PAINT") == 3);
+        CHECK(MeantFits("paint", "BODY PAINT") == 2 && MeantFits("2", "UBE_BODY_2") == 2 && MeantFits("ake", "MAKEUP") == 1 && !MeantFits("", "MAKEUP") && !MeantFits("x", "MAKEUP"));
+        CHECK(SymbolIn("!") == "!" && SymbolIn("!*") == "*" && SymbolIn("a#") == "#" && SymbolIn("\xC2\xA7") == "\xC2\xA7");  // the section sign
+        CHECK(SymbolIn("").empty() && SymbolIn("a").empty() && SymbolIn("!7").empty() && SymbolIn(" ").empty() && SymbolIn("_").empty() && SymbolIn("$").empty() && SymbolIn("\xC3\xA4").empty());
         CHECK(Names("\xD0\xB2\xD0\xBE\xD0\xBB", "\xD0\x92\xD0\x9E\xD0\x9B\xD0\x9E\xD0\xA1\xD0\xAB") == Match::kStart);  // Russian, capital letters
     }
 
@@ -982,6 +1037,27 @@ int main()
     CHECK(!util::HairValueMoves("HPOS_C8", 0.0f) && !util::HairValueMoves("HPOS_Pivot", 2.0f) && !util::HairValueMoves("", 1.0f));
 
     // NifHairTints: a nif with one hair shape (tint 566266) and one eye shape
+    // names of an author's own expressions
+    CHECK(util::IsExpressionName("Smile") && util::IsExpressionName("BlinkLeft_alt") && util::IsExpressionName("BigAah"));
+    CHECK(!util::IsExpressionName("SkinnyMorph") && !util::IsExpressionName("EyeType2") && !util::IsExpressionName("SmallEyes"));
+    CHECK(!util::IsExpressionName("HeadPitch") && !util::IsExpressionName("Kiss, left") && !util::IsExpressionName(""));
+    CHECK(util::ExpressionLabel("BlinkLeft_alt") == "Blink Left Alt" && util::ExpressionLabel("Biting_lips_2") == "Biting Lips 2");
+    CHECK(util::ExpressionLabel("Smile") == "Smile" && util::ExpressionLabel("FV") == "FV" && util::ExpressionLabel("Kiss2") == "Kiss 2");
+    // TriMove: a movement of a .tri file on a face's points, there and back
+    {
+        const std::int16_t moves[]{ 0, -32768, 100, 32767, 1, -1 };
+        std::vector<char>  data(sizeof(moves));
+        std::memcpy(data.data(), moves, sizeof(moves));
+        std::vector<float> points{ 1.0f, 2.0f, 3.0f, -4.0f, 5.0f, 6.0f };
+        const auto         before = points;
+        const float        most = TriMove::Add(points, data, 0.0001f);
+        CHECK(std::abs(most - 3.2768f) < 0.0001f);
+        CHECK(points[0] == 1.0f && std::abs(points[1] - (2.0f - 3.2768f)) < 0.0001f && std::abs(points[2] - 3.01f) < 0.0001f);
+        TriMove::Add(points, data, -0.0001f);
+        CHECK(std::ranges::equal(points, before, [](float a_l, float a_r) { return std::abs(a_l - a_r) < 0.00001f; }));
+        data.pop_back();  // a file for another mesh: nothing moves
+        CHECK(TriMove::Add(points, data, 1.0f) == 0.0f && std::abs(points[0] - 1.0f) < 0.00001f);
+    }
     {
         std::string nif = "Gamebryo File Format, Version 20.2.0.7\n";
         const auto  put = [](std::string& a_to, auto a_value) { a_to.append(reinterpret_cast<const char*>(&a_value), sizeof(a_value)); };
@@ -1036,6 +1112,181 @@ int main()
         const auto tints = NifHairTints::Read(nif);
         CHECK(tints && tints->size() == 1 && tints->contains("0Hair2") && tints->at("0Hair2") == 0x566266);
         CHECK(!NifHairTints::Read(std::string_view(nif).substr(0, nif.size() - 20)) && !NifHairTints::Read("") && !NifHairTints::Read("Gamebryo"));
+    }
+
+    // BorrowFace: a face twice as wide and moved takes over the movements of a normal one
+    {
+        const auto face = [](float a_wide, float a_up) {
+            BorrowFace::Head head;
+            for (int z = 0; z <= 16; ++z) {
+                for (int x = -8; x <= 8; ++x) {
+                    const float px = x * 0.5f, pz = z * 0.75f;
+                    const float nose = 1.5f * std::exp(-(px * px + (pz - 6.0f) * (pz - 6.0f)));
+                    head.points.push_back({ px * a_wide, 8.0f - px * px * 0.2f + nose, pz + a_up });
+                }
+            }
+            const auto add = [&](const char* a_name, float a_x, float a_z) {
+                BorrowFace::Move move{ a_name, {} };
+                for (const auto& p : head.points) {
+                    const float x = p[0] / a_wide - a_x, z = p[2] - a_up - a_z;
+                    move.steps.push_back({ 0.0f, 0.0f, -0.5f * std::exp(-(x * x + z * z) * 2.0f) });
+                }
+                head.talk.push_back(std::move(move));
+            };
+            add("BlinkLeft", -1.5f, 9.0f);
+            add("BlinkRight", 1.5f, 9.0f);
+            add("OohQ", 0.0f, 3.0f);
+            return head;
+        };
+        const auto normal = face(1.0f, 100.0f), wide = face(2.0f, 120.0f);
+        const auto over = BorrowFace::Lay(BorrowFace::Places(wide), BorrowFace::Places(normal));
+        CHECK(over.has_value());
+        CHECK(!BorrowFace::Lay({}, BorrowFace::Places(normal)));  // eyes and lips not found: nothing is borrowed
+        CHECK(BorrowFace::Places({ wide.points, {} }).empty());
+        if (over) {
+            const auto ties = BorrowFace::Tie(wide.points, normal.points, *over);
+            CHECK(ties.mean < 0.5f);
+            // the same point of the face moves, by about as much
+            const auto  moved = BorrowFace::Carry(normal.talk[2].steps, ties);
+            const auto  lowest = [](const BorrowFace::Points& a_steps) {
+                return std::ranges::min_element(a_steps, {}, [](const auto& a_s) { return a_s[2]; }) - a_steps.begin();
+            };
+            CHECK(moved.size() == wide.points.size());
+            CHECK(BorrowFace::Apart(wide.points[lowest(moved)], wide.points[lowest(wide.talk[2].steps)]) < 2.0f);
+            CHECK(moved[lowest(moved)][2] < -0.2f && moved[lowest(moved)][2] > -1.1f);
+            const auto still = BorrowFace::Carry(BorrowFace::Points(normal.points.size()), ties);
+            CHECK(std::ranges::all_of(still, [](const auto& a_s) { return BorrowFace::Square(a_s) == 0.0f; }));
+        }
+    }
+
+    // HairShell: a hair of a round head on one a quarter bigger that sits 1 unit higher
+    {
+        const auto ball = [](float a_size, float a_up, std::vector<BorrowFace::Triangle>& a_triangles) {
+            BorrowFace::Points points;
+            a_triangles.clear();
+            for (std::uint32_t h = 0; h <= 20; ++h) {
+                for (std::uint32_t r = 0; r <= 40; ++r) {
+                    const float up = (h / 20.0f - 0.5f) * 3.14159265f, round = r / 20.0f * 3.14159265f;
+                    points.push_back({ a_size * std::cos(up) * std::cos(round), a_size * std::cos(up) * std::sin(round), a_size * std::sin(up) + a_up });
+                    if (h < 20 && r < 40) {
+                        const std::uint32_t at = h * 41 + r;
+                        a_triangles.push_back({ at, at + 1, at + 41 });
+                        a_triangles.push_back({ at + 1, at + 42, at + 41 });
+                    }
+                }
+            }
+            return points;
+        };
+        std::vector<BorrowFace::Triangle> triangles;
+        const auto                        normal = HairShell::SkullOf(ball(8.0f, 0.0f, triangles), triangles, 0.0f);
+        const auto                        bigger = HairShell::SkullOf(ball(10.0f, 1.0f, triangles), triangles, 1.0f);
+        CHECK(normal && bigger && !HairShell::SkullOf({}, {}, 0.0f));
+        if (normal && bigger) {
+            CHECK(HairShell::Between(*normal, *normal).apart < 0.01f);
+            const auto fit = HairShell::Between(*normal, *bigger);
+            CHECK(fit.apart > 1.5f && fit.apart < 3.5f && fit.apart > HairShell::kOtherSize);
+            const auto top = fit({ 0.1f, 0.0f, 8.5f });  // half a unit over the skin stays that
+            CHECK(std::abs(top[2] - 11.5f) < 0.3f);
+            const auto side = fit({ 9.0f, 0.0f, 0.0f });
+            CHECK(std::abs(side[0] - 11.0f) < 0.3f && std::abs(side[2] - 1.0f) < 0.3f);
+            const auto low = fit({ 5.0f, -3.0f, -20.0f });  // a long strand's end stays
+            CHECK(low[0] == 5.0f && low[1] == -3.0f && low[2] == -20.0f);
+            const auto same = HairShell::Between(*normal, *normal)({ 3.0f, 4.0f, 7.0f });
+            CHECK(std::abs(same[0] - 3.0f) + std::abs(same[1] - 4.0f) + std::abs(same[2] - 7.0f) < 0.01f);
+        }
+    }
+
+    // HeightFix: Mu Joint Fix's height fix beside its SL-OStim patch
+    {
+        using HeightFix::Decide;
+        using HeightFix::Do;
+        CHECK(Decide(true, false, false, false) == Do::kOff);      // bird feet put on
+        CHECK(Decide(true, true, false, false) == Do::kNothing);
+        CHECK(Decide(true, true, true, false) == Do::kOff);        // the patch may have switched it on
+        CHECK(Decide(false, true, false, false) == Do::kOn);       // own feet again
+        CHECK(Decide(false, true, true, true) == Do::kNothing);    // not during a scene
+        CHECK(Decide(false, false, true, false) == Do::kNothing);  // never on when it was not us
+        HeightFix::Scenes scenes;
+        CHECK(!scenes.Event("ostim_end", "") && !scenes.Running());
+        scenes.Event("ostim_prestart", "");
+        scenes.Event("ostim_start", "");
+        scenes.Event("AnimationStart", "3");
+        CHECK(scenes.Event("ostim_end", "") && scenes.Running());
+        CHECK(!scenes.Event("AnimationEnd", "2") && scenes.Running());
+        CHECK(scenes.Event("AnimationEnd", "3") && !scenes.Running());
+        scenes.Event("ostim_start", "");
+        scenes.Clear();
+        CHECK(!scenes.Running() && !scenes.Event("RSM_Initialized", "") && !scenes.Running());
+    }
+
+    // MoveCheckCore: the game's code, shortened (1.6.1170's distances)
+    {
+        std::vector<std::uint8_t> code(0x800, 0xCC);
+        const auto put = [&](std::size_t a_at, std::initializer_list<int> a_bytes) {
+            for (const int b : a_bytes) {
+                code[a_at++] = static_cast<std::uint8_t>(b);
+            }
+        };
+        const auto place = [&](std::size_t a_at) {
+            put(a_at, { 0xC6, 0x85, 0xD0, 0x01, 0, 0, 0, 0x39, 0x5F, 0x28, 0x76, 0x72, 0x66, 0x0F, 0x1F, 0x44, 0, 0 });
+            put(a_at + 18, { 0x4C, 0x8D, 0x05, 1, 2, 3, 4, 0xBA, 0x04, 0x01, 0, 0, 0x48, 0x8D, 0x8D, 0xD0, 0x01, 0, 0, 0xFF, 0x15, 1, 2, 3, 4 });
+            put(a_at + 0x16D, { 0x39, 0x9E, 0x18, 0x05, 0, 0, 0x76, 0x70 });
+            put(a_at + 0x1E5, { 0x48, 0x83, 0x7C, 0x24, 0x78, 0 });
+        };
+        CHECK(!MoveCheckCore::Find(code));
+        place(0x100);
+        const auto found = MoveCheckCore::Find(code);
+        CHECK(found && found->from == 0x100 && found->to == 0x100 + 0x1E5);
+        code[0x100 + 0x1E5] = 0x90;  // the way out leads somewhere else
+        CHECK(!MoveCheckCore::Find(code));
+        code[0x100 + 0x1E5] = 0x48;
+        place(0x400);  // twice: not sure which
+        CHECK(!MoveCheckCore::Find(code));
+        CHECK(!MoveCheckCore::Find(std::span(code).first(0x40)));
+    }
+
+    // PresetPreview: only what the preset list shows, the rest left out
+    {
+        const auto listed = PresetPreview::Of("{\n \"actor\" : { \"weight\" : 50.0 },\n \"transforms\" : [ { \"node\" : \"a } ] \\\" b\" } ],\n \"morphs\" : {\n"
+                                             " \"custom\" : [ { \"name\" : \"x y\", \"value\" : 1 } ], \"sculpt\" : [ [ 1, 2 ] ], \"default\" : null },\n \"srmnpcLook\" : 5 }\n");
+        CHECK(listed && *listed == "{\"actor\":{\"weight\":50.0},\"morphs\":{\"custom\":[{\"name\":\"x y\",\"value\":1}],\"default\":null}}");
+        CHECK(PresetPreview::Of("{}") == "{}");
+        CHECK(PresetPreview::Of("{ \"transforms\" : 1, \"mods\" : [] }") == "{\"mods\":[]}");
+        CHECK(!PresetPreview::Of("") && !PresetPreview::Of("[]") && !PresetPreview::Of("{ \"mods\" : [ 1, 2"));
+        CHECK(!PresetPreview::Of("{ \"mods\" : [] } x") && !PresetPreview::Of("{ // note\n \"mods\" : [] }"));
+    }
+
+    // RaceMenuOverlayOptions: the picked numbers of paint slots
+    {
+        namespace O = RaceMenuOverlayOptions;
+        const O::Numbers own{ 6, 3, 3, 0 };
+        CHECK(O::ToText(O::Picks{}).empty() && O::FromText("") == O::Picks{});
+        const O::Picks some{ 12, std::nullopt, 127, 5 };
+        CHECK(O::ToText(some) == "12 - 127 5" && O::FromText("12 - 127 5") == some && O::FromText("  12  -   127 5 9") == some);
+        CHECK(O::FromText("0 128 -4 7x") == O::Picks{} && O::FromText("8") == (O::Picks{ 8 }));
+        CHECK(O::Wanted(some, own) == (O::Numbers{ 12, 3, 127, 0 }));  // turned off in RaceMenu: stays off
+        CHECK(O::Wanted(O::Picks{}, own) == own);
+        CHECK(O::Wanted(O::Picks{ 1, 3, 2, 1 }, own) == own);  // never fewer than RaceMenu's own
+    }
+
+    // IniSwitch: RaceMenu Enhancer's own settings
+    CHECK(util::IniSwitch("\xEF\xBB\xBF[Widget]\r\nMatchRaceSex = false\r\n", "Widget", "MatchRaceSex") == false);
+    CHECK(util::IniSwitch("[widget]\nmatchracesex=1", "Widget", "MatchRaceSex") == true);
+    CHECK(!util::IniSwitch("[Colour]\nMatchRaceSex = false\n[Widget]\n; MatchRaceSex = false\nMatchRaceSex2 = false", "Widget", "MatchRaceSex"));
+    CHECK(!util::IniSwitch("", "Widget", "MatchRaceSex") && !util::IniSwitch("[Widget]\nMatchRaceSex = maybe", "Widget", "MatchRaceSex"));
+
+    // PlayerBones: what goes back after an NPC session
+    {
+        using V = PlayerBonesCore::Value;
+        using Places = std::vector<std::size_t>;
+        const V here{ true, false }, gone{ false, false }, shoeGone{ false, true };
+        CHECK(PlayerBonesCore::GoBack({}, true).empty() && PlayerBonesCore::GoBack({ here, here }, true).empty());
+        CHECK(PlayerBonesCore::GoBack({ gone }, true) == Places{ 0 });
+        CHECK(PlayerBonesCore::GoBack({ gone, gone, shoeGone }, true) == (Places{ 0, 1, 2 }));
+        CHECK(PlayerBonesCore::GoBack({ gone, gone, shoeGone }, false) == (Places{ 0, 1 }));  // other shoes on
+        CHECK(PlayerBonesCore::GoBack({ here, gone, gone }, true) == (Places{ 1, 2 }));       // one came again by itself
+        CHECK(PlayerBonesCore::GoBack({ here, here, gone }, true).empty());                   // a script took its own off
+        CHECK(PlayerBonesCore::GoBack({ shoeGone }, false).empty());
     }
 
     // AnsiExact: the log file check

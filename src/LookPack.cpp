@@ -6,6 +6,7 @@
 #include "ColourStore.h"
 #include "GlobalLooks.h"
 #include "LookFiles.h"
+#include "RealMenu.h"
 #include "Util.h"
 
 #include <winioctl.h>
@@ -140,6 +141,12 @@ namespace LookPack
                     }
                 }
                 std::this_thread::sleep_until(from);  // in the past: no wait
+                if (!look.empty() && look.front() != '*' && RealMenu::Active()) {  // RaceMenu on an NPC reads its look's colours, also when it closes
+                    while (RealMenu::Active()) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                    }
+                    std::this_thread::sleep_for(kGameReads);
+                }
                 try {
                     if (look.empty()) {
                         CompressFolder("Data/meshes/ShowRaceMenuNPC", { ".nif" });

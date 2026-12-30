@@ -131,6 +131,57 @@ namespace RealMenu
         }).detach();
     }
 
+    // Right before the session NPC's head is built, after a change: the extra parts of its head parts are in the list too (the skull of the
+    // Mal0 race, Zentreya's horns). The game builds what is in the list and nothing more, and neither the list a race change makes nor the
+    // one RaceMenu makes when it loads a look (the race's default parts, those it wears already are not put on again) names them.
+    void ExtraPartsForBuild(RE::TESNPC* a_npc)
+    {
+        const auto actor = g_active && g_sessionEdited ? SessionNpc() : RE::NiPointer<RE::Actor>();
+        if (!actor || actor->GetActorBase() != a_npc || !a_npc) {
+            return;
+        }
+        const bool overlay = a_npc->HasOverlays();
+        const auto count = overlay ? static_cast<std::size_t>(a_npc->GetNumBaseOverlays()) : static_cast<std::size_t>(std::max<int>(a_npc->numHeadParts, 0));
+        const auto list = overlay ? a_npc->GetBaseOverlays() : a_npc->headParts;
+        if (!list || count == 0 || count > 127) {
+            return;
+        }
+        std::vector<RE::BGSHeadPart*> parts(list, list + count);
+        const auto                    own = OwnPartsOf(a_npc);
+        std::string                   added;
+        for (std::size_t i = 0; i < parts.size(); ++i) {  // grows: an extra part can have extra parts
+            const auto part = parts[i];
+            if (!part || (own && std::ranges::find(*own, part) != own->end())) {
+                continue;  // its own look stays as its mod made it
+            }
+            for (const auto extra : part->extraParts) {
+                if (extra && extra != g_fittedLashes && std::ranges::find(parts, extra) == parts.end()) {
+                    parts.push_back(extra);
+                    added += std::format(" {}", extra->GetFormEditorID() ? extra->GetFormEditorID() : "?");
+                }
+            }
+        }
+        if (added.empty() || parts.size() > 127) {
+            return;
+        }
+        if (overlay) {
+            const auto at = Addr::Game(kSetBaseOverlays);
+            const auto bytes = Hex(Addr::Expect(kSetBaseOverlays, kSetBaseOverlaysBytes));
+            if (!Addr::Supported() || std::memcmp(reinterpret_cast<const void*>(at), bytes.data(), bytes.size()) != 0) {
+                return;
+            }
+            REL::Relocation<void (*)(RE::TESNPC*, RE::BGSHeadPart**, std::uint32_t)> setOverlays{ at };
+            setOverlays(a_npc, parts.data(), static_cast<std::uint32_t>(parts.size()));  // the game copies the array
+        } else {
+            SetRecordParts(a_npc, parts);
+        }
+        static int logged = 0;
+        if (logged < 40) {
+            ++logged;
+            logger::info("RealMenu: {} - extra parts put on its head ({}):{}", actor->GetDisplayFullName(), overlay ? "race change" : "look loaded", added);
+        }
+    }
+
     // Head build 3BCAB0 (npc, out, ?) - its start hooked (0.4.204): an NPC whose baked head is wanted gets it
     // loaded here, before skee's UsePreprocessedHead (a mapped preset) or a race overlay sends her to a runtime build.
     struct HeadBuild
@@ -166,6 +217,7 @@ namespace RealMenu
                 std::lock_guard lock(g_bakedShownLock);  // a runtime build (or another race's FaceGen head)
                 g_bakedShown.erase(a_npc);
             }
+            ExtraPartsForBuild(a_npc);
             for (std::int8_t i = 0; a_npc && a_npc->headParts && i < a_npc->numHeadParts; ++i) {
                 MakePartMeshes(a_npc->headParts[i]);
             }

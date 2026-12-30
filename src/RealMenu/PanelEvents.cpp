@@ -444,11 +444,21 @@ namespace RealMenu
             if (event == "RSM_Initialized" || event == "RSM_Reinitialized") {
                 SKSE::GetTaskInterface()->AddUITask([]() {  // once this call is through
                     AddHornsSlider();
+                    AddUnisexSliders();
                     AddPartColourEntries();
+                    AddPaintSlotSliders();
+                    NameOwnExpressions();
+                    AddExpressionReset();
                 });
             }
             if (PartColourEvent(event, a_params.args, a_params.argCount)) {
                 return;  // Facial Hair Color / Brow Color
+            }
+            if (PaintSlotEvent(event, a_params.args, a_params.argCount)) {
+                return;  // the slot sliders of the paint tabs
+            }
+            if (ExpressionResetEvent(event, a_params.args, a_params.argCount) || UnisexEvent(event, a_params.args, a_params.argCount)) {
+                return;
             }
             const bool horns = event == "RSM_SliderChange" && a_params.argCount >= 3 && a_params.args[1].IsString() && a_params.args[2].IsNumber() &&
                                std::string_view(a_params.args[1].GetString()) == kHornsCallback;
@@ -593,6 +603,119 @@ namespace RealMenu
         return it->second;
     }
 
+    constexpr const char* kTabSymbolSetting = "tabSearchSymbol";
+    constexpr const char* kNoTabSymbol = "none";  // cleared: nothing typed means a tab
+
+    std::string TabSymbol()
+    {
+        const auto kept = Hotkey::GetText(kTabSymbolSetting);
+        if (kept == kNoTabSymbol) {
+            return {};
+        }
+        const auto picked = TabSearch::SymbolIn(kept);
+        return picked.empty() ? std::string(TabSearch::kSymbol) : picked;
+    }
+
+    void PickTabSymbol(const std::string& a_typed)
+    {
+        if (a_typed.empty()) {
+            Hotkey::SetText(kTabSymbolSetting, kNoTabSymbol);
+            return;
+        }
+        const auto picked = TabSearch::SymbolIn(a_typed);
+        if (!picked.empty() && picked != TabSymbol()) {
+            Hotkey::SetText(kTabSymbolSetting, picked == TabSearch::kSymbol ? "" : picked);
+        }
+    }
+
+    // A tab: the bits its entries have in filterFlag, or the name they have in textFilters (tabs of add-ons).
+    struct Tab
+    {
+        int           place = -1;  // in the menu's list of tabs
+        std::uint32_t flag = 0;
+        std::string   key;
+
+        // One of its entries.
+        bool Has(RE::GFxValue& a_entry) const
+        {
+            RE::GFxValue value, keys;
+            if (a_entry.GetMember("filterFlag", &value) && value.IsNumber() && (static_cast<std::uint32_t>(value.GetNumber()) & flag) != 0) {
+                return true;
+            }
+            if (key.empty() || !a_entry.GetMember("textFilters", &keys) || !keys.IsArray()) {
+                return false;
+            }
+            for (std::uint32_t i = 0; i < keys.GetArraySize(); ++i) {
+                if (keys.GetElement(i, &value) && value.IsString() && key == value.GetString()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    // The sliders have one for a_tab. A tab without any must not empty the list.
+    bool HasEntries(RE::GFxValue& a_panels, const Tab& a_tab)
+    {
+        RE::GFxValue list, entries, entry;
+        if (!a_panels.GetMember("itemList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
+            return false;
+        }
+        for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+            if (entries.GetElement(i, &entry) && entry.IsObject() && a_tab.Has(entry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The tabs a_typed names. Not "ALL" (the one tab with bDontHide): every search would find everything. Named by a whole word: only
+    // the best such tabs count, and only their entries are shown (`only`).
+    struct TypedTabs
+    {
+        std::vector<Tab> tabs;
+        bool             only = false;
+    };
+
+    TypedTabs FindTabs(RE::GFxValue& a_panels, const std::string& a_typed)
+    {
+        TypedTabs    out;
+        auto         best = TabSearch::Match::kStart;
+        RE::GFxValue list, entries;
+        if (!a_panels.GetMember("categoryList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
+            return out;
+        }
+        for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+            RE::GFxValue tab, value;
+            if (!entries.GetElement(i, &tab) || !tab.IsObject() || (tab.GetMember("bDontHide", &value) && value.IsBool() && value.GetBool()) ||
+                !tab.GetMember("text", &value) || !value.IsString()) {
+                continue;
+            }
+            const auto match = TabSearch::Names(a_typed, ShownText(value.GetString()));
+            if (match < best) {
+                continue;
+            }
+            Tab found;
+            found.place = static_cast<int>(i);
+            if (tab.GetMember("flag", &value) && value.IsNumber()) {
+                found.flag = static_cast<std::uint32_t>(value.GetNumber());
+            }
+            if (tab.GetMember("textFilter", &value) && value.IsString()) {
+                found.key = value.GetString();
+            }
+            if (match > TabSearch::Match::kStart && !HasEntries(a_panels, found)) {
+                continue;
+            }
+            if (match > best) {
+                best = match;
+                out.only = true;
+                out.tabs.clear();
+            }
+            out.tabs.push_back(std::move(found));
+        }
+        return out;
+    }
+
     class TabSearchCheck : public RE::GFxFunctionHandler
     {
     public:
@@ -624,7 +747,7 @@ namespace RealMenu
                     fits = a_params.args[0].GetMember("type", &type) && type.IsNumber() && type.GetNumber() == kSlider &&
                            a_params.args[0].GetMember("text", &text) && text.IsString() && TabSearch::InName(_typed, ShownText(text.GetString()));
                 }
-                fits = named || (fits && !_only);
+                fits = _tabMeant ? _names || (result.IsBool() && result.GetBool()) : named || (fits && !_only);  // a tab is meant: the open one as it is
             }
             if (a_params.retVal) {
                 a_params.retVal->SetBoolean(fits);
@@ -632,108 +755,204 @@ namespace RealMenu
         }
 
     private:
-        // A tab: the bits its entries have in filterFlag, or the name they have in textFilters (tabs of add-ons).
-        struct Tab
-        {
-            std::uint32_t flag = 0;
-            std::string   key;
-
-            // One of its entries.
-            bool Has(RE::GFxValue& a_entry) const
-            {
-                RE::GFxValue value, keys;
-                if (a_entry.GetMember("filterFlag", &value) && value.IsNumber() && (static_cast<std::uint32_t>(value.GetNumber()) & flag) != 0) {
-                    return true;
-                }
-                if (key.empty() || !a_entry.GetMember("textFilters", &keys) || !keys.IsArray()) {
-                    return false;
-                }
-                for (std::uint32_t i = 0; i < keys.GetArraySize(); ++i) {
-                    if (keys.GetElement(i, &value) && value.IsString() && key == value.GetString()) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-        };
-
         bool InTypedTab(RE::GFxValue& a_panels, RE::GFxValue& a_entry)
         {
             RE::GFxValue filter, text;
             if (!a_panels.GetMember("_nameFilter", &filter) || !filter.IsObject() || !filter.GetMember("_filterText", &text) || !text.IsString()) {
                 _only = false;
                 _wide = false;
+                _tabMeant = false;
                 _typed.clear();
                 return false;
             }
             if (_typed != text.GetString()) {
                 _typed = text.GetString();
-                _wide = !_typed.empty();
-                FindTabs(a_panels);
+                _tabMeant = TabSearch::TabMeant(_typed, TabSymbol()).has_value();
+                _wide = !_typed.empty() && !_tabMeant;
+                auto found = _tabMeant ? TypedTabs{} : FindTabs(a_panels, _typed);
+                _tabs = std::move(found.tabs);
+                _only = found.only;
             }
             return std::ranges::any_of(_tabs, [&](const Tab& a_tab) { return a_tab.Has(a_entry); });
-        }
-
-        // The sliders have one for a_tab. A tab without any must not empty the list.
-        static bool HasEntries(RE::GFxValue& a_panels, const Tab& a_tab)
-        {
-            RE::GFxValue list, entries, entry;
-            if (!a_panels.GetMember("itemList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
-                return false;
-            }
-            for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
-                if (entries.GetElement(i, &entry) && entry.IsObject() && a_tab.Has(entry)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        // The tabs _typed names. Not "ALL" (the one tab with bDontHide): every search would find everything. Named by a whole word: only
-        // the best such tabs count, and only their entries are shown.
-        void FindTabs(RE::GFxValue& a_panels)
-        {
-            _tabs.clear();
-            _only = false;
-            auto         best = TabSearch::Match::kStart;
-            RE::GFxValue list, entries;
-            if (!a_panels.GetMember("categoryList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
-                return;
-            }
-            for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
-                RE::GFxValue tab, value;
-                if (!entries.GetElement(i, &tab) || !tab.IsObject() || (tab.GetMember("bDontHide", &value) && value.IsBool() && value.GetBool()) ||
-                    !tab.GetMember("text", &value) || !value.IsString()) {
-                    continue;
-                }
-                const auto match = TabSearch::Names(_typed, ShownText(value.GetString()));
-                if (match < best) {
-                    continue;
-                }
-                Tab found;
-                if (tab.GetMember("flag", &value) && value.IsNumber()) {
-                    found.flag = static_cast<std::uint32_t>(value.GetNumber());
-                }
-                if (tab.GetMember("textFilter", &value) && value.IsString()) {
-                    found.key = value.GetString();
-                }
-                if (match > TabSearch::Match::kStart && !HasEntries(a_panels, found)) {
-                    continue;
-                }
-                if (match > best) {
-                    best = match;
-                    _only = true;
-                    _tabs.clear();
-                }
-                _tabs.push_back(std::move(found));
-            }
         }
 
         std::string      _typed;
         std::vector<Tab> _tabs;
         bool             _only = false;  // nothing but their entries
         bool             _wide = false;  // sliders of all tabs are looked at, not only of the open one
+        bool             _tabMeant = false;  // SearchText goes there
         const bool       _names;
+    };
+
+    // Stands in for the tab filter's changeFilterData(flag, textFilter): a tab was picked. A text left in the search box keeps its
+    // results in every tab (Makeup's rows in Body Paint, and a pick there went to the makeup), so another tab empties the box first.
+    // The same tab again does not: RaceMenu does that by itself after a race change.
+    constexpr const char* kOriginalChangeTab = "SRMNPC_ChangeFilterData";
+    bool                  g_tabByText = false;  // UI thread: the tab is being changed by what is typed: the box keeps its text
+
+    class TabPick : public RE::GFxFunctionHandler
+    {
+    public:
+        void Call(Params& a_params) override
+        {
+            if (!a_params.thisPtr || !a_params.thisPtr->IsObject()) {
+                return;
+            }
+            RE::GFxValue panels;
+            if (!g_tabByText && a_params.argCount >= 2 && OtherTab(*a_params.thisPtr, a_params.args) && a_params.movie &&
+                a_params.movie->GetVariable(&panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") && panels.IsObject()) {
+                ClearSearch(panels);
+            }
+            a_params.thisPtr->Invoke(kOriginalChangeTab, a_params.retVal, a_params.args, a_params.argCount);
+        }
+
+        // As RaceMenu's search box ends without a text: "Filter" in it, nothing searched for.
+        static void ClearSearch(RE::GFxValue& a_panels)
+        {
+            RE::GFxValue names, typed, box, field, active;
+            if (!a_panels.GetMember("_nameFilter", &names) || !names.IsObject() || !names.GetMember("_filterText", &typed) || !typed.IsString() ||
+                !typed.GetString()[0]) {
+                return;
+            }
+            if (a_panels.GetMember("searchWidget", &box) && box.IsObject()) {
+                if (box.GetMember("_bActive", &active) && active.IsBool() && active.GetBool()) {
+                    box.Invoke("clearText");
+                    box.Invoke("endInput");
+                } else if (box.GetMember("textField", &field) && field.IsObject()) {
+                    const RE::GFxValue empty("$FILTER");
+                    field.Invoke("SetText", nullptr, &empty, 1);
+                    box.SetMember("_currentInput", RE::GFxValue());
+                }
+            }
+            const RE::GFxValue none("");
+            names.Invoke("__set__filterText", nullptr, &none, 1);
+        }
+
+    private:
+        // The tab in a_args is not the one a_filter has now.
+        static bool OtherTab(RE::GFxValue& a_filter, const RE::GFxValue* a_args)
+        {
+            RE::GFxValue flag, key;
+            a_filter.GetMember("_itemFilter", &flag);
+            a_filter.GetMember("_textFilter", &key);
+            const auto number = [](const RE::GFxValue& a_value) { return a_value.IsNumber() ? a_value.GetNumber() : 0.0; };
+            const auto text = [](const RE::GFxValue& a_value) { return std::string_view(a_value.IsString() ? a_value.GetString() : ""); };
+            return number(flag) != number(a_args[0]) || text(key) != text(a_args[1]);
+        }
+    };
+
+    // The place of the open tab in the menu's list of tabs. -1: not known.
+    int OpenTab(RE::GFxValue& a_panels)
+    {
+        RE::GFxValue filter, flag, key, list, entries, tab, value;
+        if (!a_panels.GetMember("_typeFilter", &filter) || !filter.IsObject() || !filter.GetMember("_itemFilter", &flag) || !flag.IsNumber() ||
+            !a_panels.GetMember("categoryList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
+            return -1;
+        }
+        filter.GetMember("_textFilter", &key);
+        const auto text = [](const RE::GFxValue& a_value) { return std::string_view(a_value.IsString() ? a_value.GetString() : ""); };
+        for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+            RE::GFxValue name;
+            if (entries.GetElement(i, &tab) && tab.IsObject() && tab.GetMember("flag", &value) && value.IsNumber() && value.GetNumber() == flag.GetNumber() &&
+                (tab.GetMember("textFilter", &name), text(name) == text(key))) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    // The place of the tab a_meant (TabSearch::TabMeant) names best, the one furthest left of them. -1: none.
+    int MeantTab(RE::GFxValue& a_panels, const std::string& a_meant)
+    {
+        RE::GFxValue list, entries, tab, value;
+        int          place = -1, best = 0;
+        double       left = 0.0;  // how far left that tab is: the list is in another order than the menu shows it
+        if (!a_panels.GetMember("categoryList", &list) || !list.IsObject() || !list.GetMember("entryList", &entries) || !entries.IsArray()) {
+            return -1;
+        }
+        for (std::uint32_t i = 0; i < entries.GetArraySize(); ++i) {
+            if (!entries.GetElement(i, &tab) || !tab.IsObject() || !tab.GetMember("text", &value) || !value.IsString() ||
+                (tab.GetMember("filterFlag", &list) && list.IsNumber() && list.GetNumber() == 0.0)) {  // not shown in the menu
+                continue;
+            }
+            if (const int fits = TabSearch::MeantFits(a_meant, ShownText(value.GetString())); fits > 0 && fits >= best) {
+                const double at = tab.GetMember("clipIndex", &value) && value.IsNumber() ? value.GetNumber() : 1000.0 + i;
+                if (fits == best && at >= left) {
+                    continue;
+                }
+                best = fits;
+                left = at;
+                place = static_cast<int>(i);
+            }
+        }
+        return place;
+    }
+
+    // To the tab at a_place, the way the menu's own left / right keys do it. The tabs are locked while a text is typed: open for the moment.
+    void GoToTab(RE::GFxValue& a_panels, int a_place)
+    {
+        RE::GFxValue list, selection, input;
+        if (!a_panels.GetMember("categoryList", &list) || !list.IsObject()) {
+            return;
+        }
+        list.GetMember("disableSelection", &selection);
+        list.GetMember("disableInput", &input);
+        list.SetMember("disableSelection", false);
+        list.SetMember("disableInput", false);
+        const std::array<RE::GFxValue, 2> press{ RE::GFxValue(static_cast<double>(a_place)), RE::GFxValue(0.0) };  // 0: by key
+        g_tabByText = true;
+        list.Invoke("onItemPress", nullptr, press.data(), press.size());
+        g_tabByText = false;
+        list.SetMember("disableSelection", selection);
+        list.SetMember("disableInput", input);
+    }
+
+    // Stand in for RaceSexPanels.onSearchInputChange(event) and onSearchInputEnd(event): the text in the search box changed / the box was
+    // left (Enter, a click elsewhere). The user's symbol in front or behind means a tab: "!mak" goes to MAKEUP while it is typed, from any
+    // tab. Left like that, the menu stays there and the box is emptied; without it, or when it fits no tab, it is back where the typing began.
+    constexpr const char* kOriginalSearchChange = "SRMNPC_SearchInputChange";
+    constexpr const char* kOriginalSearchEnd = "SRMNPC_SearchInputEnd";
+    int                   g_tabBefore = -1;  // UI thread: where the typing began, -1: the text has not moved the tab
+
+    class SearchText : public RE::GFxFunctionHandler
+    {
+    public:
+        // a_end: stands in for onSearchInputEnd.
+        explicit SearchText(bool a_end) :
+            _end(a_end) {}
+
+        void Call(Params& a_params) override
+        {
+            RE::GFxValue panels, typed;
+            if (!a_params.movie || !a_params.movie->GetVariable(&panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") || !panels.IsObject()) {
+                return;
+            }
+            panels.Invoke(_end ? kOriginalSearchEnd : kOriginalSearchChange, a_params.retVal, a_params.args, a_params.argCount);
+            const bool        has = a_params.argCount >= 1 && a_params.args[0].IsObject() && a_params.args[0].GetMember("data", &typed) && typed.IsString();
+            const std::string text = has ? typed.GetString() : "";
+            const int         open = OpenTab(panels);
+            const auto        meant = TabSearch::TabMeant(text, TabSymbol());
+            if (const int place = meant ? MeantTab(panels, *meant) : -1; place >= 0) {
+                if (place != open) {
+                    if (g_tabBefore < 0) {
+                        g_tabBefore = open;
+                    }
+                    GoToTab(panels, place);
+                }
+            } else if (g_tabBefore >= 0) {
+                GoToTab(panels, g_tabBefore);
+                g_tabBefore = -1;
+            }
+            if (_end && meant) {
+                TabPick::ClearSearch(panels);
+            }
+            if (_end) {
+                g_tabBefore = -1;
+            }
+        }
+
+    private:
+        const bool _end;
     };
 
     std::atomic<int> g_searchTries{ 0 };  // frames left to find the open RaceMenu's search (0 = done / none open)
@@ -776,7 +995,26 @@ namespace RealMenu
         };
         stand(tabs, "_matcherFunc", tabCheck, false);
         stand(names, "isMatch", nameCheck, true);
-        logger::info("RealMenu: RaceMenu's search finds tabs by their name too (a whole name: only that tab)");
+        if (RE::GFxValue change; tabs.GetMember("changeFilterData", &change) && !change.IsUndefined()) {
+            RE::GFxValue fn;
+            auto         handler = RE::make_gptr<TabPick>();
+            movie->CreateFunction(&fn, handler.get());
+            tabs.SetMember(kOriginalChangeTab, change);
+            tabs.SetMember("changeFilterData", fn);
+        }
+        g_tabBefore = -1;
+        for (const bool end : { false, true }) {
+            const char* const name = end ? "onSearchInputEnd" : "onSearchInputChange";
+            RE::GFxValue      original, fn;
+            if (panels.GetMember(name, &original) && !original.IsUndefined()) {
+                auto handler = RE::make_gptr<SearchText>(end);
+                movie->CreateFunction(&fn, handler.get());
+                panels.SetMember(end ? kOriginalSearchEnd : kOriginalSearchChange, original);
+                panels.SetMember(name, fn);
+            }
+        }
+        const auto symbol = TabSymbol();
+        logger::info("RealMenu: RaceMenu's search finds tabs by their name too ({})", symbol.empty() ? "no symbol to go to one" : symbol + " and the start of a name: goes there");
     }
 
     // UI thread: wraps RaceSexMenu's skse.SendModEvent with ModEventFilter (its movie is new every time the menu
@@ -929,8 +1167,26 @@ namespace RealMenu
         }
     }
 
+    void LeaveEnhancerPanel()
+    {
+        static const bool installed = GetModuleHandleW(L"FUCK-RACE.dll") != nullptr;
+        const auto        ui = installed ? RE::UI::GetSingleton() : nullptr;
+        const auto        menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+        RE::GFxValue      tabs, now;
+        if (!menu || !menu->uiMovie || !menu->uiMovie->GetVariable(&tabs, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance.modeSelect") ||
+            !tabs.IsObject() || !tabs.Invoke("getMode", &now, nullptr, 0) || !now.IsNumber() || now.GetNumber() != 1.0) {  // 1: Presets
+            return;
+        }
+        const RE::GFxValue sliders(0.0);
+        tabs.Invoke("setMode", nullptr, &sliders, 1);
+        logger::info("RealMenu: RaceMenu is closing on its Presets tab - to the Sliders tab first (RaceMenu Enhancer's panel must fade before)");
+    }
+
     bool SkipNameEntry(const char* a_method, const RE::GFxValue* a_args, std::uint32_t a_count)
     {
+        if (!g_active && a_method && std::strcmp(a_method, "ShowTextEntry") == 0 && a_count >= 1 && a_args[0].IsBool() && a_args[0].GetBool()) {
+            SKSE::GetTaskInterface()->AddUITask([]() { LeaveEnhancerPanel(); });  // the player's name box: RaceMenu closes after it
+        }
         static std::atomic<bool> skipping{ false };  // ShowTextEntry swallowed, its ShowTextEntryField follows at once
         if (!g_active || !a_method) {
             return false;
@@ -964,6 +1220,7 @@ namespace RealMenu
                 logger::warn("RealMenu: name box skip - no name / GameDelegate, the menu may not close");
                 return;
             }
+            LeaveEnhancerPanel();
             RE::GFxValue args[2];
             args[0] = "ChangeName";
             movie->CreateArray(&args[1]);

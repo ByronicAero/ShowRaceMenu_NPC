@@ -4,6 +4,7 @@
 
 namespace RealMenu
 {
+    bool             g_morphCallsHooked = false;  // written once at kDataLoaded
     std::atomic<int> g_madeFilesRound{ 0 };  // counts how often this mod's files were deleted (ForgetMeshFiles)
 
     // One morph onto one shape (42E270). The game looks a head part's shape up by name only: the vanilla mouth's morphs (141 vertices)
@@ -94,6 +95,12 @@ namespace RealMenu
     {
         static std::uint64_t Thunk(void* a_model, void* a_name, RE::TESModelTri* a_tri, void** a_shape, float a_weight, std::uint8_t a_flag)
         {
+            if (const auto moved = OwnExpression(static_cast<const RE::BSFixedString*>(a_name), a_tri, a_shape, a_weight)) {
+                return *moved;  // not RaceMenu's own way as well: the face would move twice
+            }
+            if (const auto moved = BorrowedMove(static_cast<const RE::BSFixedString*>(a_name), a_tri, a_shape, a_weight)) {
+                return *moved;  // the game must not see such a part: its file need not be there
+            }
             return MorphFitsShape::Fits(a_tri, a_shape) ? Original(a_model, a_name, a_tri, a_shape, a_weight, a_flag) : 0;
         }
         static inline REL::Relocation<decltype(Thunk)> Original;
@@ -204,6 +211,7 @@ namespace RealMenu
         const bool               se = Addr::IsSE();
         const int                hooked = se ? HookMorphCall<0>(Addr::Here(kMorphCallsSE[0])) + HookMorphCall<1>(Addr::Here(kMorphCallsSE[1])) :
                                                HookMorphCall<0>(Addr::Game(kMorphCalls[0])) + HookMorphCall<1>(Addr::Game(kMorphCalls[1])) + HookMorphCall<2>(Addr::Game(kMorphCalls[2]));
+        g_morphCallsHooked = hooked == (se ? 2 : 3);
         logger::info("RealMenu: face morphs checked at {} of {} calls - one made for another mesh is left out", hooked, se ? 2 : 3);
     }
 
@@ -473,7 +481,9 @@ namespace RealMenu
         static inline REL::Relocation<decltype(Thunk)> Original;
     };
 
-    // Redirects the morph dispatcher's jmp to the head morph apply (bytes checked: a plain jmp to it, its start as expected).
+    // Redirects the morph dispatcher's jmp to the head morph apply (bytes checked: still a jmp, the apply's start as expected).
+    // Another mod's guard may be on that jmp already (Crash and Bug Fix Bundle, Easy NPC Appearance Edit): ours goes in front and
+    // calls it, as write_branch returns where the jmp led.
     void HookHeadMorphGuard()
     {
         std::uintptr_t site = 0;
@@ -490,13 +500,15 @@ namespace RealMenu
             std::memcpy(&rel, reinterpret_cast<const void*>(site + 1), 4);
         }
         constexpr std::uint8_t kStart[] = { 0x48, 0x85, 0xD2, 0x0F, 0x84 };  // test rdx, rdx; je (same in 1.5.97 / 1.6 / 1.7)
-        if (!site || *reinterpret_cast<const std::uint8_t*>(site) != 0xE9 || site + 5 + static_cast<std::intptr_t>(rel) != target ||
+        if (!site || *reinterpret_cast<const std::uint8_t*>(site) != 0xE9 ||
             std::memcmp(reinterpret_cast<const void*>(target), kStart, sizeof(kStart)) != 0) {
             logger::warn("RealMenu: face morph guard not added (game code not as expected) - an NPC head with a static mesh can crash after Done");
             return;
         }
+        const bool others = site + 5 + static_cast<std::intptr_t>(rel) != target;
         HeadMorphGuard::Original = SKSE::GetTrampoline().write_branch<5>(site, HeadMorphGuard::Thunk);
-        logger::info("RealMenu: face morph guard added - static head meshes are skipped instead of crashing the game");
+        logger::info("RealMenu: face morph guard added - static head meshes are skipped instead of crashing the game{}",
+            others ? " (another mod has its own there, both are used)" : "");
     }
 
     // Hooks the ChangeWeight handler's neck morph call (bytes checked: a plain call to 432D50).
@@ -528,8 +540,6 @@ namespace RealMenu
         g_emptyPart->flags.reset(female ? Flag::kMale : Flag::kFemale);
     }
 
-    // LoadSliders' race check for the head part lists (0.4.82): in a session a hair is valid for any race, so her
-    // Hair list holds every hair of her sex (ErinRace opens other hairs to Erin only for an Erin player).
     // The hair LoadSliders looked at last has its men's / women's mark again.
     void HairMarkBack()
     {
@@ -538,20 +548,36 @@ namespace RealMenu
         }
     }
 
+    // LoadSliders' race check for the head part lists: in a session a hair is valid for any race, so the NPC's Hair list holds every hair
+    // (ErinRace opens other hairs to Erin only for an Erin player). The other sex's
+    // hairs, beards and scars have sliders of their own (UnisexSliders.cpp).
     struct PartValidRace
     {
-        // Men and women get each other's hairs: the sex check right after this call leaves out what is marked for the other sex
+        // Men and women get each other's eyes + eyebrows where they have the same head, and what is worn is listed: the sex check right after this call leaves out what is marked for the other sex
         static bool Thunk(RE::BGSHeadPart* a_part, RE::TESRace* a_race)
         {
             using Flag = RE::BGSHeadPart::Flag;
             HairMarkBack();
             const bool valid = Valid(a_part, a_race);
-            if (valid && a_part && a_part->type.get() == RE::BGSHeadPart::HeadPartType::kHair && a_part->flags.any(Flag::kMale, Flag::kFemale)) {
+            using T = RE::BGSHeadPart::HeadPartType;
+            const auto type = a_part ? a_part->type.get() : T::kMisc;
+            if (valid && a_part && a_part->flags.any(Flag::kMale, Flag::kFemale) &&
+                (WornNow(a_part) || ((type == T::kEyes || type == T::kEyebrows) && RaceList::OneHead(a_race)))) {
                 g_sexlessHair = a_part;
                 g_sexlessHairFlags = a_part->flags;
                 a_part->flags.reset(Flag::kMale, Flag::kFemale);
             }
             return valid;
+        }
+
+        // A hair, beard or scar the edited actor wears is always listed: the menu puts the first one of the list on the player for a part it
+        // does not find there.
+        static bool WornNow(RE::BGSHeadPart* a_part)
+        {
+            using T = RE::BGSHeadPart::HeadPartType;
+            const auto type = a_part->type.get();
+            const auto actor = type == T::kHair || type == T::kFacialHair || type == T::kScar ? MenuActor() : nullptr;
+            return actor && WornPart(actor->GetActorBase(), type) == a_part;
         }
 
         static bool Valid(RE::BGSHeadPart* a_part, RE::TESRace* a_race)
@@ -562,16 +588,25 @@ namespace RealMenu
             if (g_active && a_part && a_part == g_emptyPart) {
                 MarkEmptyPart();  // the sex may have changed since; the sex check comes right after this call
             }
-            if (g_active && a_part && a_part->type.get() == RE::BGSHeadPart::HeadPartType::kHair) {
+            if (a_part && a_part->type.get() == RE::BGSHeadPart::HeadPartType::kHair && (g_active || RaceList::NoHairsFor(a_race))) {
                 return true;
             }
             if (a_part && g_ownSessionParts.contains(a_part)) {  // its own parts are always listed (the player's too)
                 return true;
             }
-            return Original(a_part, a_race) || RaceList::NordPartFor(a_part, a_race);  // an NPC mod's own race is on no part's list
+            if (RaceList::StrayPart(a_part, a_race)) {
+                return false;
+            }
+            return Original(a_part, a_race) || RaceList::NordPartFor(a_part, a_race) ||  // an NPC mod's own race is on no part's list
+                   RaceList::ForgottenPartOf(a_part, a_race);
         }
         static inline REL::Relocation<decltype(Thunk)> Original;
     };
+
+    bool MenuListsPart(RE::BGSHeadPart* a_part, RE::TESRace* a_race)
+    {
+        return PartValidRace::Original.address() != 0 && PartValidRace::Valid(a_part, a_race);
+    }
 
     // Hooks LoadSliders' head part race check call (bytes checked: a plain call to 389960).
     void HookPartValidRace()

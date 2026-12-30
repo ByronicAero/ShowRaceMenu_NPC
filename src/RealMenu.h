@@ -10,6 +10,9 @@ namespace RealMenu
     // kDataLoaded: menu close watcher + the pointer slots next to the exe.
     void Install();
 
+    // UI thread: the actor RaceMenu edits wears a part of the other sex where the menu's part slider a_slider belongs (UnisexSliders.cpp).
+    bool UnisexWorn(int a_slider);
+
     // Main thread: redirect the menu to a_npc and open it (Game.ShowRaceMenu). Undone when the menu closes.
     void Open(RE::Actor* a_npc);
 
@@ -200,6 +203,10 @@ namespace RealMenu
     private:
         RE::TESNPC* nameless = nullptr;  // its record had no name
     };
+
+    // UI thread, RaceMenu is about to close: off RaceMenu Enhancer's Presets panel, to the Sliders tab. Its panel fades out for half a
+    // second; still open when RaceMenu closes, its pictures are gone by then and FLICK, which draws it, crashes the game.
+    void LeaveEnhancerPanel();
 
     // Game -> panel GameDelegate call (0.4.94, user: no name box on an NPC; 0.4.95 from the FxDelegate::Invoke hook):
     // a_method + its arguments. In a session ShowTextEntry(true) after Done is swallowed (true) and the panel's
@@ -425,6 +432,10 @@ namespace RealMenu
     void HoldMenuForPreset(bool a_onItsWay);
     bool MenuHeld();
     // The player's own beard / eyebrow colour for the game save ("" = none) and from it.
+    // Main thread: a_actor has a head whose face sliders are borrowed: they go to 0. False: it has not. (BorrowedSliders.cpp)
+    bool ClearBorrowedFace(RE::Actor* a_actor, std::string_view a_why);
+    // The save being loaded was made while the player's face sliders worked on such heads.
+    void PlayerSlidersSeen(bool a_seen);
     std::string PlayerPartColoursForSave();
     void        PlayerPartColoursFromSave(const std::string& a_line);
     // Main thread: a bright copy of a_texture when that is too dark to take a hair tint. Null: not needed, not possible, or not read yet
@@ -448,4 +459,16 @@ namespace RealMenu
         OwnMenuCall(const OwnMenuCall&) = delete;
         OwnMenuCall& operator=(const OwnMenuCall&) = delete;
     };
+
+    // Callback of the Reset Expressions slider (ExpressionReset.cpp).
+    inline constexpr const char* kResetExpressions = "SRMNPC_ResetExpressions";
+
+    // The symbol that means a tab in RaceMenu's search ("!mak" goes to MAKEUP), and a new one: the last character of a_typed, if it can be
+    // one. Empty: turned off. Any thread.
+    inline constexpr const char* kDefaultTabSymbol = "!";
+    std::string                  TabSymbol();
+    void                         PickTabSymbol(const std::string& a_typed);
+
+    // Main thread, RaceMenu open: the number of paint slots has changed for these of the four parts. Their paint tabs are filled again.
+    void PaintSlotsChanged(const std::array<bool, 4>& a_parts);
 }

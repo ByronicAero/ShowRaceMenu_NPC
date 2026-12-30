@@ -18,6 +18,12 @@ namespace RaceSwitch
     // Main thread - ErinRace checks a_actor's "is Erin" again (it keeps that answer per actor; interface [5]).
     void ErinReverify(RE::Actor* a_actor, std::string_view a_why);
 
+    // Main thread, NPC session (PlayerBones.cpp): the player's own bone sizes / positions kept at open, put back if something cleared
+    // them (at the end and before a game save), forgotten at the end and when a save loads.
+    void PlayerBonesKeep();
+    void PlayerBonesBack(std::string_view a_when);
+    void PlayerBonesForget();
+
     // 1.5 s later (main thread), if she is still an Erin race with 3D, only the Erin skin (SkinID) of her Erin
     // preset .ini (file name in Data/SKSE/Plugins/ErinRace/Preset) is loaded through MuErinRace's interface - ErinRace
     // drops her skin while she is on another race and Reset Lazy Follower brought nothing back.
@@ -50,6 +56,9 @@ namespace RaceSwitch
     void DefaultRaceLook();  // no caller (its hotkey was removed, user 2026-12-17)
     // A race / sex was changed since this RaceMenu opened (a look before it is saved).
     bool ChangedThisMenu();
+    // Main thread, for MeshBones: the bones with a value brought by a mesh / those values off, the bones drawn again.
+    std::set<std::string> MeshBoneValues(RE::Actor* a_actor, bool a_first, bool a_female);
+    void                  TakeOffMeshBones(RE::Actor* a_actor, bool a_first, bool a_female, const std::set<std::string>& a_bones, bool a_draw);
     // Main thread, the actor's 3D was just built again: after a race / sex change the old race's bone sizes go off it at once.
     void NewRace3D(RE::Actor* a_actor);
 
@@ -74,6 +83,8 @@ namespace RaceSwitch
     // a_done(true) once the switch has settled; a_done(false) when it could not. Not called if the menu closes or another
     // switch starts. Each change is an undo step like one made by hand.
     void SwitchThen(RE::FormID a_race, bool a_female, std::function<void(bool)> a_done, Pace a_pace = Pace::kFull);
+    // UI thread, RaceMenu open: a_done once the look of the last race / sex change is on and the panel has reloaded (5 s at most).
+    void WhenLookIsOn(std::function<void(bool)> a_done);
 
     // UI thread: RaceMenu closed like Done, without the name box. a_what: log text.
     void CloseMenu(std::string_view a_what);
@@ -93,6 +104,10 @@ namespace RaceSwitch
     // Skee added sculpt action a_id (a brush stroke,
     // Reset Sculpt / Mask, import) to its own undo stack - one undo step (Probe's movie Invoke hook: call('AddAction'), UI thread).
     void NoteSculptAction(int a_id);
+    // UI thread: the menu's part slider a_slider to a_place, as if moved in the panel. No undo step of its own.
+    void PickPart(double a_place, int a_slider);
+    // UI thread, RaceMenu open: every face slider of the tab with RaceMenu's flag a_tab back to 0, as one undo step. How many were moved.
+    int SlidersToZero(int a_tab);
 
     // 0.4.198, UI thread, right before a Presets-tab load (a_path; this plugin's own SRMNPC_ files are skipped): bones
     // that lose all their skee keys in the load are set back 1 s later (scale 1, old offsets off) - skee leaves them drawn.

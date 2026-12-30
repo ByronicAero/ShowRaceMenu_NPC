@@ -50,10 +50,10 @@ namespace Hotkey
 
         std::array<std::atomic<std::uint64_t>, 16> g_keys{};  // vk | mods << 32, per Key
         std::atomic<std::int64_t>                  g_safeHeldAt{ 0 };  // when the Safe Mode key was last seen held (util::NowMs)
-        std::array<std::atomic<bool>, 7>          g_options{};  // per Option, all off until the settings file says otherwise
-        constexpr const char*                     kOptionIds[7] = { "confirmPresets", "keepLooksInNewGame",
-            "fullInventoryPlayer", "fullInventoryNpc", "safetyMode", "detailedLog", "presetRaceSex" };
-        constexpr bool                            kOldDefaults[7] = { true, true, true, true, false, false, false };  // before 0.5.150
+        std::array<std::atomic<bool>, 8>          g_options{ false, false, false, false, false, false, false, true };  // per Option, until the settings file says otherwise
+        constexpr const char*                     kOptionIds[8] = { "confirmPresets", "keepLooksInNewGame",
+            "fullInventoryPlayer", "fullInventoryNpc", "safetyMode", "detailedLog", "presetRaceSex", "hairFit" };
+        constexpr bool                            kOldDefaults[8] = { true, true, true, true, false, false, false, true };  // before 0.5.150
         std::atomic<bool>                         g_capturing{ false };
         std::atomic<Key>                          g_captureFor{ Key::kPlayerMenu };
         std::atomic<bool>                         g_capturePrimed{ false };  // first read of a capture done

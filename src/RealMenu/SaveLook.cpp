@@ -992,6 +992,7 @@ namespace RealMenu
                 result.erase(kHornsOff);
             }
             PartColoursInto(result, a_npc->GetActorBase());
+            result[kSeenSliders] = true;
             const bool extras = !g_ownPreset.empty() || g_setExtras;  // a Lazy Follower: only when a preset brought some
             if (extras) {
                 if (auto baked = BakedTint::Saved(); baked.is_object()) {

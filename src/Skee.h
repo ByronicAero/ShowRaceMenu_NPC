@@ -76,6 +76,19 @@ namespace Skee
     // The set of the loaded skee64.dll (picked once).
     const Set& Get();
 
+    // Where a skee64 build keeps how many paint slots there are, and its step that builds an actor's paint shapes (RaceMenuOverlayOptions.cpp).
+    struct SlotSet
+    {
+        std::array<std::uintptr_t, 4> numbers{};  // g_numBodyOverlays, Hand, Feet, Face
+        std::uintptr_t                build = 0;
+        const char*                   buildBytes = nullptr;
+        bool                          buildIsTask = false;   // SKSETaskUpdateOverlays::Run(task); else OverlayInterface::AddOverlays(this, refr)
+        bool                          listByHandle = false;  // AddOverlays: its list has object handles (0.4.16), else form IDs (UBE)
+    };
+
+    // The one for the loaded skee64.dll (all 0: not known).
+    const SlotSet& Slots();
+
     // skee64.dll's base (0: not loaded).
     std::uintptr_t Base();
 

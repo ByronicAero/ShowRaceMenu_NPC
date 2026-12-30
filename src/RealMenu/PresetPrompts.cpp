@@ -11,6 +11,17 @@ namespace RealMenu
     // saved" in the status line. This plugin's own loads (SRMNPC_* files: race / sex looks, Leave) are
     // not asked.
     bool g_presetPass = false;  // UI thread: the confirmed call goes through
+    std::atomic<bool> g_asking{ false };  // a preset / sculpt question is on the screen (or on its way)
+
+    // A second question while one is still open is left out: RaceMenu Enhancer's preset cards ask again with every fast click.
+    bool AlreadyAsking(const std::string& a_file)
+    {
+        if (!g_asking.exchange(true)) {
+            return false;
+        }
+        logger::info("RealMenu: {} - asked again while a question is open: left out", a_file);
+        return true;
+    }
 
     // Yes / No message box callback (the game's MessageBoxMenu); a_yes runs on Yes, a_no on anything else.
     class ConfirmCallback : public RE::IMessageBoxCallback
@@ -24,6 +35,7 @@ namespace RealMenu
         // offset) and every Yes came out as No (log 2026-11-25 19:58). Both forms accepted, raw value logged.
         void Run(Message a_msg) override
         {
+            g_asking = false;
             const auto raw = static_cast<std::int32_t>(a_msg);
             const auto button = raw >= 4 ? raw - 4 : raw;
             logger::info("RealMenu: confirm box answered - button {} (raw {})", button, raw);
@@ -200,12 +212,31 @@ namespace RealMenu
         return true;
     }
 
+    // UI thread, a preset is about to be loaded while the look of a race / sex change is still on its way (RaceMenu Enhancer loads one
+    // under a second after its own switch): that look would go on over the preset. The preset waits for it. True = the caller loads nothing.
+    bool WaitForLook(const std::string& a_path, bool a_json)
+    {
+        if ((g_active && !g_opened) || IsTempLookFile(a_path) || !RaceSwitch::LookOnItsWay()) {
+            return false;
+        }
+        logger::info("RealMenu: preset {} - waits for the look of the race / sex change before it", PresetFileName(a_path));
+        HideFailTextWhileAsking();  // the swf gets 'not done' now
+        HoldMenuForPreset(true);
+        SKSE::GetTaskInterface()->AddUITask([a_path, a_json]() {
+            RaceSwitch::WhenLookIsOn([a_path, a_json](bool) {
+                RunConfirmedPreset(a_path, a_json, false, true);
+                HoldMenuForPreset(false);
+            });
+        });
+        return true;
+    }
+
     // UI thread, after Yes: the swf's own load / save step again with the confirmed path (a_save: SavePreset).
     // a_switched: SwitchForPreset ran for it already.
     void RunConfirmedPreset(const std::string& a_path, bool a_json, bool a_save, bool a_switched)
     {
         ShowFailTextAgain();
-        if (!a_save && !a_switched && SwitchForPreset(a_path, a_json)) {
+        if (!a_save && !a_switched && (SwitchForPreset(a_path, a_json) || WaitForLook(a_path, a_json))) {
             return;
         }
         auto         ui = RE::UI::GetSingleton();
@@ -283,6 +314,9 @@ namespace RealMenu
         }
         const bool json = a_args[a_jsonArg].GetBool();
         const auto file = PresetFileName(path);
+        if (AlreadyAsking(file)) {
+            return true;
+        }
         const auto who = PresetTargetName();
         const auto text = a_save ? std::format("Save the look of {} as '{}'?\n"
                                                "You already have a preset with that name. It will be replaced.", who, file) :
@@ -301,6 +335,7 @@ namespace RealMenu
                     });
                 });
             if (!shown) {  // no box: do what was asked, as before 0.4.177
+                g_asking = false;
                 logger::warn("RealMenu: preset {} - the confirm box could not be shown: {} without asking", file, a_save ? "saved" : "loaded");
                 SKSE::GetTaskInterface()->AddUITask([path, json, a_save]() { RunConfirmedPreset(path, json, a_save); });
             }
@@ -363,6 +398,9 @@ namespace RealMenu
             return false;  // a new file: exported without asking
         }
         const auto        file = PresetFileName(path);
+        if (AlreadyAsking(file)) {
+            return true;
+        }
         const auto        who = PresetTargetName();
         const auto        text = a_import ? std::format("Import the head '{}' onto {}?", file, who) :
                                             std::format("Export the head of {} as '{}'?\n"
@@ -381,6 +419,7 @@ namespace RealMenu
                     });
                 });
             if (!shown) {  // no box: do what was asked
+                g_asking = false;
                 logger::warn("RealMenu: sculpt {} - the confirm box could not be shown: {} without asking", file, a_import ? "imported" : "exported");
                 SKSE::GetTaskInterface()->AddUITask([path, a_import]() { RunConfirmedSculpt(path, a_import); });
             }
@@ -491,7 +530,8 @@ namespace RealMenu
                 return;
             }
             if (!g_presetPass && a_params.argCount >= 3 && a_params.args[0].IsString() && a_params.args[2].IsBool() &&
-                SwitchForPreset(a_params.args[0].GetString(), a_params.args[2].GetBool())) {
+                (SwitchForPreset(a_params.args[0].GetString(), a_params.args[2].GetBool()) ||
+                    WaitForLook(a_params.args[0].GetString(), a_params.args[2].GetBool()))) {
                 if (a_params.retVal) {
                     *a_params.retVal = true;
                 }
@@ -637,8 +677,10 @@ namespace RealMenu
             chargen.SetMember(kOriginalSavePreset, originalSave);
             chargen.SetMember("SavePreset", saveFn);
         }
+        WrapPresetPreview(a_movie, chargen);
         WrapSculpt(a_movie, chargen, "ExportHead", kOriginalExportHead, false);
         WrapSculpt(a_movie, chargen, "ImportHead", kOriginalImportHead, true);
+        g_asking = false;  // a box that went away without an answer
         logger::info("RealMenu: CharGen.LoadPreset / SavePreset wrapped (preset colours go onto it; Yes / No box first)");
     }
 }

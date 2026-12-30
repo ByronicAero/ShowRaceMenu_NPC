@@ -13,8 +13,12 @@ namespace RealMenu
         {
             const auto result = Original(a_actor, a_out);
             MenuCameraHeight::g_byEyes = true;
-            MenuCameraHeight::g_side = {};
+            MenuCameraHeight::SetSide({});
+            MenuCameraHeight::g_eyes.reset();
             if (!result || MenuCameraHeight::Offset() == 0.0f) {
+                if (result && !g_active.load()) {
+                    MenuCameraHeight::g_eyes = RE::NiPoint3(result[0], result[1], result[2]);
+                }
                 return result;
             }
             const auto actor = g_active.load() ? SessionNpc() : RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton());
@@ -118,7 +122,9 @@ namespace RealMenu
     // Camera has that body about 27 units behind the player and puts it back only after that, so the close spot was in the face: the
     // spots are made again. And the game aims above the player's place then, in third person at the head's look-at bone: g_side is the way
     // from the one to the other. Followed for the first two seconds (the body is rebuilt as the menu opens), then left alone, so an idle
-    // does not move the camera.
+    // does not move the camera. Opened in third person the aim is at the eyes, where an idle has them at that moment (leaning to a side):
+    // the menu stands the player straight, and the face was left or right of the middle. Followed the same way, but gliding (EaseSide):
+    // the camera is on its way to the face then, and each step of the body was a jump of the picture.
     void AimAtShownHead()
     {
         using Camera = MenuCameraHeight;
@@ -130,7 +136,7 @@ namespace RealMenu
         if (g_active.load()) {
             Camera::g_opening = true;  // the player's next own menu is a new one
             Camera::g_byEyes = false;
-            Camera::g_side = {};
+            Camera::SetSide({});
             Camera::g_newSpots = {};
             watch = false;
             return;
@@ -145,18 +151,32 @@ namespace RealMenu
             const auto camera = RE::PlayerCamera::GetSingleton();
             const auto root = player->GetCurrent3D();
             Camera::g_opening = false;
-            Camera::g_side = {};
+            Camera::SetSide({});
             Camera::g_newSpots = {};
-            watch = !Camera::g_byEyes && camera && camera->IsInFirstPerson() && root;
+            watch = Camera::g_byEyes ? Camera::g_eyes.has_value() : camera && camera->IsInFirstPerson() && root;
             logged = false;
             opened = Clock::now();
-            if (watch) {
+            if (watch && !Camera::g_byEyes) {
                 MakeSpotsAgain();
                 aim = root->world.translate;
                 aim.z += Camera::kHeadHeight * race->data.height[base->IsFemale() ? RE::SEXES::kFemale : RE::SEXES::kMale];
             }
         }
-        if (!watch || Camera::g_byEyes) {
+        if (!watch) {
+            return;
+        }
+        if (Camera::g_byEyes) {
+            std::array<float, 4> now{};
+            const auto           eyes = Camera::g_eyes && MenuCameraEyes::Original ? MenuCameraEyes::Original(player, now.data()) : nullptr;
+            const auto           way = eyes ? RE::NiPoint3(eyes[0], eyes[1], eyes[2]) - *Camera::g_eyes : RE::NiPoint3{};
+            if (std::isfinite(way.x + way.y + way.z) && way.Length() < 60.0f && way.GetDistance(Camera::g_sideGoal) > 0.5f) {
+                Camera::g_sideGoal = way;
+            }
+            if (Clock::now() - opened > std::chrono::seconds(2)) {
+                logger::info("RealMenu: the player's RaceMenu opened in third person - its eyes moved {:.1f} / {:.1f} / {:.1f} since, camera moved by that",
+                    Camera::g_sideGoal.x, Camera::g_sideGoal.y, Camera::g_sideGoal.z);
+                watch = false;
+            }
             return;
         }
         const auto body = player->Get3D(false);
@@ -173,7 +193,7 @@ namespace RealMenu
                 way.z = 0.0f;  // the height is made from the feet then, in third person too
             }
             if (std::isfinite(way.x + way.y + way.z) && way.Length() < 150.0f && way.GetDistance(Camera::g_side) > 1.0f) {
-                Camera::g_side = way;
+                Camera::SetSide(way);
             }
         }
         const bool over = Clock::now() - opened > std::chrono::seconds(2);
@@ -190,6 +210,25 @@ namespace RealMenu
         watch = !over;
     }
 
+    // Each frame: the camera a bit closer to the side AimAtShownHead wants, also after it stopped looking.
+    void EaseSide()
+    {
+        using Camera = MenuCameraHeight;
+        using Clock = std::chrono::steady_clock;
+        static Clock::time_point last{};
+        const auto               now = Clock::now();
+        const float              seconds = std::chrono::duration<float>(now - last).count();
+        last = now;
+        if (Camera::g_side == Camera::g_sideGoal) {
+            return;
+        }
+        auto& [x, y, z] = Camera::g_sideMove;
+        x.Step(Camera::g_sideGoal.x, seconds);
+        y.Step(Camera::g_sideGoal.y, seconds);
+        z.Step(Camera::g_sideGoal.z, seconds);
+        Camera::g_side = { x.at, y.at, z.at };
+    }
+
     // Before each AdvanceMovie: the camera kept at the right height and on the head shown. 1.5.97 has no place function to hook - each
     // frame the camera goes between the move's from point (2F4E804) and to point (2F4E820): both get the offset once
     // per new move (a changed value = a new move). An offset that changed later (a preset's height): the move's last step
@@ -201,6 +240,7 @@ namespace RealMenu
         static RE::NiPoint3  lastFrom{};
         static RE::NiPoint3  lastTo{};
         AimAtShownHead();
+        EaseSide();
         auto move = MenuCameraHeight::Move();
         if (!move) {
             return;
@@ -317,6 +357,7 @@ namespace RealMenu
                 SkinHorns::Follow(SessionNpc().get());
                 HoldBlink(SessionNpc().get(), true);  // eyes stay open while it is edited
             }
+            UnisexFrame();
             PartColoursFrame();  // after everything that puts the hair colour on
             if (askedBefore || !(*from || *to) || !g_active.load()) {
                 return;

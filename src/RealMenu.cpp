@@ -8,6 +8,7 @@
 // Where the player reads are: RealMenu/PlayerReads.cpp. What the files share: RealMenu/Internal.h.
 
 #include "RealMenu/Internal.h"
+#include "HairFit.h"
 #include "PlainHair.h"
 
 namespace RealMenu
@@ -58,7 +59,6 @@ namespace RealMenu
     RE::FormID                                g_bodyFromFaceActor = 0;   // ... for this actor (0 = none)
     RE::TESRace*                              g_bodyFromFaceRace = nullptr;  // ... made on this race
     bool                                      g_bodyFromFaceFemale = false;  // ... and sex
-    RE::BGSColorForm*                         g_playerHairAtOpen = nullptr;  // the player's own hair colour form at open
     RE::ActorHandle   g_npc;
     RE::NiPointer<RE::NiSourceTexture> g_ownTint;  // session: her own face tint texture (RenderOwnTint)
     std::uint32_t                      g_ownTintW = 0, g_ownTintH = 0;  // its size (BakedTint's or the game's)
@@ -309,18 +309,13 @@ namespace RealMenu
         SetRaceMenuTarget(RE::PlayerCharacter::GetSingleton());  // RaceMenu.psc ignores RSMDT_SendRestore (0.4.25)
         GlowSliderValues(RE::PlayerCharacter::GetSingleton());  // Erin glow sliders show the player's again
         g_rmScripts.clear();
+        RaceSwitch::PlayerBonesBack("RaceMenu closed");
+        RaceSwitch::PlayerBonesForget();
         SessionPlayerTintsBack();  // the player's own layers / body colour as at open, before her render below
         // The menu rendered the NPC's tints into the player's shared tint texture: render the player's again.
         REL::Relocation<std::uint32_t (*)()> updatePlayerTints{ Addr::Game(kUpdatePlayerTints) };
         updatePlayerTints();
         ShownHairOff(!leave && (g_ownPresetNew || !g_lfPreset.empty()));
-        // The player's own hair colour back (0.4.32): the session's Hair Color slider can set it too.
-        if (auto pb = RE::PlayerCharacter::GetSingleton()->GetActorBase(); pb && pb->headRelatedData && g_playerHairAtOpen &&
-                                                                     pb->headRelatedData->hairColor != g_playerHairAtOpen) {
-            logger::info("RealMenu: the player's hair colour was changed in the session ({:08X} -> {:08X}) - put back",
-                g_playerHairAtOpen->GetFormID(), pb->headRelatedData->hairColor ? pb->headRelatedData->hairColor->GetFormID() : 0);
-            pb->headRelatedData->hairColor = g_playerHairAtOpen;
-        }
         Anims::SessionEnd();  // Enhancer pause on her ended (0.4.62)
         ReleaseHold();  // a walking actor held at open moves on
         if (auto npc = SessionNpc()) {
@@ -496,30 +491,6 @@ namespace RealMenu
         }
     };
 
-    // The menu's slider lists (SKSE GameMenus.h): one slider, and the sliders of one race (per sex).
-    struct MenuSlider
-    {
-        float         min;            // 000
-        float         max;            // 004
-        float         value;          // 008
-        float         interval;       // 00C
-        std::uint64_t pad10;          // 010 filter flag, type
-        const char*   name;           // 018
-        char          callback[260];  // 020
-        std::uint8_t  rest[0x14];     // 124 index, id, old value...
-    };
-
-    static_assert(sizeof(MenuSlider) == 0x138);
-
-    struct MenuRaceSliders
-    {
-        RE::TESRace*             race;     // 00
-        RE::BSTArray<MenuSlider> sliders;  // 08
-        std::uint64_t            pad20;    // 20
-    };
-
-    static_assert(sizeof(MenuRaceSliders) == 0x28);
-
     // The Weight slider's start value (0.4.70): LoadSliders builds the sliders from the NPC record it is given.
     // At open the menu passes none when her face morph 1 is unset (FLT_MAX, 951353); LoadSliders then reads the
     // race's first preset NPC (956440..) - its weight, not hers (Vicky: slider 0, her record 30). After every
@@ -566,7 +537,7 @@ namespace RealMenu
                     if (std::strncmp(slider.callback, "ChangeMask", sizeof(slider.callback)) != 0) {
                         continue;
                     }
-                    auto& applied = *reinterpret_cast<float*>(slider.rest + 0xC);  // +0x130
+                    auto& applied = slider.applied;
                     if (applied != slider.value) {
                         applied = slider.value;
                         ++synced;
@@ -598,7 +569,7 @@ namespace RealMenu
         for (std::uint32_t sex = 0; sex < 2; ++sex) {
             for (auto& comp : data[sex]) {
                 for (auto& slider : comp.sliders) {
-                    const auto type = *reinterpret_cast<const std::uint32_t*>(slider.rest);  // +0x124
+                    const auto type = slider.index;
                     if (std::strncmp(slider.callback, "ChangeHeadPart", sizeof(slider.callback)) != 0 || type >= kLists) {
                         continue;
                     }
@@ -607,7 +578,7 @@ namespace RealMenu
                     const auto  part = at < list.size() ? list[at] : nullptr;
                     const bool  worn = part && base->headParts && std::find(base->headParts, base->headParts + std::max<std::int8_t>(base->numHeadParts, 0), part) !=
                                                                       base->headParts + std::max<std::int8_t>(base->numHeadParts, 0);
-                    *reinterpret_cast<float*>(slider.rest + 0xC) = worn ? slider.value : FLT_MAX;  // +0x130, FLT_MAX = the game's 'none yet'
+                    slider.applied = worn ? slider.value : FLT_MAX;  // FLT_MAX = the game's 'none yet'
                 }
             }
         }
@@ -798,6 +769,7 @@ namespace RealMenu
         SkinHair::Start();
         SkinHorns::Start();
         PartColours::Start();
+        HairFit::Start();
         PlainHair::Start();  // a hair colour on hair that takes none by itself
         FacePaints::Start();
         static MenuSink sink;
@@ -1023,10 +995,6 @@ namespace RealMenu
         g_hasSkinTone = false;
         g_bodyTintLogged = false;
         g_bodyFromFaceActor = 0;  // set again by this session's ApplyBodyTint if its colours file gives the body colour
-        {
-            auto pb = RE::PlayerCharacter::GetSingleton()->GetActorBase();
-            g_playerHairAtOpen = pb && pb->headRelatedData ? pb->headRelatedData->hairColor : nullptr;
-        }
     }
 
     // The OBody sliders Reset NPC gives a_npc back, a_look = its own look file: the ones from before its first edit, or what it has on now if
@@ -1253,6 +1221,7 @@ namespace RealMenu
 
         ResetSessionFlags();
         SessionPlayerTintsKeep();
+        RaceSwitch::PlayerBonesKeep();
         DetachTemplateFace(a_npc, "RaceMenu opened");  // else her head stays her template's
         OwnFaceData(base);
         g_shadow = MakeShadow(base);

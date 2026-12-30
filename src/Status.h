@@ -43,6 +43,10 @@ namespace Status
     // Any thread: the DLL file names ScanAddons found (empty until it ran).
     std::vector<std::string> UnknownAddons();
 
+    // Menu thread: RaceMenu Enhancer's preset panel switches race and sex before a load by itself now (its 'Switch Race/Sex').
+    // On an NPC that takes long: it waits for the player to change. Read from its settings files, at most once a second.
+    bool EnhancerSwitchesRace();
+
     // RaceMenu did not answer this plugin's interface request: skse64.log tells why (not loaded / SKSE's start-up message
     // stopped at another plugin before it); one warning for the Plugin Status list.
     void ExplainSilentRaceMenu();

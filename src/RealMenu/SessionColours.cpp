@@ -505,6 +505,33 @@ namespace RealMenu
 
     std::vector<KeptTint> g_sessionPlayerTints;  // NPC session: the player's tint layers at open (0.4.58)
     RE::Color             g_sessionPlayerBody{};  // NPC session: the player's body colour (bodyTintColor) at open
+    std::optional<KeptHair> g_sessionPlayerHair;  // NPC session: the player's hair colour at open
+
+    // The player's hair colour as at open: its form and that form's colour. A colour from RaceMenu's picker is always the same form, so
+    // the session's Hair Color or RaceMenu Enhancer 4's preset panel can change it and leave the form. True: it was changed.
+    bool SessionPlayerHairBack()
+    {
+        const auto kept = std::exchange(g_sessionPlayerHair, std::nullopt);
+        const auto player = RE::PlayerCharacter::GetSingleton();
+        const auto base = player->GetActorBase();
+        if (!kept || !base || !base->headRelatedData) {
+            return false;
+        }
+        auto&      hair = base->headRelatedData->hairColor;
+        const bool sameColour = !kept->form || (kept->form->color.red == kept->color.red && kept->form->color.green == kept->color.green &&
+                                                   kept->form->color.blue == kept->color.blue);
+        if (hair == kept->form && sameColour) {
+            return false;
+        }
+        logger::info("RealMenu: the player's hair colour was changed in the session ({:08X} -> {:08X}{}) - put back", kept->form ? kept->form->GetFormID() : 0,
+            hair ? hair->GetFormID() : 0, sameColour ? "" : ", another colour");
+        hair = kept->form;
+        if (hair) {
+            hair->color = kept->color;
+        }
+        player->UpdateHairColor();
+        return true;
+    }
 
     // NPC session open (0.4.58): the player's tint layers and body colour kept - nothing in an NPC session may change
     // them (user: after a preset load on the NPC the player's colours stayed wrong after Done).
@@ -513,6 +540,11 @@ namespace RealMenu
         g_sessionPlayerTints = KeepPlayerTints();
         if (auto pb = RE::PlayerCharacter::GetSingleton()->GetActorBase()) {
             g_sessionPlayerBody = pb->bodyTintColor;
+            g_sessionPlayerHair.reset();
+            if (pb->headRelatedData) {
+                const auto form = pb->headRelatedData->hairColor;
+                g_sessionPlayerHair = KeptHair{ form, form ? form->color : RE::Color{} };
+            }
         }
     }
 
@@ -520,6 +552,7 @@ namespace RealMenu
     // logged, then RaceMenu.psc saves its copy again (its LoadTints on her next 3D load would bring the bad one back).
     void SessionPlayerTintsBack()
     {
+        const bool hairChanged = SessionPlayerHairBack();
         const auto kept = std::exchange(g_sessionPlayerTints, {});
         auto       player = RE::PlayerCharacter::GetSingleton();
         auto       pb = player->GetActorBase();
@@ -541,13 +574,14 @@ namespace RealMenu
                 g_sessionPlayerBody.red, g_sessionPlayerBody.green, g_sessionPlayerBody.blue);
             pb->bodyTintColor = g_sessionPlayerBody;
         }
-        g_sessionEndedAt = changed || bodyChanged ? 0 : util::NowMs();
-        if (!changed && !bodyChanged) {
-            logger::info("RealMenu: the player's tints / body colour were not changed in the session");
+        g_sessionEndedAt = changed || bodyChanged || hairChanged ? 0 : util::NowMs();
+        if (!changed && !bodyChanged && !hairChanged) {
+            logger::info("RealMenu: the player's tints / body / hair colour were not changed in the session");
             return;
         }
-        logger::info("RealMenu: the player's tints changed in the session - {} value(s) put back{}", changed,
-            bodyChanged ? ", body colour too" : "");
+        if (changed || bodyChanged) {
+            logger::info("RealMenu: the player's tints changed in the session - {} value(s) put back{}", changed, bodyChanged ? ", body colour too" : "");
+        }
         SKSE::ModCallbackEvent save{ "RSM_RequestTintSave", "", 0.0f, nullptr };
         SKSE::GetModCallbackEventSource()->SendEvent(&save);
     }
@@ -759,7 +793,8 @@ namespace RealMenu
         auto       presets = related ? related->presetNPCs : nullptr;
         auto       first = presets && !presets->empty() ? presets->front() : nullptr;
         const bool faceless = PluginLooks::PresetWithoutFace(first);  // UBE: the race before's values were taken from it
-        const auto from = first && first != base && !faceless ? first->faceData : nullptr;
+        const bool borrowed = BorrowsFace(FaceOfRace(race, base->IsFemale()));  // made for another head: the race's own one is right as it is
+        const auto from = first && first != base && !faceless && !borrowed ? first->faceData : nullptr;
         if (from) {
             *base->faceData = *from;
         } else {  // a race without presets (ErinRace) or with a preset that has no face (UBE): what the player gets there - sliders 0, first shapes, no brow shape
@@ -774,7 +809,7 @@ namespace RealMenu
         }
         SyncMappedFace(base);  // skee puts its copy back at every head build
         logger::info("RealMenu: its face sliders set to {}'s start face ({}, {})", race->GetFormEditorID(),
-            from ? "the race's first preset" : faceless ? "its preset has no face: all 0" : "no race preset: all 0", a_why);
+            from ? "the race's first preset" : faceless ? "its preset has no face: all 0" : borrowed ? "its own head: all 0" : "no race preset: all 0", a_why);
     }
 
     std::optional<std::uint32_t> RaceHairColor(RE::Actor* a_npc)

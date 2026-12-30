@@ -19,6 +19,10 @@ namespace PartColours
     // Main thread: the colours onto a_actor's meshes, or the hair's again.
     void Follow(RE::Actor* a_actor);
 
+    // Any thread: the same at once, for a head just built or given its textures (without it the colour came some frames later). Off the main
+    // thread it is done there next.
+    void Now(RE::Actor* a_actor);
+
     // Main thread: a_geo shows a colour of its own now (not the hair's).
     bool Paints(RE::BSGeometry* a_geo);
 

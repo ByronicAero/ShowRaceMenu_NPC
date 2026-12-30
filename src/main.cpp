@@ -3,11 +3,15 @@
 #include "Addr.h"
 #include "CleanSave.h"
 #include "Edit.h"
+#include "FaceShading.h"
 #include "HairPos.h"
+#include "JointFix.h"
+#include "MoveCheck.h"
 #include "Inventory.h"
 #include "Hotkey.h"
 #include "Logging.h"
 #include "LookGuard.h"
+#include "RaceMenuOverlayOptions.h"
 #include "Menu.h"
 #include "LookPack.h"
 #include "PluginLooks.h"
@@ -80,10 +84,12 @@ namespace
         case SKSE::MessagingInterface::kPostLoad:
             SafeStep("Menu::Register", [] { Menu::Register(); });
             SafeStep("Hotkey::Start", [] { Hotkey::Start(); });
+            SafeStep("RaceMenuOverlayOptions::Start", [] { RaceMenuOverlayOptions::Start(); });  // the settings are read, nothing has paints yet
             SafeStep("RealMenu::ListenToLazyFollowers", [] { RealMenu::ListenToLazyFollowers(); });  // it asks for edited looks
             SafeStep("RealMenu::InstallMorphListHook", [] { RealMenu::InstallMorphListHook(); });  // before skee's LoadMods (kDataLoaded)
             SafeStep("Skee::InstallSculptSpeedup", [] { Skee::InstallSculptSpeedup(); });
             SafeStep("Skee::InstallSculptGuard", [] { Skee::InstallSculptGuard(); });
+            SafeStep("FaceShading::Install", [] { FaceShading::Install(); });
             break;
         case SKSE::MessagingInterface::kPostPostLoad:
             SafeStep("RaceSwitch::InitErin", [] { RaceSwitch::InitErin(); });  // the Erin race registered its listener at kPostLoad
@@ -103,16 +109,21 @@ namespace
             SafeStep("RaceSwitch::DeleteLeftoverFiles", [] { RaceSwitch::DeleteLeftoverFiles(); });  // temporary looks a game closed with RaceMenu open left behind
             SafeStep("SkinTrace::Install", [] { SkinTrace::Install(); });  // skin data log (her 3D loads after a session)
             SafeStep("HairPos::Install", [] { HairPos::Install(); });
+            SafeStep("MoveCheck::Install", [] { MoveCheck::Install(); });  // a crash of the game as RaceMenu opens on an NPC
+            SafeStep("JointFix::Start", [] { JointFix::Start(); });  // a bird race's feet and Mu Joint Fix
             SafeStep("Logging::Install", [] { Logging::Install(); });  // scan on entering a cell
             SafeStep("LookPack::Start", [] { LookPack::Start(); });  // smaller look / mesh files (background)
             SafeStep("PluginLooks::Start", [] { PluginLooks::Start(); });  // NPC Addon column (background read)
             break;
         case SKSE::MessagingInterface::kPreLoadGame:
+            SafeStep("RaceSwitch::PlayerBonesForget", [] { RaceSwitch::PlayerBonesForget(); });  // the loaded character has its own
+            SafeStep("JointFix::GameLoading", [] { JointFix::GameLoading(); });
             SafeStep("LookGuard::GameLoading", [] { LookGuard::GameLoading(Hotkey::SafeModeHeld()); });  // before OwnLooksGameLoading
             SafeStep("HairPos::Reset", [] { HairPos::Reset(); });
             SafeStep("RealMenu::OwnLooksGameLoading", [] { RealMenu::OwnLooksGameLoading(); });
             break;
         case SKSE::MessagingInterface::kNewGame:
+            SafeStep("RaceSwitch::PlayerBonesForget", [] { RaceSwitch::PlayerBonesForget(); });
             SafeStep("LookGuard::GameLoading", [] { LookGuard::GameLoading(false); });
             SafeStep("HairPos::Reset", [] { HairPos::Reset(); });
             SafeStep("RealMenu::OwnLooksGameLoading", [] { RealMenu::OwnLooksGameLoading(); });
@@ -120,6 +131,7 @@ namespace
             SafeStep("RaceSwitch::NewGame", [] { RaceSwitch::NewGame(); });  // option 'Keep Modified NPC into a New Save'
             break;
         case SKSE::MessagingInterface::kSaveGame:
+            SafeStep("RaceSwitch::PlayerBonesBack", [] { RaceSwitch::PlayerBonesBack("game saving"); });  // only while RaceMenu is open on an NPC
             SafeStep("RealMenu::GuardTintTypes", [&] { RealMenu::GuardTintTypes("game saving"); });  // before the save is written (pale face after load)
             SafeStep("RealMenu::LooksOutOfSave", [] { RealMenu::LooksOutOfSave(); });  // nothing of the NPCs' looks in the save
             SafeStep("SkinTrace::LogPlayer", [&] { SkinTrace::LogPlayer("game saving"); });  // what this save keeps of her colours

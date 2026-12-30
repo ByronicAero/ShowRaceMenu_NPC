@@ -39,7 +39,8 @@ namespace Hotkey
         kFullInvNpc,        // the NPC's side of Open Inventory lists every item
         kSafetyMode,        // on: saved NPC looks are NOT put on by themselves at 3D load / game load (LookGuard.cpp)
         kDetailedLog,       // the long diagnostic log lines (Skin / Skin3D / HEAD / HeadCheck / menu dumps)
-        kPresetRaceSex      // a preset loaded in RaceMenu (NPC or player): switched to the preset's race + sex first
+        kPresetRaceSex,     // a preset loaded in RaceMenu (NPC or player): switched to the preset's race + sex first
+        kHairFit            // normal hairs fitted to heads of another size (HairFit.cpp)
     };
 
     // A key: Windows virtual key + Ctrl / Shift / Alt (kModCtrl...). vk 0 = none.

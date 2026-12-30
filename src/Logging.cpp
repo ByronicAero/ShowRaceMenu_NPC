@@ -196,6 +196,9 @@ namespace Logging
             r.record = a_actor->GetActorBase() ? a_actor->GetActorBase()->GetFormID() : 0;
             r.ref = a_actor->GetFormID();
             r.actor = a_actor->GetDisplayFullName() && a_actor->GetDisplayFullName()[0] ? a_actor->GetDisplayFullName() : "(No Name)";
+            if (const char* own = base ? base->GetFullName() : nullptr; own && r.actor != own) {
+                r.ownName = own;
+            }
             r.sex = base && base->IsFemale() ? "Female" : "Male";
             r.race = RaceName(a_actor->GetRace());
             r.unique = base && base->IsUnique();

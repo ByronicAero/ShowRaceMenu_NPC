@@ -33,12 +33,14 @@ namespace HairPos
             const char*    commitBytes;
             std::size_t    recFod;   // bool: the part is written through its FaceGen base
             std::size_t    recRest;  // vector<NiPoint3>: rest positions
+            std::uintptr_t commitPart;  // MeshPatch::CommitPartition (hair that is not a dynamic mesh)
+            const char*    commitPartBytes;
         };
         constexpr Version kVersions[] = {
             { "2.5", 0x465A0, "4883ec380f1005c5f80500488d4c2420", 0xA5E70, "96e30700000000004128060000000000", 0x35470,
-                "4c894c24204889542410555356574154415541564157488d", 0x24, 0x28 },
+                "4c894c24204889542410555356574154415541564157488d", 0x24, 0x28, 0x35890, "44884c24204c89442418488954241048894c2408555356574154" },
             { "2.6", 0x4E140, "40534883ec208b0d24790a0065488b042558000000ba34000000488b", 0x4E1C7, "bb96e30700eb05bb41280600", 0x38540,
-                "40555356574154415541564157488d6c24e14881ecb8000000488b05", 0x44, 0x50 },
+                "40555356574154415541564157488d6c24e14881ecb8000000488b05", 0x44, 0x50, 0x38A60, "44884c24204c89442418488954241048894c2408555356574154" },
         };
         const Version* g_version = nullptr;  // the installed one, set once before the hooks go in
 
@@ -47,6 +49,14 @@ namespace HairPos
         std::mutex               g_lock;
         RE::NiPointer<RE::Actor> g_actor;   // null = the real player
         std::set<RE::FormID>     g_edited;  // NPCs with values (the script tells us)
+
+        // Put on another actor, Hair Positioner has the values of the one before until its script gave it the new ones (0.2 - 0.7 s): the
+        // player's offset lifted the hair of each NPC RaceMenu was opened on. Until then it writes nothing.
+        std::atomic<std::int64_t> g_holdUntil{ 0 };  // util::NowMs; a time and not a flag: a script that never answers holds it no longer
+
+        bool Held() { return util::NowMs() < g_holdUntil.load(); }
+
+        void Release() { g_holdUntil = 0; }
 
         // Hooked HairPositioner.dll player lookup.
         void* GetPlayerThunk()
@@ -220,6 +230,7 @@ namespace HairPos
             if (g_actor != actor) {
                 logger::info("HairPos: Hair Positioner now edits {}", actor ? std::format("{} [{:08X}]", actor->GetDisplayFullName(), actor->GetFormID()) :
                                                                                  std::string("the player"));
+                g_holdUntil = util::NowMs() + 6000;
             }
             g_actor = actor;
         }
@@ -276,6 +287,7 @@ namespace HairPos
                     g_swap.dllOnNpc = false;
                     g_swap.npc = 0;
                 }
+                Release();
                 g_busy = false;
                 logger::info("HairPos: the player's own Hair Positioner values are on the plugin again ({})", a_why);
                 SKSE::GetTaskInterface()->AddTask([]() { RunNextApply(); });
@@ -317,6 +329,7 @@ namespace HairPos
             auto chain = Papyrus::Chain::Make();
             AddScriptSteps(*chain, "RestoreAll");
             chain->ThenDo([]() {
+                Release();
                 Later(1500, []() {  // HairPositioner.dll applies them (its own timer)
                     SwapOut();
                     if (RealMenu::Active()) {  // a session took over (it waits for g_busy, so this is a safety net)
@@ -453,9 +466,48 @@ namespace HairPos
             return {};
         }
 
+        // A dynamic hair as Hair Positioner wrote it last. It forgets the rest positions of the player's hair when it is put on an NPC, and
+        // back on the player it took the moved hair for them: the offset went on once more with each NPC edited.
+        struct LastHair
+        {
+            std::vector<float> rest, written;  // x, y, z each
+        };
+        std::unordered_map<RE::BSGeometry*, LastHair> g_hairs;  // g_commitLock; compared by content, the mesh itself is never used
+
+        bool SamePlaces(const float* a_l, const std::vector<float>& a_r)
+        {
+            return std::equal(a_r.begin(), a_r.end(), a_l, [](float a_x, float a_y) { return std::abs(a_x - a_y) < 1e-3f; });
+        }
+
+        // The rest positions of a_rec (hair: not written through its FaceGen base). Empty: none.
+        std::span<float> HairRest(std::byte* a_rec)
+        {
+            if (!a_rec || *reinterpret_cast<std::uint8_t*>(a_rec + g_version->recFod) != 0) {
+                return {};
+            }
+            const auto begin = *reinterpret_cast<float**>(a_rec + g_version->recRest), end = *reinterpret_cast<float**>(a_rec + g_version->recRest + 8);
+            return begin && end > begin && (end - begin) % 3 == 0 ? std::span<float>(begin, end) : std::span<float>{};
+        }
+
         // Hooked HP CommitDynamic(record, geometry, dynamic shape, offset).
         std::uint64_t CommitThunk(std::byte* a_rec, RE::BSGeometry* a_geom, RE::BSDynamicTriShape* a_dyn, const float* a_offset)
         {
+            if (Held()) {
+                return 0;  // not done: it tries again
+            }
+            const auto hair = a_geom && a_dyn ? HairRest(a_rec) : std::span<float>{};
+            if (!hair.empty()) {
+                std::lock_guard lock(g_commitLock);
+                const auto      last = g_hairs.find(a_geom);
+                if (last != g_hairs.end() && last->second.written.size() == hair.size() && SamePlaces(hair.data(), last->second.written) &&
+                    !SamePlaces(hair.data(), last->second.rest)) {
+                    std::ranges::copy(last->second.rest, hair.begin());
+                    static int logged = 0;
+                    if (logged++ < 20) {
+                        logger::info("HairPos: {} - Hair Positioner took its own moved hair for the start, the real one given back", a_geom->name.c_str());
+                    }
+                }
+            }
             float*        rest = nullptr;
             std::size_t   n = 0;
             float*        fod = nullptr;
@@ -512,6 +564,19 @@ namespace HairPos
                 }
             }
             const auto result = g_commit(a_rec, a_geom, a_dyn, a_offset);
+            const auto data = !hair.empty() ? static_cast<const float*>(a_dyn->GetDynamicTrishapeRuntimeData().dynamicData) : nullptr;
+            if (data && a_dyn->GetTrishapeRuntimeData().vertexCount == hair.size() / 3) {
+                std::lock_guard lock(g_commitLock);
+                if (g_hairs.size() > 200) {
+                    g_hairs.clear();  // meshes long gone
+                }
+                auto& last = g_hairs[a_geom];
+                last.rest.assign(hair.begin(), hair.end());
+                last.written.resize(hair.size());
+                for (std::size_t i = 0; i < hair.size() / 3; ++i) {
+                    std::copy_n(data + i * 4, 3, last.written.data() + i * 3);
+                }
+            }
             if (fod && !key.empty()) {
                 std::lock_guard lock(g_commitLock);
                 auto& last = g_commits[key];
@@ -520,6 +585,25 @@ namespace HairPos
                 last.geom = a_geom;
             }
             return result;
+        }
+
+        // Hooked HP CommitPartition(record, geometry, offset, say why not).
+        using CommitPart = std::uint64_t (*)(std::byte*, RE::BSGeometry*, const void*, bool);
+        CommitPart g_commitPart = nullptr;
+
+        std::uint64_t CommitPartThunk(std::byte* a_rec, RE::BSGeometry* a_geom, const void* a_offset, bool a_say)
+        {
+            return Held() ? 0 : g_commitPart(a_rec, a_geom, a_offset, a_say);  // 0 = not done: it tries again
+        }
+
+        void HookCommitPart(std::uintptr_t a_module)
+        {
+            const auto want = Hex(g_version->commitPartBytes);
+            const auto target = reinterpret_cast<void*>(a_module + g_version->commitPart);
+            if (std::memcmp(target, want.data(), want.size()) != 0 ||
+                MH_CreateHook(target, reinterpret_cast<void*>(&CommitPartThunk), reinterpret_cast<void**>(&g_commitPart)) != MH_OK || MH_EnableHook(target) != MH_OK) {
+                logger::warn("HairPos: Hair Positioner's other mesh write not hooked - an NPC's hair can jump for a moment when RaceMenu opens on it");
+            }
         }
 
         // Hooks HP's CommitDynamic (bytes checked); without it face sliders don't move a Facial Hair part live.
@@ -571,6 +655,7 @@ namespace HairPos
                 return false;
             }
             HookCommit(module);
+            HookCommitPart(module);
             return true;
         }
     }
@@ -620,7 +705,8 @@ namespace HairPos
         });
         a_chain.Then([seed](Papyrus::Done a_done) { return *seed && Papyrus::CallMethod(g_quest, kScript, "BuildTable", a_done); });
         a_chain.Then([seed](Papyrus::Done a_done) { return *seed && Papyrus::CallMethod(g_quest, kScript, "StoreAll", a_done); });
-        a_chain.ThenDo([handle = a_npc->GetHandle()]() {
+        auto moves = std::make_shared<bool>(false);  // the plugin's values change with the actor
+        a_chain.ThenDo([handle = a_npc->GetHandle(), moves]() {
             auto npc = handle.get();
             if (!npc) {
                 return;
@@ -630,6 +716,7 @@ namespace HairPos
             if (!own) {
                 values = { { kPresent, 1.0f } };  // a fresh NPC starts unchanged (RestoreAll reads 0 = unchanged, scale 1)
             }
+            *moves = MovesSomething(values) || MovesSomething(RaceSwitch::KeyMorphs(RE::PlayerCharacter::GetSingleton(), kKey));
             SwapIn(npc.get(), values);
             SetDllActor(npc.get());
             {
@@ -639,9 +726,50 @@ namespace HairPos
             logger::info("HairPos: session on {} - its Hair Positioner values in the script's store ({}), the player's kept aside", npc->GetDisplayFullName(),
                 own ? std::format("{} values", values.size()) : std::string("none yet: starts unchanged"));
         });
+        a_chain.Then([moves](Papyrus::Done a_done) { return *moves && Papyrus::CallMethod(g_quest, kScript, "BuildTable", a_done); });
+        a_chain.Then([moves](Papyrus::Done a_done) { return *moves && Papyrus::CallMethod(g_quest, kScript, "RestoreAll", a_done); });
+        a_chain.ThenDo([]() { Release(); });
     }
 
     void LookIsOn(RE::Actor* a_npc) { QueueApply(a_npc); }
+
+    void HairShifted(RE::BSGeometry* a_geo, const std::vector<RE::NiPoint3>& a_steps, float a_share)
+    {
+        std::lock_guard lock(g_commitLock);
+        const auto      last = g_hairs.find(a_geo);
+        if (last == g_hairs.end() || last->second.rest.size() != a_steps.size() * 3) {
+            return;
+        }
+        for (std::size_t i = 0; i < a_steps.size(); ++i) {
+            const float step[3]{ a_steps[i].x * a_share, a_steps[i].y * a_share, a_steps[i].z * a_share };
+            for (std::size_t k = 0; k < 3; ++k) {
+                last->second.rest[i * 3 + k] += step[k];
+                last->second.written[i * 3 + k] += step[k];
+            }
+        }
+    }
+
+    bool CanHaveMoved(RE::Actor* a_actor)
+    {
+        static const bool there = GetModuleHandleW(L"HairPositioner.dll") != nullptr;
+        if (!there || !a_actor) {
+            return false;
+        }
+        const bool player = a_actor->IsPlayerRef();
+        bool       edited = player, inPlayersStore = player;
+        {
+            std::lock_guard lock(g_lock);
+            if (player && g_swap.storeSwapped) {
+                return !HasPresent(g_swap.player) || MovesSomething(g_swap.player);
+            }
+            if (!player) {
+                edited = g_actor.get() == a_actor;
+                inPlayersStore = g_swap.storeSwapped && g_swap.npc == a_actor->GetFormID();
+            }
+        }
+        const auto values = RaceSwitch::KeyMorphs(inPlayersStore ? RE::PlayerCharacter::GetSingleton() : a_actor, kKey);
+        return HasPresent(values) ? MovesSomething(values) : edited;
+    }
 
     void SessionEnd(RE::Actor* a_npc)
     {

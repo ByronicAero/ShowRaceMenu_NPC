@@ -32,6 +32,12 @@ namespace HairPos
     // Main thread: the own look of a_npc is on (its head was rebuilt, its values are in RaceMenu's store): they go onto its mesh.
     void LookIsOn(RE::Actor* a_npc);
 
+    // Main thread: HairFit moved a_geo's points by a_steps times a_share under Hair Positioner's offset.
+    void HairShifted(RE::BSGeometry* a_geo, const std::vector<RE::NiPoint3>& a_steps, float a_share);
+
+    // Main thread: Hair Positioner can have moved a_actor's hair: it has values that do, or none are known yet.
+    bool CanHaveMoved(RE::Actor* a_actor);
+
     // Co-save (from RaceSwitch's callbacks) and after a game load (kPostLoadGame): the repair of a save made inside a swap.
     void OnSave(SKSE::SerializationInterface* a_intfc);
     void OnLoadRecord(SKSE::SerializationInterface* a_intfc, std::uint32_t a_version);

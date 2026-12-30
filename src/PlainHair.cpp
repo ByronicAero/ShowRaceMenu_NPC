@@ -40,6 +40,31 @@ namespace PlainHair
             return out;
         }
 
+        std::map<std::string, std::uint32_t> g_given;  // main thread: race + sex -> the hair colour it gave the player
+
+        // The hair colour the player got with its race and sex, not picked: the first one seen on it. The game gives the race's own one or that
+        // of one of the race's presets; any other one came with a look put on, so it is a picked one.
+        std::uint32_t GivenColour(RE::Actor* a_player, RE::TESNPC* a_base, std::uint32_t a_now)
+        {
+            const auto race = a_player->GetRace();
+            const auto [it, fresh] = g_given.try_emplace(std::format("{}\t{}", RealMenu::FormKey(race), a_base->IsFemale() ? 1 : 0), a_now);
+            if (fresh) {
+                const auto own = RealMenu::RaceHairColor(a_player).value_or(a_now);
+                const auto face = race ? race->faceRelatedData[a_base->IsFemale() ? RE::SEX::kFemale : RE::SEX::kMale] : nullptr;
+                bool       given = own == a_now;
+                if (face && face->presetNPCs) {
+                    for (const auto preset : *face->presetNPCs) {
+                        const auto colour = preset && preset != a_base && preset->headRelatedData ? preset->headRelatedData->hairColor : nullptr;
+                        given |= colour && (static_cast<std::uint32_t>(colour->color.red) << 16 | static_cast<std::uint32_t>(colour->color.green) << 8 | colour->color.blue) == a_now;
+                    }
+                }
+                it->second = given ? a_now : own;
+                logger::info("PlainHair: your character - hair colour {:06X} came with {}{}", it->second, race && race->GetFormEditorID() ? race->GetFormEditorID() : "?",
+                    given ? "" : std::format(", {:06X} is a picked one", a_now));
+            }
+            return it->second;
+        }
+
         // Main thread: a_actor's plain hair and eyebrows in the colour picked for them, or as its mod made it.
         void Follow(RE::Actor* a_actor)
         {
@@ -48,7 +73,8 @@ namespace PlainHair
             if (!form) {
                 return;
             }
-            const bool hairPicked = RealMenu::HairColourPicked(base);
+            const auto now = static_cast<std::uint32_t>(form->color.red) << 16 | static_cast<std::uint32_t>(form->color.green) << 8 | form->color.blue;
+            const bool hairPicked = a_actor->IsPlayerRef() ? GivenColour(a_actor, base, now) != now : RealMenu::HairColourPicked(base);
             const auto ownBrows = PartColours::Of(base).brows;
             if (!hairPicked && !ownBrows && !g_touched.contains(a_actor->GetFormID())) {
                 return;
@@ -139,6 +165,28 @@ namespace PlainHair
 
     bool PaintsBrows(RE::BSGeometry* a_geo) { return Paints(a_geo) && g_changed.at(a_geo).brows; }
 
+    std::string ForSave()
+    {
+        std::string out;
+        for (const auto& [key, colour] : g_given) {
+            out += std::format("{}\t{:06X}\n", key, colour);
+        }
+        return out;
+    }
+
+    void FromSave(const std::string& a_text)
+    {
+        g_given.clear();
+        std::istringstream in(a_text);
+        for (std::string line; std::getline(in, line);) {
+            const auto    tab = line.rfind('\t');
+            std::uint32_t colour = 0;
+            if (tab != std::string::npos && std::from_chars(line.data() + tab + 1, line.data() + line.size(), colour, 16).ec == std::errc()) {
+                g_given[line.substr(0, tab)] = colour;
+            }
+        }
+    }
+
     void Start()
     {
         std::thread([]() {
@@ -149,6 +197,7 @@ namespace PlainHair
                     SKSE::GetTaskInterface()->AddTask([waiting]() {
                         *waiting = false;
                         const Upkeep::Run run;
+                        Follow(RE::PlayerCharacter::GetSingleton());
                         if (const auto lists = RE::ProcessLists::GetSingleton()) {
                             for (auto* handles : { &lists->highActorHandles, &lists->middleHighActorHandles }) {
                                 for (auto& handle : *handles) {

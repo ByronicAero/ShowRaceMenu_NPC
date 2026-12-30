@@ -178,6 +178,7 @@ namespace RealMenu
             face->female = a_player->GetActorBase()->IsFemale();
             logger::info("RealMenu: your character's own look kept for Reset Player ({} {}, {} KB{})", face->race, face->female ? "female" : "male",
                 face->preset.size() / 1024, erin.empty() ? "" : ", with its Erin extras");
+            LogFeet(a_player, "before the preset / race change", face->preset);
             return face;
         } catch (const std::exception& e) {
             logger::warn("RealMenu: your character's own look not kept for Reset Player - {}", e.what());
@@ -1476,6 +1477,7 @@ namespace RealMenu
             g_playerResetting = false;
             SKSE::GetTaskInterface()->AddTask([ok]() {
                 g_ownFaceTints.clear();
+                LogFeet(RE::PlayerCharacter::GetSingleton(), "after Reset Player");
                 RE::DebugNotification(ok ? "ShowRaceMenu NPC: your character has their own look back" :
                                            "ShowRaceMenu NPC: your own look didn't come back. Try Reset Player again");
             });
@@ -1572,8 +1574,15 @@ namespace RealMenu
         logger::info("RealMenu: the player's hair colour and makeup shown right after the loading screen");
     }
 
+    bool g_playerSlidersSeen = false;  // main thread
+
+    void PlayerSlidersSeen(bool a_seen) { g_playerSlidersSeen = a_seen; }
+
     void PlayerColoursAtLoad()
     {
+        if (!std::exchange(g_playerSlidersSeen, true)) {
+            ClearBorrowedFace(RE::PlayerCharacter::GetSingleton(), "a save from before they worked");
+        }
         PlayerWholeHair();
         auto       object = RaceMenuScript();
         auto       base = RE::PlayerCharacter::GetSingleton()->GetActorBase();

@@ -160,6 +160,18 @@ namespace Skee
         };
     }
 
+    // Paint slots. The numbers: where the code after "Overlays/Body" + "iNumOverlays" ... stores them (0.5.0: names from its pdb).
+    const SlotSet& Slots()
+    {
+        static constexpr SlotSet kNone{};
+        static constexpr SlotSet k20{ { 0x237CB0, 0x237930, 0x237924, 0x237CD4 }, 0xD7290, "488bc4488958104889701848897820554154415541564157488d68a14881ec00010000", true, false };
+        static constexpr SlotSet k50{ { 0x73EF68, 0x73EF5C, 0x73EF58, 0x73EF64 }, 0x190070, "40555356574154415541564157488d6c24e14881ece8000000", true, false };
+        static constexpr SlotSet k16{ { 0x1B66FC, 0x1B66C4, 0x1B66C0, 0x1B6708 }, 0x82590, "4885d20f84210d000048895c24185556574154415541564157488dac2460ffffff4881eca0010000", false, true };
+        static constexpr SlotSet kUbe{ { 0x1C6944, 0x1C6914, 0x1C6910, 0x1C6900 }, 0x86190, "4885d20f847c0c000048895c24185556574154415541564157488dac2470ffffff4881ec90010000", false, false };
+        const auto set = &Get();
+        return set == &k0420 ? k20 : set == &k050 ? k50 : set == &k0416 ? k16 : set == &kUBE ? kUbe : kNone;
+    }
+
     // skee64.dll's base.
     std::uintptr_t Base()
     {

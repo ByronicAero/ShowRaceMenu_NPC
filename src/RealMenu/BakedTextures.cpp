@@ -632,6 +632,7 @@ namespace RealMenu
         }
         if (fixed > 0) {
             logger::info("RealMenu: {} - its baked FaceGen textures put back on {} rebuilt shape(s):{}", a_npc->GetDisplayFullName(), fixed, names);
+            PartColours::Now(a_npc);  // eyebrows with a dark texture
         }
         // The face's detail map (no Complexion / Skin Texture picked): the record's complexion map otherwise tints it
         if (!data->detail.empty() && !data->detailDropped && !data->faceDropped && !util::IsOSkinPath(data->detail)) {
@@ -743,6 +744,9 @@ namespace RealMenu
             logger::info("RealMenu: {} - head part {} showed {} - its own texture set put on ({})",
                 a_npc->GetDisplayFullName(), part->formEditorID.c_str(), nowPath ? nowPath : "-",
                 set->GetTexturePath(RE::BSTextureSet::Textures::kDiffuse));
+        }
+        if (fixed > 0) {
+            PartColours::Now(a_npc);
         }
     }
 

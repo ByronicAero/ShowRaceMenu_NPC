@@ -13,11 +13,13 @@
 #include "AddOns.h"
 #include "Anims.h"
 #include "BakedTint.h"
+#include "BorrowFace.h"
 #include "GlobalLooks.h"
 #include "GlobalLooksCore.h"
 #include "LookCache.h"
 #include "SharePackCore.h"
 #include "HairPos.h"
+#include "CameraEase.h"
 #include "HeadTilt.h"
 #include "LookGuard.h"
 #include "EyeMatch.h"
@@ -626,6 +628,42 @@ namespace RealMenu
 
     // MenuHooks.cpp
     void HookMorphFitsShape();
+    // Every call of the game's face morph function goes through MorphCall: TriReader can work.
+    extern bool g_morphCallsHooked;
+    // TriReader.cpp.
+    // Main thread, kDataLoaded: on from now. a_covered: face slider file -> vertex counts RaceMenu add-ons have expression files for.
+    void StartTriReader(const std::unordered_map<std::string, std::set<std::uint32_t>>& a_covered);
+    // UI thread, RaceMenu's list is filled: sliders for an author's own expressions get readable names (SliderFiles.cpp).
+    void NameOwnExpressions();
+    // Any thread: the .tri file a_path (as a head part names it), read once and kept. Null: not readable.
+    std::shared_ptr<const TriFile> TriFileOf(const char* a_path);
+    // Any thread: a_steps (x, y, z for each point) times a_weight added to the face data of a_shape; its mesh follows at the next frame.
+    // False: not that many points.
+    bool MoveFace(RE::BSGeometry* a_shape, const std::vector<float>& a_steps, float a_weight);
+    // SliderFiles.cpp, any thread: the movement a_name of the COtR part that a fitted part (its face slider file's name) was made from, for its points.
+    std::optional<TriFile> SliderTri(const std::string& a_path);  // the file a_path with its movements, also where those are only in memory
+    std::vector<float> CarriedSteps(const std::string& a_carried, const std::string& a_name);
+
+    // BorrowedSliders.cpp.
+    constexpr const char* kSeenSliders = "srmnpcSlidersSeen";  // look file: its face sliders were set while they worked on its head
+    // kDataLoaded: a_part moves like the same part of a Skyrim head, a_face is the mod's head it goes with / like the COtR part it is from.
+    void BorrowForFace(RE::BGSHeadPart* a_part, RE::BGSHeadPart* a_face);
+    void BorrowCarried(RE::BGSHeadPart* a_part, const std::string& a_carried);
+    void ClearUnseenSliders();
+    // Any thread, a morph call's arguments. nullopt: not such a part.
+    std::optional<bool> BorrowedMove(const RE::BSFixedString* a_name, RE::TESModelTri* a_tri, void** a_shape, float a_weight);
+    // a_face is a mod's head with borrowed sliders.
+    bool             BorrowsFace(RE::BGSHeadPart* a_face);
+    RE::BGSHeadPart* FaceOfRace(RE::TESRace* a_race, bool a_female);
+    RE::BGSHeadPart* FaceOn(RE::TESNPC* a_npc, RE::TESRace* a_race);  // the face a_npc has: its record's, else its race's
+    // A .tri file's points with its blinks and lips / its triangles.
+    BorrowFace::Head                  HeadFrom(const TriFile& a_tri);
+    std::vector<BorrowFace::Triangle> TrianglesOf(const TriFile& a_tri);
+    void             ClearFace(RE::TESNPC::FaceData& a_face);
+
+    // Any thread, a morph call's arguments: one of RaceMenu's Expressions moved the part by the part's own expression file (false: that
+    // face is not in it). nullopt: not one, or left to RaceMenu.
+    std::optional<bool> OwnExpression(const RE::BSFixedString* a_name, RE::TESModelTri* a_tri, void** a_shape, float a_weight);
     extern std::atomic<int> g_madeFilesRound;
     void HookPartWithExpressions();
     RE::NiPointer<RE::BSFaceGenModel> KeptPartMesh(const std::string& a_mesh, const std::string& a_expressions);
@@ -664,6 +702,7 @@ namespace RealMenu
     void PresetStatus(const char* a_text);
     void RunConfirmedPreset(const std::string& a_path, bool a_json, bool a_save, bool a_switched = false);
     void InstallLoadPresetFilter(RE::GFxMovieView* a_movie);
+    void WrapPresetPreview(RE::GFxMovieView* a_movie, RE::GFxValue& a_chargen);  // CharGen.ReadPreset (PresetPreview.cpp)
 
     // PresetRace.cpp
     std::filesystem::path PresetJslot(const std::string& a_name);
@@ -841,7 +880,7 @@ namespace RealMenu
     EyePlacement EyePlacementFrom(const nlohmann::ordered_json& a_look);
     void EyesFromLook(RE::ActorHandle a_handle, int a_tries);
     bool BakedShownNow(RE::TESNPC* a_base);
-    long long ShapeSnapshot(RE::Actor* a_actor);
+    long long ShapeSnapshot(RE::Actor* a_actor, bool a_atDone = false);
     void ShapeLater(int a_ms, std::function<void()> a_fn);
     bool WriteShape(const std::string& a_name);
     void ShapeAfterRuntimeBuild(int a_tries);
@@ -960,7 +999,50 @@ namespace RealMenu
     void PartColoursAsAtOpen(RE::TESNPC* a_npc);
     void AddPartColourEntries();  // UI thread, with RaceMenu's own script sliders
     void PartColoursFrame();      // each frame of RaceMenu
+    void LogFeet(RE::Actor* a_actor, std::string_view a_when, std::string a_preset = {});  // FeetLog.cpp
     bool PartColourEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was one of ours
+
+    // PaintSlotSliders.cpp (+ PaintSlotsChanged in RealMenu.h)
+    void AddExpressionReset();  // UI thread, with RaceMenu's own script sliders (ExpressionReset.cpp)
+    bool ExpressionResetEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was that slider
+    void AddPaintSlotSliders();  // UI thread, with RaceMenu's own script sliders
+    bool PaintSlotEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was one of ours
+
+    // The menu's slider lists (SKSE GameMenus.h): one slider, and the sliders of one race (per sex).
+    struct MenuSlider
+    {
+        float         min;            // 000
+        float         max;            // 004
+        float         value;          // 008
+        float         interval;       // 00C
+        std::uint64_t pad10;          // 010 filter flag, type
+        const char*   name;           // 018
+        char          callback[260];  // 020
+        std::uint32_t index;          // 124 head parts: the number of the list
+        std::uint32_t id;             // 128 its place in the race's sliders
+        std::uint32_t pad12C;         // 12C
+        float         applied;        // 130 the value put on last, FLT_MAX = none yet
+        std::uint32_t pad134;         // 134
+    };
+
+    static_assert(sizeof(MenuSlider) == 0x138);
+
+    struct MenuRaceSliders
+    {
+        RE::TESRace*             race;     // 00
+        RE::BSTArray<MenuSlider> sliders;  // 08
+        std::uint64_t            pad20;    // 20
+    };
+
+    static_assert(sizeof(MenuRaceSliders) == 0x28);
+
+    // UnisexSliders.cpp
+    inline constexpr const char* kUnisexBeardCallback = "SRMNPC_UnisexBeard";  // the slider 'Facial Hair Unisex'
+    void AddUnisexSliders();  // UI thread, with RaceMenu's own script sliders, before AddPartColourEntries
+    void UnisexFrame();       // each frame of RaceMenu: the sliders follow the part worn (own slider, preset, undo)
+    bool UnisexEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was one of ours
+    RE::BGSHeadPart* WornPart(RE::TESNPC* a_base, RE::BGSHeadPart::HeadPartType a_type);  // the main part of that type on the record, no extra piece
+    bool MenuListsPart(RE::BGSHeadPart* a_part, RE::TESRace* a_race);  // MenuHooks.cpp: a_part is in the menu's list for a_race (sex aside)
 
     // ApplyLook.cpp
     void ClearRaceOverlay(RE::TESNPC* a_npc, std::string_view a_when);
@@ -1239,7 +1321,18 @@ namespace RealMenu
 
         static inline bool         g_opening = true;  // the player's menu has not placed its camera yet
         static inline bool         g_byEyes = false;  // ... and took the way of MenuCameraEyes
+        static inline std::optional<RE::NiPoint3> g_eyes;  // where the player's eyes were then, if the aim is at them
         static inline RE::NiPoint3 g_side{};          // opened in first person: from the game's aim to the head shown (AimAtShownHead)
+
+        static inline RE::NiPoint3 g_sideGoal{};      // opened in third person: where g_side glides to (EaseSide)
+        static inline std::array<CameraEase::Axis, 3> g_sideMove{};
+
+        // g_side at a_side at once, no glide under way.
+        static void SetSide(const RE::NiPoint3& a_side)
+        {
+            g_side = g_sideGoal = a_side;
+            g_sideMove = { { { a_side.x, 0.0f }, { a_side.y, 0.0f }, { a_side.z, 0.0f } } };
+        }
 
         // What the offset belongs to: an NPC session, or the player's own RaceMenu.
         static std::uint32_t Session() { return g_active.load() ? g_session.load() : kPlayerMenu; }

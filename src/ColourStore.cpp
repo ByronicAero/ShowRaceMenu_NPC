@@ -1,4 +1,4 @@
-// ColourStore - see ColourStore.h. The save names come from RaceSwitch.cpp (co-save records); LookPack's background thread
+// ColourStore - see ColourStore.h. The save names come from RaceSwitch\SaveRecords.cpp (co-save records); LookPack's background thread
 // fills the store and cleans it.
 
 #include "ColourStore.h"
@@ -19,7 +19,7 @@ namespace ColourStore
 {
     namespace
     {
-        constexpr std::uint32_t kSaveId = 'SRMN';  // this plugin's part of a co-save (RaceSwitch.cpp)
+        constexpr std::uint32_t kSaveId = 'SRMN';  // this plugin's part of a co-save (RaceSwitch\SaveRecords.cpp)
         constexpr const char*   kFolders = "Data/Textures/CharGen/ShowRaceMenuNPC/Saved/saves.json";  // save folder -> numbers its saves name
 
         struct Known

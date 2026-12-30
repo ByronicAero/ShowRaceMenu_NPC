@@ -148,7 +148,8 @@ namespace RealMenu
                 copy->read = true;
             }).detach();
             for (auto it = g_copies.begin(); g_copies.size() > kKept && it != g_copies.end();) {
-                const bool unused = it->second != copy && it->second->read && (!it->second->texture || it->second->texture->GetRefCount() <= 1);
+                // One without a copy is kept: it costs nothing, and its file would be read again at the next question
+                const bool unused = it->second != copy && it->second->texture && it->second->texture->GetRefCount() <= 1;
                 it = unused ? g_copies.erase(it) : std::next(it);
             }
             return nullptr;

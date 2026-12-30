@@ -545,8 +545,8 @@ namespace RealMenu
     }
 
     // Main thread: a_actor's baked head shape kept (only while its baked head shows and nothing is computed yet).
-    // Returns how many vertices moved since the last snapshot (-1 = not taken).
-    long long ShapeSnapshot(RE::Actor* a_actor)
+    // Returns how many vertices moved since the last snapshot (-1 = not taken). a_atDone: the menu is closed.
+    long long ShapeSnapshot(RE::Actor* a_actor, bool a_atDone)
     {
         auto base = a_actor ? a_actor->GetActorBase() : nullptr;
         if (!base || !BakedShownNow(base)) {
@@ -571,6 +571,16 @@ namespace RealMenu
         // The baked head was loaded again (sex / race changed and back): other FOD blocks than the kept ones. Taken for picked parts,
         // no eye picked from then on found the baked eyes' place. Kept anew.
         if (!g_shape->bakedFods.empty() && std::ranges::none_of(shapes, [](const auto& a_s) { return g_shape->bakedFods.contains(a_s.second.fod); })) {
+            if (a_atDone && !g_shape->baked.empty()) {
+                // The menu's closing loaded it, without the Expressions and other extra sliders. Taken now, the sculpt took each of them back
+                // out of the head built next: the sliders kept their values, the face did not show them
+                for (const auto& [name, shape] : shapes) {  // known as a baked one
+                    g_shape->bakedFods.insert(shape.fod);
+                    g_shape->held.emplace_back(static_cast<RE::NiExtraData*>(const_cast<void*>(shape.fod)));
+                }
+                logger::info("RealMenu: {} - its baked FaceGen head was loaded again at the menu's closing, the shape from Done stays", a_actor->GetDisplayFullName());
+                return 0;
+            }
             g_shape = ShapeKeep{};
             g_shape->base = base;
             logger::info("RealMenu: {} - its baked FaceGen head was loaded again", a_actor->GetDisplayFullName());
@@ -1369,7 +1379,7 @@ namespace RealMenu
         // RaceMenu's extra sliders (Expressions etc.) morph the baked head's
         // FOD through skee (TRIFile::Apply), not the game's face slider push that retakes the snapshot - the snapshot
         // missed them and the sculpt (baked - runtime) held each one negated. Retaken now, its baked head still on.
-        const auto moved = ShapeSnapshot(a_npc);
+        const auto moved = ShapeSnapshot(a_npc, true);
         logger::info("RealMenu: {} - baked head shape at Done: {}", a_npc->GetDisplayFullName(),
             moved < 0 ? std::string("not retaken (its head is not the baked one now)") : std::format("retaken, {} vertices moved since the last one", moved));
         if (!g_shape || g_shape->base != base || g_shape->baked.empty()) {

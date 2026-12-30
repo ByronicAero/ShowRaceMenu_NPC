@@ -11,6 +11,10 @@ namespace PlainHair
     // Main thread: a_geo are eyebrows with a material made here (their colour can be another one than the hair's).
     bool PaintsBrows(RE::BSGeometry* a_geo);
 
-    // Starts the check of the NPCs near the player, for the game run.
+    // The player's saved game: the hair colours its races gave it (see GivenColour). "" = none known.
+    std::string ForSave();
+    void        FromSave(const std::string& a_text);
+
+    // Starts the check of the player and the NPCs nearby, for the game run.
     void Start();
 }

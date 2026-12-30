@@ -6,6 +6,8 @@ figures out what kind of NPC it's dealing with: which race, which sex, and wheth
 You don't need any of this to use the mod. It's for people who are curious, for modders who want to do something
 similar, and for anyone trying to work out why an NPC looks the way it does.
 
+Making something like this yourself? [Things to watch out for](THINGS-TO-WATCH-OUT-FOR.md) is the list of problems I ran into.
+
 **On this page**
 
 1. [The short version](#the-short-version)
@@ -43,6 +45,9 @@ It changes where those places look instead:
 
 Some things only exist on the player, like the list of makeup layers. An NPC doesn't have that, so the mod builds one
 from the NPC's own record and hands it to the menu.
+
+Other RaceMenu mods don't know that an NPC is open, and some of them still change you. So the mod keeps a copy of your own makeup
+colours, hair colour and RaceMenu body scales when the menu opens on an NPC. If something changed them, they go back when it closes.
 
 Before it changes any code, the mod checks that the code is what it expects. If it isn't, because of another game or
 RaceMenu version or another mod, that part stays off and shows up under Plugin status.
@@ -83,7 +88,7 @@ The mod treats every race and sex combination as its own look. When you change o
 1. The look you have now is saved.
 2. The game makes the change.
 3. Leftovers of the old race come off: bone scales, body sliders, paints and so on. Without this you'd get things like
-   a man's beard on a woman, or a chest made for another skeleton.
+   the old head size on the new race, or a chest made for another skeleton.
 4. The new race and sex gets its look:
 
 | Where you end up | What the NPC gets |
@@ -163,7 +168,7 @@ NPC's inventory or AI doesn't count.
 - **Colours.** If the colours were painted by hand, your changes are drawn on top of the original colour file. If the
   game redrew the face from the record instead, the author's work would be gone.
 - **Sliders.** Head parts without slider files get matching ones when another part has the same mesh. The Expressions
-  sliders are made from the part's own expression file.
+  sliders use the part's own expression file, the one it talks with.
 
 ### Hair and horns that are part of the skin
 
@@ -179,7 +184,7 @@ A race mod can look fine in the game and still miss things only RaceMenu needs. 
 
 | What's missing | What you'd see | What the mod does |
 |---|---|---|
-| The face doesn't name a slider file | The Expressions sliders do nothing | Uses the part's own expression file, so RaceMenu can find it |
+| The face doesn't name a slider file | The Expressions sliders do nothing | Names the part's own expression file there, and the sliders read it directly |
 | The hair or eyebrows aren't set up to take a color | Hair Color does nothing | Gives them a hair's shader once you pick a color. Until then they look the way their mod made them |
 | The NPC has no baked colour file | The skin of the last race stays on the face | Draws the face from the NPC's own colour layers |
 
@@ -218,7 +223,10 @@ loading it:
    picked, like Nord and Nord UBE.
 7. **Nothing clear?** Then the NPC keeps its race. A wrong guess is worse than none.
 
-If race or sex is different, the NPC is switched first and the preset is loaded after that.
+If race or sex is different, the NPC is switched first and the preset is loaded after that. A preset you load in the middle of a
+race or sex change waits until that change is through.
+
+A beard or scar made for the other sex stays on if the preset was made on that sex, so a woman saved with a beard keeps it.
 
 A preset saved from a replacer also takes the face shape, textures, body skin and hair meshes along, so it works on
 another NPC or on your own character.
@@ -267,7 +275,9 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `BakedParts.cpp` | Hair, beards and other parts that only exist in a baked FaceGen head, taken out as meshes of their own. |
 | `BakedTextures.cpp` | The textures of a baked FaceGen head, put back on the head the game builds for RaceMenu. |
 | `BeardBrowColours.cpp` | Facial Hair Color and Brow Color in RaceMenu, and where the picked colours are kept. |
+| `FeetLog.cpp` | A log line about how the player's feet stand, before a preset and after Reset Player. |
 | `BodyColour.cpp` | Skin tone on the body: colour changes from the menu put on the NPC's body, hands and feet. |
+| `BorrowedSliders.cpp` | Face sliders for heads whose mod made none: they move like the Skyrim head that fits them best. |
 | `EmptyFace.cpp` | The one empty face all NPCs without face sliders share in the game: kept empty, an edited NPC gets its own. |
 | `FaceShape.cpp` | The face shape: sculpt from the baked head, eyes put where the NPC's own were. |
 | `FittedParts.cpp` | Which head parts the menu lists for this NPC, and NPCs whose parts are fitted to one face. |
@@ -280,11 +290,13 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `MenuHooks.cpp` | Hooks in the race menu's own code: head part changes, face sliders, head part meshes kept with their expressions, which parts are listed, the player's tint reset. |
 | `NpcControls.cpp` | The NPC while its menu is open: standing still, head to the cursor, Freeze NPC, outfit and helmet toggles. |
 | `OriginalLook.cpp` | How every NPC looks in the load order (kept at game start), and whether an NPC still looks like that. |
+| `PaintSlotSliders.cpp` | The slot sliders at the top of RaceMenu's Body, Hand, Foot and Face Paint tabs. |
 | `PanelEvents.cpp` | RaceMenu's panel (its Flash movie and Papyrus scripts): scripts told who their target is, sliders added / hidden, events that would change the player dropped, list redraws, tab search. |
 | `PartMeshes.cpp` | Head parts whose mesh is missing or has no slider files: found, extracted, made, and shown to the game. |
 | `PlayerLook.cpp` | The player's own look: an NPC's preset used on the player, and Reset Player. |
 | `PlayerReads.cpp` | Where Skyrim's race menu reads the player, and how each read is pointed at the NPC. |
 | `PresetColours.cpp` | Makeup and colours of a preset: read from its file, put on the session's tint list, written back at Done. |
+| `PresetPreview.cpp` | The preset window's list: RaceMenu reads a small copy of a big preset instead of the whole file (`include/PresetPreview.h`). |
 | `PresetPrompts.cpp` | Questions before a preset or sculpt is saved, loaded or replaced, and the calls that wait for the answer. |
 | `PresetRace.cpp` | Which race and sex a preset was made for (PresetNeedsSwitch). |
 | `RaceMorph.cpp` | The race shape on High Poly heads when Expressive Facegen Morphs is installed. |
@@ -294,7 +306,58 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `SessionColours.cpp` | The session's tint list and hair colour, the player's own ones kept safe, and what a race change does to them. |
 | `SliderFiles.cpp` | RaceMenu's slider files (morphs.ini, .tri): expressions and sliders for head parts that come without them. |
 | `TintableTextures.cpp` | Bright copies of black textures, so lashes can take a color. |
+| `TriReader.cpp` | Expressions read the .tri file a head part already talks with, for parts no RaceMenu add-on has files for. |
+| `UnisexSliders.cpp` | Hair Unisex, Facial Hair Unisex and Scars Unisex in RaceMenu: the parts of the other sex. |
+| `ExpressionReset.cpp` | Reset Expressions at the top of RaceMenu's Expressions tab: every expression back to 0. |
 | `TintRenders.cpp` | Drawing the face colours: the NPC's own face texture, the texture held after Done, the player's face kept as it was. |
+
+### Race and sex changes
+
+`src/RaceSwitch.cpp` is the change itself: the look before it is kept, the look for the new race and sex goes on. The rest is in
+`src/RaceSwitch/`, one file per job. `Internal.h` in there lists what they share, and in which file each function is.
+
+| File | What it does |
+|---|---|
+| `BodyLooks.cpp` | Body sliders, bone sizes and body paints that belong to a look: put on, taken off, kept out of the save. |
+| `PlayerBones.cpp` | Your own character's RaceMenu bone sizes and positions, kept while RaceMenu is open on an NPC and put back if another mod cleared them. |
+| `BodySkins.cpp` | Which body skin and height an NPC has on its race. |
+| `Erin.cpp` | ErinRace: its presets, head parts, face shapes and skins when a race changes. |
+| `MenuSwitch.cpp` | A race or sex the mod picks through RaceMenu's own list, and Leave and undo. |
+| `SaveRecords.cpp` | What the mod writes into SKSE's save file and reads back. |
+| `TheNewGentleman.cpp` | The New Gentleman's choices, kept with each race and sex. |
+| `Undo.cpp` | RaceMenu Undo and Redo: one slider, several sliders moved at once, a Sculpt step, or the whole look for a race, sex or preset. |
+
+### The rest of the plugin
+
+These are in `src/`. The files there that aren't in this table are in "By topic" below.
+
+| File | What it does |
+|---|---|
+| `main.cpp` | The start: what is set up when the game loads, and SKSE's messages (save, load, new game). |
+| `Edit.cpp` | Which NPC you want to edit, and opening RaceMenu on it once the mod's page has closed. |
+| `Menu.cpp` | The mod's pages in SKSE Menu Framework. |
+| `Hotkey.cpp` | The hotkeys, and the settings file they are kept in. |
+| `Logging.cpp` | The NPC list on the Logging page: who is near, and who has an edit. |
+| `Status.cpp` | Plugin status on the Logging page: warnings, errors, and which other mods were found. Also tells if RaceMenu Enhancer's own Switch Race/Sex is on. |
+| `Teleport.cpp` | Teleport to Me and Teleport to Actor in the list's right-click menu. |
+| `Inventory.cpp` | Opening an NPC's inventory, and the Full Inventory options. |
+| `Anims.cpp` | RaceMenu Enhancer's idle buttons, used on the NPC. |
+| `HairPos.cpp` | Hair Positioner on an NPC. |
+| `AddOns.cpp` | RaceMenu add-ons that have to wait while an NPC is edited. |
+| `Papyrus.cpp` | Calling Papyrus functions safely. |
+| `Addr.cpp` | Where the game's functions are in each Skyrim version. |
+| `LookGuard.cpp` | Holds a saved look back when the game closed twice in a row while it was going on an NPC. |
+| `CleanSave.cpp` | The save made after Clean Everything. |
+| `SharePack.cpp` | Export and Import of edited NPCs. |
+| `LookPack.cpp` | Makes the mod's own face colour files smaller, in the background. |
+| `ColourStore.cpp` | Keeps each face colour file once, however many saves use it, and cleans up old ones. |
+| `SculptLines.cpp` | Lines in the Sculpt tab that don't flicker. |
+| `Probe.cpp` | Watches what the menu and the game say to each other. Other files react to it, and it fills the log. |
+| `SkinTrace.cpp` | Log lines about skin, face colours and paints, only with Logging on. |
+| `Profile.cpp` | A lag recorder for testing. It's not in the released mod. |
+
+The headers in `include/` are mostly the parts that work without the game, so `tests/Tests.cpp` can check them. Each one says at the
+top what it's for. I run those checks with every build.
 
 ### By topic
 
@@ -303,15 +366,23 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | Pointing the race menu at an NPC | `src/RealMenu/PlayerReads.cpp`, `src/SiteTable*.inl` |
 | Pointing RaceMenu's plugin at an NPC | `src/Skee.cpp` |
 | The original look of every NPC | `src/RealMenu/OriginalLook.cpp` (`KeepOwnLooks`, `AdoptPatchedLook`, `LookIsOriginal`) |
-| Race and sex changes, body skins | `src/RaceSwitch.cpp` (`AfterChange`, `FitSkinToRace`) |
+| Race and sex changes | `src/RaceSwitch.cpp` (`AfterChange`) |
+| Body skins | `src/RaceSwitch/BodySkins.cpp` (`FitSkinToRace`) |
 | Parts pulled out of a baked head | `src/RealMenu/BakedParts.cpp` (`PrepareBakedHair`) |
 | Hand painted colours | `src/BakedTint.cpp` |
 | Eye placement | `include/EyeMatch.h` |
+| Bent legs of bird feet, height of heels after a race change | `src/MeshBones.cpp` |
+| The game's crash when a character can't change between animation and movement | `src/MoveCheck.cpp`, `include/MoveCheckCore.h` |
+| Mu Joint Fix's height fix off while bird or bat feet are on | `src/JointFix.cpp`, `include/HeightFixCore.h` |
 | Hair and horns in the body skin | `src/SkinHair.cpp`, `src/SkinHorns.cpp` |
 | A beard and eyebrows in a colour of their own | `src/PartColours.cpp` |
 | A hair color on hair that takes none by itself | `src/PlainHair.cpp` |
+| Dynamic Head Hair: normal hairs on heads of another size | `src/HairFit.cpp`, `include/HairShell.h` |
+| Hairs, beards and scars of the other sex | `src/RealMenu/UnisexSliders.cpp`, `src/RealMenu/MenuHooks.cpp` (`PartValidRace`) |
 | Heads that share the same parts (Redguarddiaspora) | `src/RealMenu/FittedParts.cpp`, `src/RealMenu/BakedParts.cpp` (`FittedPart`), `src/RealMenu/SliderFiles.cpp` (`GiveFittedHeadSliders`) |
 | Light on the body while you move Weight | `src/BodyLights.cpp` |
+| How many paint slots RaceMenu has | `src/RaceMenuOverlayOptions.cpp`, `include/RaceMenuOverlayOptionsCore.h` |
+| No freeze while RaceMenu puts its sliders on a face | `src/FaceShading.cpp` |
 | Custom races in the Race tab | `src/RaceList.cpp` |
 | Expressions for custom races | `src/RealMenu/SliderFiles.cpp` (`GiveOwnFacesMorphs`, `GiveRacesExpressions`) |
 | NPCs that turned invisible after RaceMenu | `src/FacePaints.cpp` |

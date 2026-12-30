@@ -199,7 +199,7 @@ namespace RealMenu
         }
         const auto add = [&](std::size_t a_file, const std::vector<std::pair<std::string, float>>& a_morphs) {
             const char* path = face->morphs[a_file].GetModel();
-            const auto  tri = path && *path ? ReadTri(path) : std::nullopt;
+            const auto  tri = path && *path ? SliderTri(path) : std::nullopt;
             if (!tri || tri->head[0] != built->verts.size()) {
                 return;
             }

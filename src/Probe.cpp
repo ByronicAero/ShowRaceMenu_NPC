@@ -14,7 +14,9 @@
 #include "BodyLights.h"
 
 #include "Addr.h"
+#include "HairFit.h"
 #include "Hotkey.h"
+#include "PartColours.h"
 #ifdef SRMNPC_LAG_RECORDER
 #    include "Profile.h"
 #endif
@@ -616,6 +618,10 @@ namespace Probe
                 }
                 SlowCall slow("panel -> game call", a_method);
                 Original(a_this, a_movie, a_method, a_args, a_argCount);
+                if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeHeadPart") == 0) {
+                    const auto npc = RealMenu::Active() ? RealMenu::SessionActor() : RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton());
+                    HairFit::Now(npc.get());
+                }
             }
 
             static inline REL::Relocation<decltype(Thunk)> Original;
@@ -822,6 +828,25 @@ namespace Probe
                 RealMenu::AfterReset3D(a_this);
                 RaceSwitch::NewRace3D(a_this);
                 HeapCheck("after AfterReset3D");
+                HairFit::Now(a_this);
+            }
+            static inline Fn Original = nullptr;
+        };
+
+        // AIProcess::Update3DModel: each rebuild of a loaded actor's head ends here, the new one just hung on (some seconds after a save load the
+        // player's too). It runs for every actor every frame: nothing but a look at the flags when no head is due.
+        struct Update3DModelHook
+        {
+            using Fn = void (*)(RE::AIProcess*, RE::Actor*);
+            static void Thunk(RE::AIProcess* a_this, RE::Actor* a_actor)
+            {
+                using Flag = RE::RESET_3D_FLAGS;
+                const bool head = a_this && a_this->middleHigh && a_this->middleHigh->update3DModel.any(Flag::kHead, Flag::kFace);
+                Original(a_this, a_actor);
+                if (head) {
+                    HairFit::Now(a_actor);
+                    PartColours::Now(a_actor);
+                }
             }
             static inline Fn Original = nullptr;
         };
@@ -901,8 +926,8 @@ namespace Probe
             logger::info("Object hooks: Invoke {}, SetMember {}", a ? "ok" : "FAILED", kTraceSwf ? (b ? "ok" : "FAILED") : "off (no trace)");
             const bool c = Detour(RE::Offset::TESNPC::ChangeHeadPart, &ChangeHeadPartHook::Thunk, ChangeHeadPartHook::Original, "TESNPC::ChangeHeadPart");
             const bool d = Detour(RE::Offset::Actor::DoReset3D, &DoReset3DHook::Thunk, DoReset3DHook::Original, "Actor::DoReset3D");
-            // (AIProcess::Update3DModel was hooked in 0.2.9 too: called every frame for every actor - log spam, removed.)
-            logger::info("Head hooks: ChangeHeadPart {}, DoReset3D {}", c ? "ok" : "FAILED", d ? "ok" : "FAILED");
+            const bool u = Detour(RE::Offset::AIProcess::Update3DModel, &Update3DModelHook::Thunk, Update3DModelHook::Original, "AIProcess::Update3DModel");
+            logger::info("Head hooks: ChangeHeadPart {}, DoReset3D {}, Update3DModel {}", c ? "ok" : "FAILED", d ? "ok" : "FAILED", u ? "ok" : "FAILED");
             // FxDelegate::Invoke: Address Library ID 82640 on 1.6 / 1.7 (FBE900 on 1.6.1170), ED6AC0 on 1.5.97. The function's
             // first bytes are the same in both and are checked on 1.5.97 before the hook goes in.
             constexpr std::uint8_t kInvokeStart[] = { 0x40, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE, 0xFF, 0xFF, 0xFF, 0x48,

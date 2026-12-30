@@ -255,7 +255,7 @@ namespace RealMenu
         const char* path = a_part->morphs[RE::BGSHeadPart::MorphIndices::kChargenMorph].GetModel();
         const auto  dyn = a_geo ? a_geo->AsDynamicTriShape() : nullptr;
         const auto  verts = dyn ? static_cast<float*>(dyn->GetDynamicTrishapeRuntimeData().dynamicData) : nullptr;  // x, y, z, w each
-        const auto  tri = verts && path && *path ? ReadTri(path) : std::nullopt;
+        const auto  tri = verts && path && *path ? SliderTri(path) : std::nullopt;
         const auto  count = verts ? static_cast<std::size_t>(dyn->GetTrishapeRuntimeData().vertexCount) : 0;
         const auto& turn = a_geo->local.rotate;
         const bool  straight = turn.entry[0][0] > 0.999f && turn.entry[1][1] > 0.999f && turn.entry[2][2] > 0.999f && std::abs(a_geo->local.scale - 1.0f) < 0.001f;
