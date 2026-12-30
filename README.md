@@ -255,7 +255,7 @@ These are about RaceMenu itself, so they work on your own character too, not onl
 **Fixed**
 
 - Search: typing right after RaceMenu opened did nothing.
-- Search: a word you left in the search box stayed on when you picked another tab, so every tab showed the same list.
+- Search: a word you left in the search box stayed on when you picked another tab, so that tab only showed the sliders that matched it.
 - Presets tab: RaceMenu lagged when you moved the mouse over the files in Load Preset, most of all with sculpted presets.
 - Sculpt tab: it took long to open with very detailed hair.
 - Sculpt tab: the lines on the preview head flickered between thick and thin.
