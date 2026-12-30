@@ -1,6 +1,6 @@
 # ShowRaceMenu NPC
 
-Use the real RaceMenu on NPCs, live.
+Allow ShowRaceMenu and RaceMenu to edit on a NPC in real time.
 
 **[Download on Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/201902)**
 
