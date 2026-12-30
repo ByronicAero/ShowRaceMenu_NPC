@@ -267,6 +267,8 @@ These are about RaceMenu itself, so they work on your own character too, not onl
 - Undo and Redo, up to 100 steps, with hotkeys.
 - Facial Hair Color and Brow Color.
 - Paint Slots: more room for paints and tattoos, without a restart.
+- Hair, Facial Hair and Scars Unisex: three sliders with the parts made for the other sex, like a beard for a woman.
+- Reset Expressions: one slider that sets every expression back to 0.
 - Each race and sex keeps its look while RaceMenu is open, so you can switch away and come back.
 - A question before you load a preset or save over one, if you turn on Confirm Presets and Sculpts.
 
