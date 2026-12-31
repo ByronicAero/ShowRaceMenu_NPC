@@ -166,22 +166,22 @@ namespace RealMenu
         g_isNpcAtOpen = -1;
     }
 
-    // 0.4.277 (user 2026-12-03, Hilde video 15-36-50: 'RaceMenu Enhancer's light doesn't target the NPC'). RaceMenu's
-    // light (RaceMenu.esp 0x803) is placed by RaceMenu.psc 60 units in front of the PLAYER at the player's height
-    // (Enhancer places its own there too when the script is late, then moves the script's light onto it; its code
-    // reads the player - FUCK-RACE.dll, not redirected: its colour picker reads player-only tint data). In an NPC
-    // session, for 10 s after the menu opens, every such light in the NPC's / player's cell is put at that spot in
-    // front of the NPC. Any thread.
+    // RaceMenu's light (RaceMenu.esp 0x803) is placed by RaceMenu.psc 60 units in front of the PLAYER at the player's height (Enhancer
+    // places its own there too when the script is late, then moves the script's light onto it; its code reads the player). In an NPC session
+    // every such light in the NPC's / player's cell is put at that spot in front of the NPC for 10 s after the menu opens. And it is
+    // connected to the NPC as long as the session runs: the game connects a light only to what is near it as it comes on, so an NPC that
+    // stood away from the player stayed dark. Any thread.
     void FollowMenuLight(std::uint32_t a_session)
     {
         std::thread([a_session]() {
-            for (int i = 0; i < 40; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            const auto logged = std::make_shared<int>(0);  // main thread
+            for (int i = 0;; ++i) {
+                const bool place = i < 100;  // later the user may have moved it
+                std::this_thread::sleep_for(std::chrono::milliseconds(place ? 100 : 500));
                 if (!g_active || g_session != a_session) {
                     return;
                 }
-                SKSE::GetTaskInterface()->AddTask([a_session]() {
-                    static std::set<RE::FormID> logged;
+                SKSE::GetTaskInterface()->AddTask([a_session, place, logged]() {
                     auto npc = SessionNpc();
                     auto handler = RE::TESDataHandler::GetSingleton();
                     auto base = handler ? handler->LookupForm<RE::TESObjectLIGH>(0x803, "RaceMenu.esp") : nullptr;
@@ -208,13 +208,19 @@ namespace RealMenu
                         });
                     }
                     for (auto light : lights) {
-                        if (light->GetPosition().GetDistance(spot) < 2.0f) {
-                            continue;
+                        const float away = light->GetPosition().GetDistance(spot);
+                        const bool  move = place && away >= 2.0f;
+                        if (move) {
+                            light->SetPosition(spot);
                         }
-                        light->SetPosition(spot);
-                        if (logged.insert(light->GetFormID()).second) {
-                            logger::info("RealMenu: RaceMenu's light {:08X} put in front of {} (it was at the player)", light->GetFormID(),
-                                npc->GetDisplayFullName());
+                        const auto extra = light->IsDisabled() ? nullptr : light->extraList.GetByType<RE::ExtraLight>();
+                        const auto shown = extra && extra->lightData ? extra->lightData->light.get() : nullptr;
+                        const int  meshes = shown ? BodyLights::Shine(npc.get(), shown) : 0;
+                        if ((move || meshes) && *logged < 8) {
+                            ++*logged;
+                            logger::info("RealMenu: RaceMenu's light {:08X} {} {}, {} mesh(es) of it connected to it{}", light->GetFormID(),
+                                move ? std::format("moved {:.0f} units in front of", away) : std::string("in front of"), npc->GetDisplayFullName(), meshes,
+                                shown ? std::format(" (it shines {:.0f} units from there)", shown->world.translate.GetDistance(spot)) : std::string(", it is not on yet"));
                         }
                     }
                 });
@@ -823,6 +829,24 @@ namespace RealMenu
         return g_active ? SessionNpc() : RE::NiPointer<RE::Actor>();
     }
 
+    std::atomic<std::int64_t> g_ownMenuAt{ 0 };           // when RaceMenu opened last (NowMs)
+    std::atomic<bool>         g_ownMenuTouched{ false };  // something was changed in it since
+
+    void MenuJustOpened()
+    {
+        g_ownMenuTouched = false;
+        g_ownMenuAt = NowMs();
+        if (!g_active) {
+            BodyLights::Opens(RE::PlayerCharacter::GetSingleton());
+        }
+    }
+
+    void MenuTouched() { g_ownMenuTouched = true; }
+
+    std::int64_t OwnMenuAge() { return !g_active && Probe::RaceMenuOpen() ? NowMs() - g_ownMenuAt.load() : -1; }
+
+    std::int64_t OwnMenuOpenedAt() { return g_ownMenuAt.load(); }
+
     bool HoldPlayerReset3D(RE::Actor* a_actor, bool a_updateWeight, bool a_script)
     {
         if (const auto held = g_holdResetOf.load(); held && a_actor && a_actor->GetFormID() == held) {
@@ -838,6 +862,13 @@ namespace RealMenu
             // built again 1 - 3 s later: half a second of standstill for a body nobody touched.
             const auto ended = g_sessionEndedAt.load();
             auto       ui = RE::UI::GetSingleton();
+            // RaceMenu's own script has the player built again about a second after the player's own RaceMenu opened, though the menu has just
+            // done that: the body jumped and the head sank while the idle started over. Not needed until something is changed.
+            if (plain && ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) && NowMs() - g_ownMenuAt.load() < 4000 && !g_ownMenuTouched.load() && !MenuHeld() &&
+                a_actor->Is3DLoaded()) {
+                logger::info("RealMenu: a 3D rebuild of the player a script asked for right after RaceMenu opened left out - nothing on it changed");
+                return true;
+            }
             if (!plain || ended == 0 || NowMs() - ended > 4000 || !a_actor->Is3DLoaded() || (ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME))) {
                 return false;
             }

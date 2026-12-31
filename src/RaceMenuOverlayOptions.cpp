@@ -321,6 +321,13 @@ namespace RaceMenuOverlayOptions
 
     bool Available() { return g_available.load(); }
 
+    void BuildAgain(RE::Actor* a_actor)
+    {
+        if (Available() && a_actor && a_actor->Is3DLoaded()) {
+            Build(a_actor);
+        }
+    }
+
     Numbers Shown()
     {
         std::lock_guard lock(g_lock);

@@ -3,6 +3,8 @@
 
 #include "Internal.h"
 
+#include "PartColours.h"
+
 #include "TintableImage.h"
 
 #include <d3d11.h>
@@ -136,7 +138,14 @@ namespace RealMenu
             return nullptr;
         }
         const std::string name = a_texture->name.c_str();
-        auto&             copy = g_copies[name];
+        static std::mutex copies;
+        std::unique_lock  lock(copies, std::defer_lock);
+        if (PartColours::OnlyReadyTextures()) {  // a head just being built, perhaps on another thread: only what is there
+            const auto it = lock.try_lock() ? g_copies.find(name) : g_copies.end();
+            return lock.owns_lock() && it != g_copies.end() && it->second ? it->second->texture : nullptr;
+        }
+        lock.lock();
+        auto& copy = g_copies[name];
         if (!copy) {
             copy = std::make_shared<Copy>();
             std::thread([copy, name]() {

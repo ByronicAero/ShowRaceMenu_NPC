@@ -231,6 +231,87 @@ namespace RealMenu
         return true;
     }
 
+    // RaceMenu Enhancer's Presets panel loads a preset itself and aims its camera at the new head once RaceMenu has reloaded its sliders. Told
+    // "failed" while our question is open it gave up, and the camera stayed where the old head was. So it is told "loaded", RaceMenu does not hear
+    // of it, and a reload timer that is not one yet (_reloadInterval) has it wait: 6 seconds at most, then it gives up as before.
+    // The player's own RaceMenu only: on an NPC it would put the preset's colours on the player.
+    constexpr const char* kReloadTimer = "_reloadInterval";
+    constexpr const char* kOriginalDispatch = "SRMNPC_RealDispatchEvent";
+    constexpr double      kWaitTimer = -1.0;
+    constexpr int         kEnhancerWaits = 7000;  // ms, a bit longer than it does
+    int                   g_waitRound = 0;        // UI thread
+    bool                  g_dropLoaded = false;   // UI thread: the next 'loadedPreset' is Enhancer's for a preset not loaded yet
+
+    // RaceMenu's panels and its preset editor. False: not open.
+    bool PresetEditor(RE::GFxValue& a_panels, RE::GFxValue& a_editor)
+    {
+        const auto ui = RE::UI::GetSingleton();
+        const auto menu = ui ? ui->GetMenu(RE::RaceSexMenu::MENU_NAME) : nullptr;
+        return menu && menu->uiMovie && menu->uiMovie->GetVariable(&a_panels, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") && a_panels.IsObject() &&
+               a_panels.GetMember("presetEditor", &a_editor) && a_editor.IsObject();
+    }
+
+    // The preset editor's dispatchEvent: keeps that one 'loadedPreset' from RaceMenu.
+    class DispatchFilter : public RE::GFxFunctionHandler
+    {
+    public:
+        void Call(Params& a_params) override
+        {
+            RE::GFxValue type;
+            if (g_dropLoaded && a_params.argCount >= 1 && a_params.args[0].IsObject() && a_params.args[0].GetMember("type", &type) && type.IsString() &&
+                std::strcmp(type.GetString(), "loadedPreset") == 0) {
+                g_dropLoaded = false;
+                return;
+            }
+            if (a_params.thisPtr) {
+                a_params.thisPtr->Invoke(kOriginalDispatch, a_params.retVal, a_params.args, a_params.argCount);
+            }
+        }
+    };
+
+    // UI thread: the wait timer off again. False: none of ours there.
+    bool EndEnhancerWait()
+    {
+        RE::GFxValue panels, editor, timer;
+        g_dropLoaded = false;
+        if (!PresetEditor(panels, editor) || !panels.GetMember(kReloadTimer, &timer) || !timer.IsNumber() || timer.GetNumber() != kWaitTimer) {
+            return false;
+        }
+        panels.DeleteMember(kReloadTimer);
+        return true;
+    }
+
+    // UI thread, inside Enhancer's LoadPreset call, the question is on its way: it waits for the answer. False: not its panel.
+    bool EnhancerWaits(RE::GFxMovie* a_movie)
+    {
+        static const bool installed = GetModuleHandleW(L"FUCK-RACE.dll") != nullptr;
+        RE::GFxValue      panels, editor, tabs, mode, timer, original;
+        if (!installed || g_active || !PresetEditor(panels, editor) || !panels.GetMember("modeSelect", &tabs) || !tabs.IsObject() ||
+            !tabs.Invoke("getMode", &mode, nullptr, 0) || !mode.IsNumber() || mode.GetNumber() != 1.0 ||  // 1: Presets
+            (panels.GetMember(kReloadTimer, &timer) && timer.IsNumber()) || !editor.GetMember("dispatchEvent", &original) || !original.IsObject()) {
+            return false;
+        }
+        if (!editor.HasMember(kOriginalDispatch)) {
+            RE::GFxValue fn;
+            const auto   handler = RE::make_gptr<DispatchFilter>();
+            a_movie->CreateFunction(&fn, handler.get());
+            editor.SetMember(kOriginalDispatch, original);
+            editor.SetMember("dispatchEvent", fn);
+        }
+        g_dropLoaded = true;
+        panels.SetMember(kReloadTimer, kWaitTimer);
+        std::thread([round = ++g_waitRound]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kEnhancerWaits));
+            SKSE::GetTaskInterface()->AddUITask([round]() {
+                if (round == g_waitRound && EndEnhancerWait()) {
+                    logger::info("RealMenu: RaceMenu Enhancer no longer waits for that preset");
+                }
+            });
+        }).detach();
+        logger::info("RealMenu: RaceMenu Enhancer waits for the answer");
+        return true;
+    }
+
     // UI thread, after Yes: the swf's own load / save step again with the confirmed path (a_save: SavePreset).
     // a_switched: SwitchForPreset ran for it already.
     void RunConfirmedPreset(const std::string& a_path, bool a_json, bool a_save, bool a_switched)
@@ -276,6 +357,7 @@ namespace RealMenu
             event.SetMember("data", data);
         }
         g_presetPass = false;
+        const bool waited = !a_save && !(failed.IsBool() && failed.GetBool()) && EndEnhancerWait();  // RaceMenu's own timer starts with the event now
         const bool ok = !(failed.IsBool() && failed.GetBool());  // true = error (swf: success = !result)
         event.SetMember("success", ok);
         editor.Invoke("dispatchEvent", nullptr, &event, 1);
@@ -293,7 +375,7 @@ namespace RealMenu
                 list.Invoke("requestInvalidate");
             }
         }
-        logger::info("RealMenu: preset {} {} after Yes: {}", file, a_save ? "saved" : "loaded", ok ? "ok" : "FAILED");
+        logger::info("RealMenu: preset {} {} after Yes: {}{}", file, a_save ? "saved" : "loaded", ok ? "ok" : "FAILED", waited ? ", RaceMenu Enhancer goes on from here" : "");
     }
 
     // UI thread, inside the swf's CharGen call: true = asked (the caller returns "failed" now). a_args[0] = path,
@@ -523,9 +605,10 @@ namespace RealMenu
             if (!a_params.movie || !a_params.movie->GetVariable(&chargen, "_global.skse.plugins.CharGen") || !chargen.IsObject()) {
                 return;
             }
+            const bool already = g_asking.load();
             if (AskBeforePreset(a_params.args, a_params.argCount, 2, false)) {
                 if (a_params.retVal) {
-                    *a_params.retVal = true;
+                    *a_params.retVal = already || !EnhancerWaits(a_params.movie);  // true: not loaded
                 }
                 return;
             }
@@ -554,6 +637,8 @@ namespace RealMenu
             Probe::HeapCheck("after CharGen.LoadPreset (skee)");
             const bool failed = !a_params.retVal || !a_params.retVal->IsBool() || a_params.retVal->GetBool();
             if (!failed) {
+                MenuTouched();
+                HairNotPicked();
                 HoldMenu(1200, "a preset");  // RaceMenu's slider reload 0.5 s later and what is put right after it
                 if (a_params.argCount >= 1 && a_params.args[0].IsString()) {
                     PartColoursFromPreset(a_params.args[0].GetString());

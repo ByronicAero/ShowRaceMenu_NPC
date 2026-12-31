@@ -3,6 +3,7 @@
 #include "FacePaints.h"
 
 #include "Hotkey.h"
+#include "PaintsAfterLoad.h"
 #include "Upkeep.h"
 
 namespace FacePaints
@@ -184,7 +185,9 @@ namespace FacePaints
                             Follow(RE::PlayerCharacter::GetSingleton(), note);
                             if (const auto lists = RE::ProcessLists::GetSingleton()) {
                                 for (auto& handle : lists->highActorHandles) {
-                                    Follow(handle.get().get(), note);
+                                    const auto npc = handle.get();
+                                    PaintsAfterLoad::Follow(npc.get());
+                                    Follow(npc.get(), note);
                                     ++npcs;
                                 }
                             }

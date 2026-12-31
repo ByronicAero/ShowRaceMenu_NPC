@@ -1318,6 +1318,22 @@ namespace RealMenu
         }
     }
 
+    // Main thread: a_handle's 3D is loaded again (another cell, a teleport), its look on already. Its head was built before the body was
+    // there, and ShapeOnHeadBuild gave up on it: the eyes stood where the bare mesh has them. a_tries left, 250 ms apart.
+    void EyesAfterReload(RE::ActorHandle a_handle, int a_tries)
+    {
+        const auto actor = a_handle.get();
+        if (!actor) {
+            return;
+        }
+        if (!actor->IsDisabled() && actor->Is3DLoaded() && actor->GetFaceNode()) {
+            EyesSoon(actor.get());
+            EyesFromLook(a_handle, 30);
+        } else if (a_tries > 0) {
+            ShapeLater(250, [a_handle, a_tries]() { EyesAfterReload(a_handle, a_tries - 1); });
+        }
+    }
+
     // HeadBuild hook (any thread): a_npc's head was built at runtime / loaded baked.
     void ShapeOnHeadBuild(RE::TESNPC* a_npc, bool a_baked)
     {

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(ShowRaceMenuNPC VERSION 2.0.4 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
+project(ShowRaceMenuNPC VERSION 2.0.5 LANGUAGES CXX)  # -> ShowRaceMenuNPC.dll
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,7 +56,7 @@ add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "ShowRaceMenu NPC"
     AUTHOR "Byronic"
-    VERSION 2.0.4
+    VERSION 2.0.5
     USE_ADDRESS_LIBRARY
     SOURCES
         src/main.cpp
@@ -105,7 +105,8 @@ add_commonlibsse_plugin(
         src/RealMenu/TintRenders.cpp
         src/RealMenu/TintableTextures.cpp
         src/RealMenu/TriReader.cpp
-        src/RealMenu/UnisexSliders.cpp
+        src/RealMenu/EnhancerPicker.cpp
+        src/RealMenu/UnisexParts.cpp
         src/RealMenu/ExpressionReset.cpp
         src/HairPos.cpp
         src/Anims.cpp
@@ -144,6 +145,7 @@ add_commonlibsse_plugin(
         src/PlainHair.cpp
         src/HairFit.cpp
         src/FacePaints.cpp
+        src/PaintsAfterLoad.cpp
         src/RaceList.cpp
         src/BodyLights.cpp
         src/FaceShading.cpp

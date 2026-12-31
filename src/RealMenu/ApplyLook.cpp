@@ -286,7 +286,7 @@ namespace RealMenu
         for (const auto& entry : root["headParts"]) {
             named.push_back(PresetPart(entry));
         }
-        // a beard or scar of the other sex (Facial Hair Unisex / Scars Unisex) belongs to the look when its face is of this one
+        // a beard or scar of the other sex (Unisex Facial Hair / Unisex Scars) belongs to the look when its face is of this one
         const bool madeForSex = SexOfLook(root, named).value_or(!base->IsFemale()) == base->IsFemale();
         for (const auto& entry : root["headParts"]) {
             auto part = PresetPart(entry);

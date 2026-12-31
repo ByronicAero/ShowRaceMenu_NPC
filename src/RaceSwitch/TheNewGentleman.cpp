@@ -50,6 +50,15 @@ namespace RaceSwitch
     }
 
     // Her TNG choices into a look file (CharGen\Exported\<a_name>.jslot) as "srmnpcTng" {size, addon}.
+    std::function<void(nlohmann::ordered_json&)> TngIntoLook(RE::Actor* a_actor)
+    {
+        return [tng = ReadTng(a_actor)](nlohmann::ordered_json& a_look) {
+            if (tng) {
+                a_look[kTngField] = { { "size", tng->size }, { "addon", tng->addon } };
+            }
+        };
+    }
+
     void WriteTng(RE::Actor* a_actor, const std::string& a_name)
     {
         const auto tng = ReadTng(a_actor);

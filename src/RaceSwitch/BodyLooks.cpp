@@ -959,6 +959,22 @@ namespace RaceSwitch
         return out;
     }
 
+    std::vector<std::string> LookPaints(RE::FormID a_ref)
+    {
+        std::vector<std::string> out;
+        if (const auto it = g_lookBodies.find(a_ref); it != g_lookBodies.end()) {
+            for (const auto& p : it->second.paints) {
+                if (!p.skin && p.key == 9 && p.index == 0 && p.node.find("[Ovl") != std::string::npos && !p.node.starts_with("Face") &&  // 9: texture
+                    std::ranges::find(out, p.node) == out.end()) {
+                    out.push_back(p.node);
+                }
+            }
+        }
+        return out;
+    }
+
+    bool LooksHeldForSave() { return !g_held.empty(); }
+
     void NoteHairPos(RE::FormID a_ref)
     {
         if (const auto it = g_lookBodies.find(a_ref); it != g_lookBodies.end()) {

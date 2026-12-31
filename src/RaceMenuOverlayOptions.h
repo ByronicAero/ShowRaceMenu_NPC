@@ -14,6 +14,9 @@ namespace RaceMenuOverlayOptions
     // The numbers can be changed with this RaceMenu.
     bool Available();
 
+    // Main thread: RaceMenu makes a_actor's paint shapes again, all in one go. Only while Available().
+    void BuildAgain(RE::Actor* a_actor);
+
     // Any thread. As picked (or RaceMenu's own), and RaceMenu's own.
     Numbers Shown();
     Numbers Own();

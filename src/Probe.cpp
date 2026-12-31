@@ -621,6 +621,10 @@ namespace Probe
                 if (g_raceSexOpen.load() && a_method && std::strcmp(a_method, "ChangeHeadPart") == 0) {
                     const auto npc = RealMenu::Active() ? RealMenu::SessionActor() : RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton());
                     HairFit::Now(npc.get());
+                    if (RealMenu::Active()) {
+                        RealMenu::HairColourOnNewPart(npc.get());
+                    }
+                    PartColours::Now(npc.get());
                 }
             }
 
@@ -829,6 +833,7 @@ namespace Probe
                 RaceSwitch::NewRace3D(a_this);
                 HeapCheck("after AfterReset3D");
                 HairFit::Now(a_this);
+                PartColours::Now(a_this);  // the menu has put its parts on just before: new meshes, in their mod's colours until the rebuild
             }
             static inline Fn Original = nullptr;
         };
@@ -842,9 +847,12 @@ namespace Probe
             {
                 using Flag = RE::RESET_3D_FLAGS;
                 const bool head = a_this && a_this->middleHigh && a_this->middleHigh->update3DModel.any(Flag::kHead, Flag::kFace);
+                const bool body = a_this && a_this->middleHigh && a_this->middleHigh->update3DModel.any(Flag::kModel, Flag::kSkeleton);
                 Original(a_this, a_actor);
                 if (head) {
                     HairFit::Now(a_actor);
+                }
+                if (head || body) {  // a whole new body brings a new head as well
                     PartColours::Now(a_actor);
                 }
             }

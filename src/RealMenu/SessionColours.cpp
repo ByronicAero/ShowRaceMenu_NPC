@@ -779,6 +779,14 @@ namespace RealMenu
         if (a_method == "ChangeHairColorPreset" || a_method == "ChangeRace" || a_method == "ChangeSex") {
             g_heldHair.reset();
         }
+        if (a_method.starts_with("Change")) {
+            MenuTouched();
+        }
+        if (a_method == "ChangeHairColorPreset") {
+            HairPicked();
+        } else if (a_method == "ChangeRace" || a_method == "ChangeSex") {
+            HairNotPicked();
+        }
     }
 
     void FaceFollowsRace(RE::Actor* a_npc, std::string_view a_why)

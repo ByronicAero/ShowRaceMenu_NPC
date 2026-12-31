@@ -10,8 +10,8 @@ namespace RealMenu
     // kDataLoaded: menu close watcher + the pointer slots next to the exe.
     void Install();
 
-    // UI thread: the actor RaceMenu edits wears a part of the other sex where the menu's part slider a_slider belongs (UnisexSliders.cpp).
-    bool UnisexWorn(int a_slider);
+    // UI thread, before a race or sex change: the slider list lent to RaceMenu Enhancer's part picker as it was (EnhancerPicker.cpp).
+    void TakeBackPickerSliders();
 
     // Main thread: redirect the menu to a_npc and open it (Game.ShowRaceMenu). Undone when the menu closes.
     void Open(RE::Actor* a_npc);
@@ -38,6 +38,16 @@ namespace RealMenu
     // game for its 3D every frame and crashes without one.
     bool IsEditing(RE::FormID a_ref);
 
+    // Main thread: a_handle's 3D is being loaded again with its look on already (a teleport): its eyes go into their place once it is there.
+    void EyesAfterReload(RE::ActorHandle a_handle, int a_tries);
+
+    // Main thread, in a session: a head part was changed, the hair colour of now onto its mesh once that is there.
+    void HairColourOnNewPart(RE::Actor* a_npc);
+
+    // UI thread, in RaceMenu: the hair colour is the one RaceMenu's Hair Color slider gives at a_position. False: a picked one or a preset's,
+    // the slider cannot bring it back.
+    bool HairColourOnSlider(double a_position);
+
     // kPreLoadGame / kNewGame (0.4.98): default NPCs' own presets go on them again on their next 3D load.
     void OwnLooksGameLoading();
 
@@ -54,7 +64,14 @@ namespace RealMenu
 
     // 0.4.119 race / sex switch (RaceSwitch): a_actor's whole look saved with skee's own save into
     // CharGen\Exported\<a_name>.jslot; in a session her session colours go into its tintInfo. True if written.
-    bool SaveSwitchPreset(RE::Actor* a_actor, const std::string& a_name);
+    // a_colours false: without the own beard / eyebrow colours, the caller writes them (ColoursIntoLook).
+    bool SaveSwitchPreset(RE::Actor* a_actor, const std::string& a_name, bool a_colours = true);
+
+    // Any thread: the own beard / eyebrow colours of a_npc into a look.
+    void ColoursIntoLook(nlohmann::ordered_json& a_look, RE::TESNPC* a_npc);
+
+    // When RaceMenu opened last (util::NowMs).
+    std::int64_t OwnMenuOpenedAt();
 
     // a head part as it can be saved: an Erin runtime copy (ErinRace.esm|BFFxxx) -> the part it was made
     // from (null if not found); any other part as it is.

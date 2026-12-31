@@ -2585,6 +2585,18 @@ namespace Menu
                 "Works on NPCs and your own character. Hair that came with the race stays as it is.\n"
                 "Hair Positioner still works on top of it. If you moved a hair by hand before, set it back to 0.",
                 Hotkey::Option::kHairFit);
+            OptionBox("Unisex Hair",
+                "Adds the other sex's hairs to the Hair slider in RaceMenu, after the normal ones.\n"
+                "Works on NPCs and your own character. Counts the next time you open RaceMenu.",
+                Hotkey::Option::kUnisexHair);
+            OptionBox("Unisex Facial Hair",
+                "Adds the other sex's facial hair to the Facial Hair slider in RaceMenu, so women can have beards.\n"
+                "Works on NPCs and your own character. Counts the next time you open RaceMenu.",
+                Hotkey::Option::kUnisexFacialHair);
+            OptionBox("Unisex Scars",
+                "Adds the other sex's scars to the Scars slider in RaceMenu, after the normal ones.\n"
+                "Works on NPCs and your own character. Counts the next time you open RaceMenu.",
+                Hotkey::Option::kUnisexScars);
             // 0.4.279 (user: from Lazy Followers NG)
             OptionBox("Full Inventory Player",
                 "Shows everything you carry, even hidden items like skins and mod items.",

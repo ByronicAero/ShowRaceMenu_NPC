@@ -13,6 +13,7 @@
 #include "AddOns.h"
 #include "Anims.h"
 #include "BakedTint.h"
+#include "BodyLights.h"
 #include "BorrowFace.h"
 #include "GlobalLooks.h"
 #include "GlobalLooksCore.h"
@@ -794,6 +795,7 @@ namespace RealMenu
     void BakedTexturesForget();
     std::uint32_t TintBytes(const RE::NiColor& a_tint);
     void WatchBakedHair();
+    void NoteHairPicked();
     void HairOnBakedHead(RE::ActorHandle a_handle, int a_tries, bool a_reset = false);
     void BakedTexturesSnapshot(RE::Actor* a_npc);
     std::set<std::string> BakedTexturesFollow(RE::Actor* a_npc);
@@ -999,6 +1001,8 @@ namespace RealMenu
     void PartColoursAsAtOpen(RE::TESNPC* a_npc);
     void AddPartColourEntries();  // UI thread, with RaceMenu's own script sliders
     void PartColoursFrame();      // each frame of RaceMenu
+    void HairPicked();            // UI thread: the user has just picked a hair colour in RaceMenu
+    void HairNotPicked();         // UI thread: a preset or look was loaded, or race / sex changed: the hair colours sent now are not the user's
     void LogFeet(RE::Actor* a_actor, std::string_view a_when, std::string a_preset = {});  // FeetLog.cpp
     bool PartColourEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was one of ours
 
@@ -1036,11 +1040,20 @@ namespace RealMenu
 
     static_assert(sizeof(MenuRaceSliders) == 0x28);
 
-    // UnisexSliders.cpp
-    inline constexpr const char* kUnisexBeardCallback = "SRMNPC_UnisexBeard";  // the slider 'Facial Hair Unisex'
-    void AddUnisexSliders();  // UI thread, with RaceMenu's own script sliders, before AddPartColourEntries
-    void UnisexFrame();       // each frame of RaceMenu: the sliders follow the part worn (own slider, preset, undo)
-    bool UnisexEvent(const std::string& a_event, const RE::GFxValue* a_args, std::uint32_t a_count);  // true = it was one of ours
+    // RealMenu.cpp
+    void MenuJustOpened();  // UI thread, any RaceMenu
+    std::int64_t OwnMenuAge();       // any thread: ms since the player's own RaceMenu opened; -1: not open
+    void HeadFrame();       // NpcControls.cpp, each frame of RaceMenu: the head straight at first
+    void MenuTouched();     // any thread: a slider, part, colour or preset was changed in it
+
+    // EnhancerPicker.cpp
+    void LendPickerSliders();  // UI thread, after AddUnisexParts (+ TakeBackPickerSliders in RealMenu.h)
+
+    // UnisexParts.cpp
+    void UnisexOpened();    // UI thread, RaceMenu has just opened: the options as they are now count until it closes
+    void AddUnisexParts();  // UI thread, the panel was filled, before AddPartColourEntries
+    int PartSliderRow(RE::BGSHeadPart::HeadPartType a_type);  // UI thread: the panel's row of RaceMenu's slider that picks that part; -1: it has none
+    void UnisexFrame();     // each frame of RaceMenu: the sliders follow a part that was not picked in the menu (preset, undo)
     RE::BGSHeadPart* WornPart(RE::TESNPC* a_base, RE::BGSHeadPart::HeadPartType a_type);  // the main part of that type on the record, no extra piece
     bool MenuListsPart(RE::BGSHeadPart* a_part, RE::TESRace* a_race);  // MenuHooks.cpp: a_part is in the menu's list for a_race (sex aside)
 
@@ -1222,7 +1235,11 @@ namespace RealMenu
             }
             {
                 std::lock_guard lock(g_ownLookLock);
-                if (!g_ownLookFiles.contains(OwnStem(name)) || g_ownLookApplied.contains(name)) {
+                if (!g_ownLookFiles.contains(OwnStem(name))) {
+                    return RE::BSEventNotifyControl::kContinue;
+                }
+                if (g_ownLookApplied.contains(name)) {
+                    SKSE::GetTaskInterface()->AddTask([h = actor->GetHandle()]() { EyesAfterReload(h, 40); });
                     return RE::BSEventNotifyControl::kContinue;
                 }
             }
@@ -1384,8 +1401,35 @@ namespace RealMenu
             return g_lift;
         }
 
+        // The camera's whole height change now.
+        static float Offset() { return Height() + PlayerSlider(); }
+
+        // The player's own RaceMenu has just aimed its camera: at the head as it is (the Height slider in it already), or, with the height of an
+        // NPC's preset, above the feet.
+        static void PlayerAimed()
+        {
+            const auto player = RE::PlayerCharacter::GetSingleton();
+            g_aimedScale = !player || Height() != 0.0f ? 1.0f : BoneScale(player, kPlayerMenu);
+        }
+
+        // The player's own RaceMenu: what its Height slider, also one a preset moves, has changed since the camera was aimed.
+        static float PlayerSlider()
+        {
+            const auto player = RE::PlayerCharacter::GetSingleton();
+            const auto race = player ? player->GetRace() : nullptr;
+            const auto base = player ? player->GetActorBase() : nullptr;
+            if (Session() != kPlayerMenu || !race || !base) {
+                return 0.0f;
+            }
+            const float changed = BoneScale(player, kPlayerMenu) - g_aimedScale;
+            if (std::abs(changed) < 0.005f) {
+                return 0.0f;
+            }
+            return kHeadHeight * race->data.height[base->IsFemale() ? RE::SEXES::kFemale : RE::SEXES::kMale] * changed;
+        }
+
         // The height change for the session's actor, or for the player with the height of an NPC's preset (0 if none).
-        static float Offset()
+        static float Height()
         {
             const auto      session = Session();
             auto            npc = session == kPlayerMenu ? RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton()) : SessionNpc();
@@ -1425,6 +1469,7 @@ namespace RealMenu
         static inline float         g_offset = 0.0f;
         static inline std::uint32_t g_boneSession = 0;  // the session g_boneScale is from
         static inline float         g_boneScale = 1.0f;
+        static inline float         g_aimedScale = 1.0f;  // the player's Height slider as the camera was aimed
         static inline std::uint32_t g_liftSession = 0;  // the session g_lift is from
         static inline float         g_lift = 0.0f;
         static inline float         g_liftNew = 0.0f;   // seen since g_liftSince, not used yet

@@ -19,9 +19,16 @@ namespace PartColours
     // Main thread: the colours onto a_actor's meshes, or the hair's again.
     void Follow(RE::Actor* a_actor);
 
-    // Any thread: the same at once, for a head just built or given its textures (without it the colour came some frames later). Off the main
-    // thread it is done there next.
+    // Any thread: the same at once, for a head just built or given its textures (without it the colour came some frames later).
+    // The game builds heads on other threads too: there only the player's at once (bright copies of dark textures if made already), an NPC's next
+    // on the main thread.
     void Now(RE::Actor* a_actor);
+
+    // The colouring runs right inside a head build, on whichever thread that is: bright copies of textures may be used, not made.
+    bool OnlyReadyTextures();
+
+    // One at a time looks after the colours (PlainHair too). Never waited for: the check of the actors nearby comes again.
+    std::recursive_mutex& Working();
 
     // Main thread: a_geo shows a colour of its own now (not the hair's).
     bool Paints(RE::BSGeometry* a_geo);

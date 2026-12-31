@@ -246,6 +246,8 @@ namespace RealMenu
 
     StepWatchState g_stepWatch;
 
+    RE::BSTSmartPointer<RE::BShkbAnimationGraph> g_idleGraph;  // main thread: the session actor's graph that was put into the default idle
+
     constexpr float kStepLift = 3.0f;    // BOTH feet rise / fall more than this (units) in 1 s = stepping (Frida step_watch.js)
     constexpr float kStepWalk = 40.0f;   // the actor travelled more than this in 1 s = walking
     constexpr auto  kStepHold = std::chrono::milliseconds(400);  // a new state must last this long before it is logged
@@ -325,6 +327,9 @@ namespace RealMenu
         if (state == "STEPPING IN PLACE") {
             w.stepSince = now;
         }
+        if (state == "STEPPING IN PLACE" && a_actor->NotifyAnimationGraph("IdleForceDefaultState")) {
+            logger::info("RealMenu: {} steps in place - default idle on again", a_actor->GetDisplayFullName());
+        }
         w.state = state;
         w.pending.clear();
         logger::info("RealMenu: step watch - {}: {} (feet lift {:.1f} / {:.1f}, head bob {:.1f}, moved {:.1f} in 1 s; {})",
@@ -334,21 +339,46 @@ namespace RealMenu
     // The session NPC's head until the mouse aims it: straight ahead. RaceMenu sets that point only once, as it opens, and an idle
     // of the NPC's own (its mod's, in the place of the default stance) can tilt the head as well. So the point is made again and
     // again from where the eyes are now, and higher / lower against the tilt seen on the head bone. The mouse aims only after the
-    // first moment; the correction stays on then, else the head would jump.
+    // first moment; the correction stays on then, else the head would jump. The same for the player in the own RaceMenu, whose head sank
+    // as the menu's new body started its idle. Another race or sex is a first moment again: its idle tilts the head in its own way, and
+    // with the correction of the race before it looked at the sky.
     struct HeadAim
     {
         static constexpr auto  kStraight = std::chrono::milliseconds(1500);
         static constexpr float kFar = 50.0f;  // the menu's own distance from the eyes to the point
 
         // The session's menu opened less than kStraight ago.
-        static bool Settling() { return g_active && g_opened && std::chrono::steady_clock::now() - g_openedAt < kStraight; }
+        static bool Settling()
+        {
+            if (!g_active) {
+                const auto age = OwnMenuAge();
+                return age >= 0 && age < kStraight.count();
+            }
+            return g_opened && std::chrono::steady_clock::now() - g_openedAt < kStraight;
+        }
+
+        // Settling, or another race / sex was put on less than kStraight ago.
+        static bool Straight()
+        {
+            const auto changed = g_changedAt.load();
+            return Settling() || (changed && NowMs() - changed < kStraight.count());
+        }
+
+        // Whose head: the session's NPC, or the player in the own RaceMenu. False: another actor's, or no RaceMenu.
+        static bool Mine(const RE::Actor* a_actor)
+        {
+            return g_active ? g_opened && a_actor == SessionNpc().get() : OwnMenuAge() >= 0 && a_actor == RE::PlayerCharacter::GetSingleton();
+        }
+
+        // One opening of RaceMenu, to tell it from the one before.
+        static std::int64_t Which() { return g_active ? static_cast<std::int64_t>(g_session.load()) : -OwnMenuOpenedAt(); }
 
         static void Thunk(RE::AIProcess* a_process, RE::Actor* a_actor, RE::NiPoint3& a_point)
         {
-            if (g_ours || !g_active || !g_opened || g_of != g_session.load() || a_actor != SessionNpc().get()) {
+            if (g_ours || g_of != Which() || !Mine(a_actor)) {
                 return Original(a_process, a_actor, a_point);
             }
-            if (Settling()) {
+            if (Straight()) {
                 return;
             }
             if (!g_mouse.exchange(true)) {
@@ -362,20 +392,25 @@ namespace RealMenu
             Original(a_process, a_actor, point);
         }
 
-        // Main thread, every 50 ms while a session runs.
-        static void Tick(RE::Actor* a_actor)
+        // Main thread: each frame of RaceMenu. a_seconds: since the last one.
+        static void Tick(RE::Actor* a_actor, float a_seconds)
         {
-            if (g_of != g_session.load()) {
-                g_correction = 0.0f;
+            const auto base = a_actor->GetActorBase();
+            const Look look{ a_actor->GetFormID(), a_actor->GetRace() ? a_actor->GetRace()->GetFormID() : 0, base && base->IsFemale() };
+            if (g_of != Which() || g_look != look) {
+                g_changedAt = g_of == Which() ? NowMs() : 0;
+                const auto known = g_known.find(look);
+                g_correction = known != g_known.end() ? known->second : 0.0f;  // seen before: level from the start, no sliding up
                 g_tilt = 0.0f;
                 g_mouse = false;
                 g_logged = false;
-                g_of = g_session.load();
+                g_look = look;
+                g_of = Which();
             }
             const auto process = a_actor->GetActorRuntimeData().currentProcess;
             const auto root = a_actor->Get3D();
             const auto head = root ? root->GetObjectByName("NPC Head [Head]") : nullptr;
-            if (!Original || !process || !head || !g_active || !g_opened || g_mouse) {
+            if (!Original || !process || !head || !Mine(a_actor) || g_mouse) {
                 return;
             }
             // the face looks along the head bone's second axis
@@ -384,8 +419,11 @@ namespace RealMenu
                 return;
             }
             g_tilt = up;
-            g_correction = HeadTilt::Next(g_correction, up);
-            if (!g_logged && !Settling()) {
+            g_correction = HeadTilt::Next(g_correction, up, a_seconds);
+            if (std::fabs(up) <= HeadTilt::kLevel) {
+                g_known[look] = g_correction;
+            }
+            if (!g_logged && !Straight()) {
                 g_logged = true;
                 logger::info("RealMenu: {} - its head after the first moment: tilt {:.2f}, correction {:.2f}", a_actor->GetDisplayFullName(), up, g_correction.load());
             }
@@ -400,8 +438,12 @@ namespace RealMenu
         }
 
         static inline thread_local bool          g_ours = false;  // the call is Tick's
-        static inline std::atomic<std::uint32_t> g_of{ 0 };        // the session the values below are from
+        static inline std::atomic<std::int64_t> g_of{ 0 };         // the opening the values below are from (Which)
         static inline std::atomic<float>         g_correction{ 0.0f };
+        using Look = std::tuple<RE::FormID, RE::FormID, bool>;    // actor, race, woman
+        static inline Look                       g_look{};         // main thread: the one the values are for
+        static inline std::map<Look, float>      g_known;          // main thread: the correction that kept each level, for the next time
+        static inline std::atomic<std::int64_t>  g_changedAt{ 0 };  // when the race / sex changed in this opening (NowMs), 0 = not
         static inline std::atomic<float>         g_tilt{ 0.0f };   // the head's, as last seen
         static inline std::atomic<bool>          g_mouse{ false };  // the mouse has aimed it
         static inline bool                       g_logged = false;
@@ -434,12 +476,12 @@ namespace RealMenu
                 SKSE::GetTaskInterface()->AddTask([a_actor, a_session]() {
                     auto actor = a_actor.get();
                     if (actor && g_active && g_session == a_session) {
-                        HeadAim::Tick(actor.get());
                         StepWatchTick(actor.get());
                     }
                 });
             }
             SKSE::GetTaskInterface()->AddTask([a_actor]() {
+                g_idleGraph.reset();
                 auto& w = g_stepWatch;
                 if (w.state == "STEPPING IN PLACE") {
                     w.steppingSecs += std::chrono::duration<double>(std::chrono::steady_clock::now() - w.stepSince).count();
@@ -463,10 +505,36 @@ namespace RealMenu
             a_actor->IsMoving(), package ? package->GetFormID() : 0u);
     }
 
-    // RaceSexMenu rebuilds the actor's whole 3D right after it opens and at a race change: a new animation graph, so the default
-    // idle set by HoldStill is gone and the actor may walk in place. Any thread: 0.3 s after a rebuild of the held session actor
-    // its graph goes to the default idle again; its movement state is logged before, and 1 s / 3 s after.
-    void IdleAfterRebuild(RE::ActorHandle a_actor)
+    // RaceSexMenu rebuilds the actor's whole 3D right after it opens and at a race change: a new animation graph, so the default idle set
+    // by HoldStill is gone and the actor may walk in place. Main thread, each frame of a session: a new graph goes into the default idle in
+    // its first frame. Later (it was 0.3 s) the idle had begun already and started over: the body jumped at each race change, twice. A
+    // rebuild that keeps the graph is left alone.
+    void IdleOnNewGraph(RE::Actor* a_actor)
+    {
+        static std::int64_t                              since = 0;  // when the graph not taken yet was seen first
+        static const RE::BShkbAnimationGraph*            waiting = nullptr;  // compared only
+        RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+        if (a_actor != g_holdNpc.get().get() || !a_actor->GetAnimationGraphManager(manager) || !manager || manager->graphs.empty()) {
+            return;
+        }
+        const auto graph = manager->graphs[0];
+        if (!graph || graph == g_idleGraph) {
+            return;
+        }
+        if (std::exchange(waiting, graph.get()) != graph.get()) {
+            since = NowMs();
+        }
+        const bool taken = a_actor->NotifyAnimationGraph("IdleForceDefaultState");
+        if (taken || NowMs() - since > 1000) {
+            logger::info("RealMenu: {} has a new animation graph - default idle {} after {} ms", a_actor->GetDisplayFullName(), taken ? "on" : "NOT taken", NowMs() - since);
+            g_idleGraph = graph;
+            waiting = nullptr;
+        }
+    }
+
+    // Any thread, after a rebuild of the held session actor: 0.3 s later the menu's own body colour goes off again; its movement state is
+    // logged then, and 1 s / 3 s after.
+    void AfterRebuild(RE::ActorHandle a_actor)
     {
         std::thread([a_actor]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -476,10 +544,7 @@ namespace RealMenu
                     return;
                 }
                 KeepBodyFromFace(actor.get());  // the menu's own body colour gone again
-                const auto before = MoveStateText(actor.get());
-                const bool idle = actor->NotifyAnimationGraph("IdleForceDefaultState");
-                logger::info("RealMenu: {} 3D rebuilt in the menu ({}) - default idle {}", actor->GetDisplayFullName(), before,
-                    idle ? "on" : "NOT taken");
+                logger::info("RealMenu: {} 3D rebuilt in the menu ({})", actor->GetDisplayFullName(), MoveStateText(actor.get()));
             });
             for (int s : { 1, 2 }) {  // 1 s and 3 s after
                 std::this_thread::sleep_for(std::chrono::seconds(s));
@@ -494,8 +559,56 @@ namespace RealMenu
         }).detach();
     }
 
+    void HeadFrame()
+    {
+        static std::int64_t last = 0;
+        const auto          now = NowMs();
+        const auto          actor = g_active ? SessionNpc() : RE::NiPointer<RE::Actor>(RE::PlayerCharacter::GetSingleton());
+        if ((g_active ? !g_opened : OwnMenuAge() < 0) || now == last || !actor || !actor->Is3DLoaded()) {
+            return;
+        }
+        const auto passed = std::exchange(last, now);
+        if (g_active) {
+            IdleOnNewGraph(actor.get());
+        }
+        HeadAim::Tick(actor.get(), static_cast<float>(now - passed) / 1000.0f);
+    }
+
+    // The player's own RaceMenu has just opened and rebuilt the body: a new animation graph, which swayed from one stance into the next in
+    // front of the camera. Into the plain standing idle at once, as an NPC. Not with a weapon out, sneaking, sitting or riding.
+    void OwnIdleAfterRebuild()
+    {
+        std::thread([]() {
+            const auto done = std::make_shared<std::atomic<bool>>(false);
+            for (int tries = 0; tries < 3 && !done->load(); ++tries) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                SKSE::GetTaskInterface()->AddTask([done, tries]() {
+                    const auto player = RE::PlayerCharacter::GetSingleton();
+                    const auto state = player ? player->AsActorState() : nullptr;
+                    if (*done || !state || OwnMenuAge() < 0 || !player->Is3DLoaded()) {
+                        return;
+                    }
+                    if (state->IsWeaponDrawn() || state->IsSneaking() || state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal || player->IsOnMount()) {
+                        *done = true;
+                        return;
+                    }
+                    if (player->NotifyAnimationGraph("IdleForceDefaultState")) {
+                        *done = true;
+                        logger::info("RealMenu: the player's body rebuilt as RaceMenu opened - default idle on (try {})", tries + 1);
+                    }
+                });
+            }
+        }).detach();
+    }
+
     void AfterReset3D(RE::Actor* a_actor)
     {
+        if (a_actor && a_actor->IsPlayerRef()) {
+            if (const auto age = OwnMenuAge(); age >= 0 && age < 1000) {
+                OwnIdleAfterRebuild();
+                BodyLights::Opened(a_actor);
+            }
+        }
         if (g_slots && a_actor && reinterpret_cast<RE::Actor*>(g_slots[0]) == a_actor) {
             ++g_npcResets;
         }
@@ -503,7 +616,7 @@ namespace RealMenu
             WatchLiveTint();  // after her rebuild (skee puts her saved tint file back) her session colours again
         }
         if (a_actor && g_holdNpc && a_actor == g_holdNpc.get().get()) {
-            IdleAfterRebuild(a_actor->GetHandle());  // open / race change rebuilds drop the default idle
+            AfterRebuild(a_actor->GetHandle());
         }
     }
 

@@ -142,6 +142,23 @@ namespace util
         return a_text;
     }
 
+    inline bool NamesWord(std::string_view a_name, std::string_view a_word);
+
+    // a_name (a part's editor ID or mesh path) is one of Erin's: 'aaErin2SGBrows09', '...\\ErinRace\\...'.
+    inline bool NamesErin(std::string_view a_name)
+    {
+        for (std::size_t i = 0; i + 4 <= a_name.size(); ++i) {
+            const auto low = [&](std::size_t a_at) { return static_cast<char>(a_name[i + a_at] | 0x20); };
+            if (low(0) == 'e' && low(1) == 'r' && low(2) == 'i' && low(3) == 'n') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The part's name or mesh a_name says it is something else in the slot of a hair or beard: an Argonian's horns, a mask.
+    inline bool NamesNoHair(std::string_view a_name) { return NamesWord(a_name, "horn") || NamesWord(a_name, "horns") || NamesWord(a_name, "mask"); }
+
     // a_word ("nord", "darkelf"; lower case) is a word of the file name a_name, or two next to each other: "Xina_Nord_UBE 2.0",
     // "Dark Elf 3", "XinaNordUBE". Not inside a word: "orc" is not in "Sorceress".
     inline bool NamesWord(std::string_view a_name, std::string_view a_word)

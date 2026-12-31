@@ -104,8 +104,6 @@ namespace RaceSwitch
     // Skee added sculpt action a_id (a brush stroke,
     // Reset Sculpt / Mask, import) to its own undo stack - one undo step (Probe's movie Invoke hook: call('AddAction'), UI thread).
     void NoteSculptAction(int a_id);
-    // UI thread: the menu's part slider a_slider to a_place, as if moved in the panel. No undo step of its own.
-    void PickPart(double a_place, int a_slider);
     // UI thread, RaceMenu open: every face slider of the tab with RaceMenu's flag a_tab back to 0, as one undo step. How many were moved.
     int SlidersToZero(int a_tab);
 
@@ -143,6 +141,10 @@ namespace RaceSwitch
     // Main thread, before the actor gets another race outside RaceMenu: Mu Skeleton Editor's bone keys of the old one off.
     void TakeOffBoneKeys(RE::Actor* a_actor);
     std::vector<RE::FormID> NotedLookBodies();
+    // Main thread: the body, hand and feet paints ("Body [Ovl1]") the look of a_ref has. None: no look, or no paints in it.
+    std::vector<std::string> LookPaints(RE::FormID a_ref);
+    // Main thread: a save is being written, the looks' values are out of RaceMenu's data.
+    bool LooksHeldForSave();
     void NoteHairPos(RE::FormID a_ref);  // its Hair Positioner values are in the look file now
 
     // After a load: the save goes with another version of the Lazy Followers preset a_preset than the one on the drive.

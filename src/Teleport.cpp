@@ -291,7 +291,10 @@ namespace Teleport
             }
             a_chain.Then(std::move(a_move));
             if (a_blink) {
-                a_chain.Then([a_actor](Papyrus::Done d) { return Papyrus::CallMethod(a_actor, "ObjectReference", "Enable", d, false); });
+                a_chain.Then([a_actor](Papyrus::Done d) {
+                    RealMenu::EyesAfterReload(a_actor->GetHandle(), 40);
+                    return Papyrus::CallMethod(a_actor, "ObjectReference", "Enable", d, false);
+                });
             }
         }
 

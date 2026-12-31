@@ -1482,6 +1482,64 @@ namespace RaceSwitch
             }
         }
 
+        // SaveStartLook's work: only RaceMenu's own save (and an NPC's session colours) is made here. What goes into the file after it is done on
+        // another thread: reading and writing half a megabyte several times stopped the game for up to 0.2 s, and the body jumped after it.
+        void WriteStartLook(RE::Actor* a_actor, const Key& a_key, const std::string& a_name, std::string_view a_when)
+        {
+            const bool player = a_actor->IsPlayerRef();
+            const auto before = std::chrono::steady_clock::now();
+            if (!RealMenu::SaveSwitchPreset(a_actor, a_name, false)) {
+                return;
+            }
+            const auto took = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - before).count();
+            logger::info("RaceSwitch: RaceMenu's own save of the start look took {:.1f} ms, the rest is done in the background", took);
+            {
+                std::lock_guard lock(g_lock);
+                g_files.insert(a_name);
+            }
+            std::thread([key = a_key, name = a_name, when = std::string(a_when), opened = RealMenu::OwnMenuOpenedAt(), base = a_actor->GetActorBase(),
+                            tng = TngIntoLook(a_actor), hair = HairOf(a_actor), scales = ScalesOf(a_actor), positions = PositionsOf(a_actor),
+                            head = player ? RealMenu::HeadNow{} : RealMenu::HeadOf(a_actor), erin = player ? PlayerErinText() : std::string()]() mutable {
+                const auto path = std::filesystem::path("Data/SKSE/Plugins/CharGen/Exported") / PathOf(name + ".jslot");
+                bool       ok = false;
+                try {
+                    std::ifstream in(path);
+                    auto          root = in ? nlohmann::ordered_json::parse(in, nullptr, false) : nlohmann::ordered_json();
+                    in.close();
+                    if (root.is_object()) {
+                        tng(root);
+                        if (hair) {
+                            root[kHairField] = hair->rgb;
+                            root[kHairNoneField] = hair->none;
+                        }
+                        RealMenu::ColoursIntoLook(root, base);
+                        std::ofstream out(path, std::ios::trunc);
+                        out << root.dump();
+                        ok = out.good();
+                    }
+                } catch (const std::exception& e) {
+                    logger::warn("RaceSwitch: start look {} not finished - {}", name, e.what());
+                }
+                const auto tints = FileTints(name);
+                SKSE::GetTaskInterface()->AddUITask([=, scales = std::move(scales), positions = std::move(positions), head = std::move(head), erin = std::move(erin)]() mutable {
+                    const auto ui = RE::UI::GetSingleton();
+                    if (!ok || !ui || !ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME) || opened != RealMenu::OwnMenuOpenedAt()) {
+                        std::error_code ec;  // RaceMenu closed meanwhile, its other files are gone too
+                        std::filesystem::remove(path, ec);
+                        return;
+                    }
+                    std::lock_guard lock(g_lock);
+                    g_startErin[key] = std::move(erin);
+                    g_startHeads[key] = std::move(head);
+                    g_startSaved.insert(key);
+                    g_startScales[key] = std::move(scales);
+                    g_startPositions[key] = std::move(positions);
+                    logger::info("RaceSwitch: {} - its look kept for Reset race look ({}, {})", KeyText(key), when, tints);
+                });
+                LogFaceShape(key, name);
+            }).detach();
+        }
+
         // 0.4.166, UI thread: her look now kept as a_key's start look (once per menu session). a_when: log text.
         void SaveStartLook(RE::Actor* a_actor, const Key& a_key, std::string_view a_when)
         {
@@ -1492,26 +1550,7 @@ namespace RaceSwitch
                 }
             }
             const auto name = StartName(a_key);
-            if (!RealMenu::SaveSwitchPreset(a_actor, name)) {
-                return;
-            }
-            WriteTng(a_actor, name);
-            if (const auto hair = HairOf(a_actor)) {
-                WriteHair(name, *hair);
-            }
-            auto            scales = ScalesOf(a_actor);
-            auto            positions = PositionsOf(a_actor);
-            auto            head = a_actor->IsPlayerRef() ? RealMenu::HeadNow{} : RealMenu::HeadOf(a_actor);
-            auto            erin = a_actor->IsPlayerRef() ? PlayerErinText() : std::string();
-            std::lock_guard lock(g_lock);
-            g_startErin[a_key] = std::move(erin);
-            g_startHeads[a_key] = std::move(head);
-            g_startSaved.insert(a_key);
-            g_files.insert(name);
-            g_startScales[a_key] = std::move(scales);
-            g_startPositions[a_key] = std::move(positions);
-            logger::info("RaceSwitch: {} - its look kept for Reset race look ({}, {})", KeyText(a_key), a_when, FileTints(name));
-            LogFaceShape(a_key, name);
+            WriteStartLook(a_actor, a_key, name, a_when);
         }
     }
 
@@ -1883,6 +1922,7 @@ namespace RaceSwitch
         {
             static void Thunk(void* a_args)
             {
+                RealMenu::TakeBackPickerSliders();
                 RealMenu::HoldMenuCamera(4000);  // its reload's camera move keeps the zoom
                 RealMenu::KeepFaceEmpty("race change");  // UBE races start with it
                 AroundChange(Original, a_args, "race change");
@@ -1900,6 +1940,7 @@ namespace RaceSwitch
                     logger::info("RaceSwitch: sex change {} ms after a look was put back - ignored (not the user: it undid the change)", since);
                     return;
                 }
+                RealMenu::TakeBackPickerSliders();
                 RealMenu::HoldMenuCamera(4000);  // its reload's camera move keeps the zoom
                 RealMenu::KeepFaceEmpty("sex change");
                 AroundChange(Original, a_args, "sex change");

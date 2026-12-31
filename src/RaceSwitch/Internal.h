@@ -295,6 +295,8 @@ namespace RaceSwitch
 
     // RaceSwitch\TheNewGentleman.cpp
     void WriteTng(RE::Actor* a_actor, const std::string& a_name);
+    // Main thread: a_actor's TNG choices read now; what it gives writes them into a look, on any thread.
+    std::function<void(nlohmann::ordered_json&)> TngIntoLook(RE::Actor* a_actor);
     std::optional<TngLook> TngOfFile(const std::string& a_name);
     void TngPreCover(RE::Actor* a_actor);
     void TngRecheckLater(RE::ActorHandle a_actor, int a_ms, std::string a_why);

@@ -307,7 +307,8 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `SliderFiles.cpp` | RaceMenu's slider files (morphs.ini, .tri): expressions and sliders for head parts that come without them. |
 | `TintableTextures.cpp` | Bright copies of black textures, so lashes can take a color. |
 | `TriReader.cpp` | Expressions read the .tri file a head part already talks with, for parts no RaceMenu add-on has files for. |
-| `UnisexSliders.cpp` | Hair Unisex, Facial Hair Unisex and Scars Unisex in RaceMenu: the parts of the other sex. |
+| `EnhancerPicker.cpp` | RaceMenu Enhancer's part picker on an NPC of the other sex than you: with pictures. |
+| `UnisexParts.cpp` | Unisex Hair, Unisex Facial Hair and Unisex Scars: the parts of the other sex in RaceMenu's own sliders. |
 | `ExpressionReset.cpp` | Reset Expressions at the top of RaceMenu's Expressions tab: every expression back to 0. |
 | `TintRenders.cpp` | Drawing the face colours: the NPC's own face texture, the texture held after Done, the player's face kept as it was. |
 
@@ -378,14 +379,15 @@ top what it's for. I run those checks with every build.
 | A beard and eyebrows in a colour of their own | `src/PartColours.cpp` |
 | A hair color on hair that takes none by itself | `src/PlainHair.cpp` |
 | Dynamic Head Hair: normal hairs on heads of another size | `src/HairFit.cpp`, `include/HairShell.h` |
-| Hairs, beards and scars of the other sex | `src/RealMenu/UnisexSliders.cpp`, `src/RealMenu/MenuHooks.cpp` (`PartValidRace`) |
+| Hairs, beards and scars of the other sex | `src/RealMenu/UnisexParts.cpp`, `src/RealMenu/MenuHooks.cpp` (`PartValidRace`) |
 | Heads that share the same parts (Redguarddiaspora) | `src/RealMenu/FittedParts.cpp`, `src/RealMenu/BakedParts.cpp` (`FittedPart`), `src/RealMenu/SliderFiles.cpp` (`GiveFittedHeadSliders`) |
-| Light on the body while you move Weight | `src/BodyLights.cpp` |
+| Light on the body while you move Weight and as your own RaceMenu opens, RaceMenu's light on an NPC | `src/BodyLights.cpp` |
 | How many paint slots RaceMenu has | `src/RaceMenuOverlayOptions.cpp`, `include/RaceMenuOverlayOptionsCore.h` |
 | No freeze while RaceMenu puts its sliders on a face | `src/FaceShading.cpp` |
 | Custom races in the Race tab | `src/RaceList.cpp` |
 | Expressions for custom races | `src/RealMenu/SliderFiles.cpp` (`GiveOwnFacesMorphs`, `GiveRacesExpressions`) |
 | NPCs that turned invisible after RaceMenu | `src/FacePaints.cpp` |
+| Body paints gone after an area change | `src/PaintsAfterLoad.cpp` |
 | Which plugin changed an NPC's look | `src/PluginLooks.cpp` |
 | Working out a preset's race and sex | `src/RealMenu/PresetRace.cpp` (`PresetNeedsSwitch`) |
 | Keeping edits out of your save | `src/RealMenu/LooksAndSaves.cpp` (`LooksOutOfSave`), `src/GlobalLooks.cpp` |

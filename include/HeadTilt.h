@@ -12,16 +12,20 @@ namespace HeadTilt
     constexpr float kOtherPose = 0.9f;   // tilted more than this: lying, bending... - not a standing idle, left alone
     constexpr float kLevel = 0.12f;      // tilted less than this counts as level
 
-    // The aim's next correction, 20 times a second: a small step against the tilt seen now (the head follows its aim slowly).
-    inline float Next(float a_correction, float a_tilt)
+    constexpr float kStep = 0.05f;       // the time one full step stands for, in seconds
+
+    // The aim's next correction, a_seconds after the last one: a small step against the tilt seen now (the head follows its aim slowly).
+    // Called each frame it glides; 20 times a second the head was seen to move in jerks.
+    inline float Next(float a_correction, float a_tilt, float a_seconds = kStep)
     {
+        const float part = std::clamp(a_seconds / kStep, 0.0f, 1.0f);
         if (std::fabs(a_tilt) > kOtherPose) {
-            return a_correction * 0.9f;
+            return a_correction * (1.0f - 0.1f * part);
         }
         if (std::fabs(a_tilt) < 0.02f) {
             return a_correction;
         }
-        return std::clamp(a_correction - 0.08f * a_tilt, -kReach, kReach);
+        return std::clamp(a_correction - 0.08f * part * a_tilt, -kReach, kReach);
     }
 
     // The part of it that stays on while the head follows the mouse: none if it did not help (this idle takes no aim).

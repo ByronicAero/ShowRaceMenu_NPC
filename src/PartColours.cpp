@@ -30,7 +30,9 @@ namespace PartColours
         };
         std::unordered_map<const RE::BSGeometry*, Painted> g_painted;  // compared only, never used
         std::unordered_set<RE::FormID>                     g_touched;  // actors with such meshes
-        std::atomic<DWORD>                                 g_mainThread{ 0 };  // set once by Start
+        std::atomic<DWORD>                                 g_mainThread{ 0 };  // the one SKSE runs tasks on, noted by them (not the one that tells of the loaded data)
+        thread_local bool                                  g_inBuild = false;  // OnlyReadyTextures
+        std::recursive_mutex                               g_working;          // guards g_painted, g_touched and PlainHair's own
 
         // The hair colour on a_npc's record.
         std::optional<std::uint32_t> HairOf(RE::TESNPC* a_npc)
@@ -77,6 +79,42 @@ namespace PartColours
                 }
             }
             return out;
+        }
+
+        // The meshes that belong to a_npc's hair: what its hair parts bring.
+        std::set<std::string> HairMeshes(RE::TESNPC* a_npc)
+        {
+            std::set<std::string> out;
+            for (std::int8_t i = 0; a_npc->headParts && i < a_npc->numHeadParts; ++i) {
+                const auto part = a_npc->headParts[i];
+                if (!part || part->type.get() != RE::BGSHeadPart::HeadPartType::kHair) {
+                    continue;
+                }
+                for (const auto extra : part->extraParts) {
+                    if (extra && !extra->formEditorID.empty()) {
+                        out.emplace(extra->formEditorID.c_str());
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Main thread: is a mesh of that name a facial hair (false) or eyebrow (true) part? None: neither. For meshes on the head whose part is
+        // not on the record: with a ruff of the bird races, which brings a second facial hair part, RaceMenu leaves only that one on it.
+        std::optional<bool> KindByName(const char* a_name)
+        {
+            static const auto kinds = []() {
+                std::unordered_map<std::string, bool> out;
+                for (const auto part : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSHeadPart>()) {
+                    const bool brows = part && part->type.get() == RE::BGSHeadPart::HeadPartType::kEyebrows;
+                    if (part && !part->formEditorID.empty() && (brows || IsFacialHair(part))) {
+                        out.emplace(part->formEditorID.c_str(), brows);
+                    }
+                }
+                return out;
+            }();
+            const auto it = kinds.find(a_name);
+            return it != kinds.end() ? std::optional(it->second) : std::nullopt;
         }
 
         // The names of a_npc's eyebrow meshes.
@@ -129,8 +167,13 @@ namespace PartColours
         g_colours.clear();
     }
 
+    bool OnlyReadyTextures() { return g_inBuild; }
+
+    std::recursive_mutex& Working() { return g_working; }
+
     bool Paints(RE::BSGeometry* a_geo)
     {
+        const std::lock_guard lock(g_working);
         const auto it = g_painted.find(a_geo);
         const auto prop = it != g_painted.end() ? a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get() : nullptr;
         const auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
@@ -139,6 +182,10 @@ namespace PartColours
 
     void Follow(RE::Actor* a_actor)
     {
+        const std::unique_lock working(g_working, std::try_to_lock);
+        if (!working) {
+            return;
+        }
         const auto base = a_actor && a_actor->Is3DLoaded() ? a_actor->GetActorBase() : nullptr;
         const auto colours = Of(base);
         // An NPC's eyebrows are to follow a picked hair colour, also those whose texture is too dark to show one by itself
@@ -152,11 +199,17 @@ namespace PartColours
         }
         using Hair = RE::BSLightingShaderMaterialHairTint;
         const auto hair = HairOf(base);
-        const auto meshes = Meshes(base, colours);
+        auto       meshes = Meshes(base, colours);
+        const auto ofHair = HairMeshes(base);
         const auto brows = browsFollow ? BrowMeshes(base) : std::set<std::string>{};
         bool       painted = false;
         RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
-            const auto mesh = a_geo->name.c_str() ? meshes.find(a_geo->name.c_str()) : meshes.end();
+            auto mesh = a_geo->name.c_str() ? meshes.find(a_geo->name.c_str()) : meshes.end();
+            if (mesh == meshes.end() && a_geo->name.c_str() && !ofHair.contains(a_geo->name.c_str())) {
+                if (const auto isBrows = KindByName(a_geo->name.c_str())) {
+                    mesh = meshes.emplace(a_geo->name.c_str(), *isBrows ? colours.brows : colours.beard).first;
+                }
+            }
             const auto it = g_painted.find(a_geo);
             if (mesh == meshes.end() && it == g_painted.end()) {
                 return RE::BSVisit::BSVisitControl::kContinue;
@@ -184,7 +237,9 @@ namespace PartColours
             }
             if (!own) {
                 if (ours) {  // the hair's colour again
-                    static_cast<Hair*>(mat)->tintColor = hair && hair != it->second.hair ? Tint(*hair) : it->second.before;
+                    // A picked hair colour, not the tint from before: a part just changed had the colour of the hair before then
+                    const bool picked = hair && (hair != it->second.hair || a_actor->IsPlayerRef() || RealMenu::HairColourPicked(base));
+                    static_cast<Hair*>(mat)->tintColor = picked ? Tint(*hair) : it->second.before;
                     mat->diffuseTexture = it->second.texture;
                     g_painted.erase(it);
                 }
@@ -248,23 +303,31 @@ namespace PartColours
         if (!a_actor || !g_mainThread) {
             return;
         }
-        if (GetCurrentThreadId() == g_mainThread) {
-            Follow(a_actor);
-        } else {
-            SKSE::GetTaskInterface()->AddTask([handle = a_actor->GetHandle()]() { Follow(handle.get().get()); });
+        // hair, lashes and eyebrows without a hair's shader too: a new head showed them as their mod made them for a frame or two
+        const auto both = [](RE::Actor* a_of) {
+            Follow(a_of);
+            PlainHair::Now(a_of);
+        };
+        if (a_actor->IsPlayerRef() || GetCurrentThreadId() == g_mainThread) {  // an NPC needs the kept looks, which only the main thread may read
+            g_inBuild = true;
+            both(a_actor);
+            g_inBuild = false;
         }
+        SKSE::GetTaskInterface()->AddTask([handle = a_actor->GetHandle(), both]() { both(handle.get().get()); });  // with new bright copies
     }
 
     void Start()
     {
-        g_mainThread = GetCurrentThreadId();  // all data loaded: told on the main thread
-        std::thread([]() {
+        std::thread([told = GetCurrentThreadId()]() {
             auto waiting = std::make_shared<std::atomic<bool>>(false);
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 if (!waiting->exchange(true)) {  // never more than one in the queue
-                    SKSE::GetTaskInterface()->AddTask([waiting]() {
+                    SKSE::GetTaskInterface()->AddTask([waiting, told]() {
                         *waiting = false;
+                        if (const auto thread = GetCurrentThreadId(); g_mainThread.exchange(thread) == 0) {
+                            logger::info("PartColours: tasks run on thread {}, the loaded data was told on {}", thread, told);
+                        }
                         const Upkeep::Run run;
                         Follow(RE::PlayerCharacter::GetSingleton());
                         if (const auto lists = RE::ProcessLists::GetSingleton()) {

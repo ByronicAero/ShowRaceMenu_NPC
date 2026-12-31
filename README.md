@@ -152,7 +152,7 @@ made. Presets you saved yourself are kept. It can't be undone, so save a look as
 
 Reset Player gives your own character the look from before the last preset or race change.
 
-Options (Dynamic Head Hair starts on, the others start off):
+Options (Dynamic Head Hair and the three Unisex options start on, the others start off):
 
 - Confirm Presets and Sculpts: asks before loading a preset or importing a head, and before a save or export replaces a file
 - Auto Correct Apply Preset: loading a preset on an NPC or yourself first switches to the preset's race and sex.
@@ -162,6 +162,7 @@ Options (Dynamic Head Hair starts on, the others start off):
   character stays off after a load. Your edits are kept. Use it if the game keeps crashing right after loading a save, to
   check if a saved look is the cause. NPCs you edited can't be edited again until it's off.
 - Dynamic Head Hair: normal hairs fit custom races with a bigger or smaller head, like Frieren
+- Unisex Hair, Unisex Facial Hair, Unisex Scars: the other sex's parts in RaceMenu's Hair, Facial Hair and Scars sliders
 - Logging: writes extra detail to the log. Turn it on before you report a problem.
 - Tab Search Symbol: the symbol that takes you to a tab in RaceMenu's search, ! by default. Pick any symbol you like. Clear
   turns it off, Reset puts ! back
@@ -232,9 +233,9 @@ And while RaceMenu is open (on you or an NPC). They do nothing while a text box 
   changed. RaceMenu's own number is the lowest. More slots can cost FPS, and if you go lower again, paints in the missing
   slots are hidden until you go back up.
 - Reset Expressions, at the top of the Expressions tab, sets every expression back to 0. RaceMenu Undo brings them back.
-- Hair Unisex, Facial Hair Unisex and Scars Unisex, right below Hair, Facial Hair and Scars in RaceMenu, hold the parts made for
-  the other sex, so a woman can have a beard. 0 means none and brings back the part you had before. One only shows up if the other
-  sex has parts for that race.
+- Unisex Hair, Unisex Facial Hair and Unisex Scars in Options put the parts made for the other sex into RaceMenu's own Hair,
+  Facial Hair and Scars sliders, after the normal ones, so a woman can have a beard. They work with RaceMenu's Choose Part and
+  RaceMenu Enhancer's part picker too. Changing one counts the next time you open RaceMenu.
 - The NPC doesn't blink while you edit it.
 - NPC replacers keep their face, skin, colours and textures (I tested Northbourne NPCs, Bijin NPCs SE, Women of
   Skyrim Refined, Chooey's Choice Eudora and Nyrified Riverwood Delphine). Parts that only exist inside a replacer's baked head get pulled out of it,
@@ -269,7 +270,7 @@ These are about RaceMenu itself, so they work on your own character too, not onl
 - Undo and Redo, up to 100 steps, with hotkeys.
 - Facial Hair Color and Brow Color.
 - Paint Slots: more room for paints and tattoos, without a restart.
-- Hair, Facial Hair and Scars Unisex: three sliders with the parts made for the other sex, like a beard for a woman.
+- Parts made for the other sex in the Hair, Facial Hair and Scars sliders, like a beard for a woman.
 - Reset Expressions: one slider that sets every expression back to 0.
 - Each race and sex keeps its look while RaceMenu is open, so you can switch away and come back.
 - A question before you load a preset or save over one, if you turn on Confirm Presets and Sculpts.

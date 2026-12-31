@@ -439,12 +439,13 @@ namespace RealMenu
                 NoteHairCall("ChangeHairColorPreset");  // picked by the user: no longer held
             }
             if (event.starts_with("RSM_") && event.find("Change") != std::string::npos) {
+                MenuTouched();
                 RaceSwitch::NoteUndoEdit(event);  // script sliders, makeup, paints, hair colour (player + NPC)
             }
             if (event == "RSM_Initialized" || event == "RSM_Reinitialized") {
                 SKSE::GetTaskInterface()->AddUITask([]() {  // once this call is through
                     AddHornsSlider();
-                    AddUnisexSliders();
+                    AddUnisexParts();
                     AddPartColourEntries();
                     AddPaintSlotSliders();
                     NameOwnExpressions();
@@ -457,7 +458,7 @@ namespace RealMenu
             if (PaintSlotEvent(event, a_params.args, a_params.argCount)) {
                 return;  // the slot sliders of the paint tabs
             }
-            if (ExpressionResetEvent(event, a_params.args, a_params.argCount) || UnisexEvent(event, a_params.args, a_params.argCount)) {
+            if (ExpressionResetEvent(event, a_params.args, a_params.argCount)) {
                 return;
             }
             const bool horns = event == "RSM_SliderChange" && a_params.argCount >= 3 && a_params.args[1].IsString() && a_params.args[2].IsNumber() &&
@@ -1021,6 +1022,8 @@ namespace RealMenu
     // opens), and CharGen.LoadPreset (0.4.58).
     void InstallModEventFilter()
     {
+        MenuJustOpened();
+        UnisexOpened();
         g_listFixTries = 300;
         g_searchTries = 300;
         auto         menu = RE::UI::GetSingleton()->GetMenu(RE::RaceSexMenu::MENU_NAME);

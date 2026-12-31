@@ -240,6 +240,100 @@ namespace RealMenu
         return !was || was->color.red != form->color.red || was->color.green != form->color.green || was->color.blue != form->color.blue;
     }
 
+    std::uint32_t g_hairPickedIn = 0;  // main thread: the session in which the NPC's hair colour was a picked one at some time
+
+    // Main thread, each frame of a session's menu.
+    void NoteHairPicked()
+    {
+        const auto npc = SessionNpc();
+        const auto base = npc ? npc->GetActorBase() : nullptr;
+        if (base && HairColourPicked(base)) {
+            g_hairPickedIn = g_session.load();
+        }
+    }
+
+    // The first mesh of a_npc's hair (its hairline and other extra pieces too) that shows another colour than a_want: name + colour. None: all right.
+    std::optional<std::pair<std::string, std::uint32_t>> HairMeshOffColour(RE::Actor* a_npc, const RE::Color& a_want)
+    {
+        const auto base = a_npc->GetActorBase();
+        const auto node = a_npc->GetFaceNode();
+        const auto hair = base ? WornPart(base, RE::BGSHeadPart::HeadPartType::kHair) : nullptr;
+        if (!node || !hair) {
+            return std::nullopt;
+        }
+        std::set<std::string> names{ hair->GetFormEditorID() };
+        for (const auto extra : hair->extraParts) {
+            if (extra) {
+                names.insert(extra->GetFormEditorID());
+            }
+        }
+        std::optional<std::pair<std::string, std::uint32_t>> out;
+        RE::BSVisit::TraverseScenegraphGeometries(node, [&](RE::BSGeometry* a_geo) {
+            const auto prop = a_geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
+            const auto shader = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
+            const auto mat = shader ? static_cast<RE::BSLightingShaderMaterialBase*>(shader->material) : nullptr;
+            const char* name = a_geo->name.c_str();
+            if (!mat || !name || mat->GetFeature() != RE::BSShaderMaterial::Feature::kHairTint || !names.contains(name) || PartColours::Paints(a_geo)) {
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            const auto& c = static_cast<RE::BSLightingShaderMaterialHairTint*>(mat)->tintColor;
+            const auto  half = [](float a_v) { return static_cast<int>(std::clamp(a_v * 255.0f / 2.0f + 0.5f, 0.0f, 255.0f)); };  // drawn at twice its value
+            const int   r = half(c.red), g = half(c.green), b = half(c.blue);
+            if (std::abs(r - a_want.red) <= 3 && std::abs(g - a_want.green) <= 3 && std::abs(b - a_want.blue) <= 3) {
+                return RE::BSVisit::BSVisitControl::kContinue;
+            }
+            out = { name, static_cast<std::uint32_t>(r << 16 | g << 8 | b) };
+            return RE::BSVisit::BSVisitControl::kStop;
+        });
+        return out;
+    }
+
+    // Main thread, in a session: a part of the head was changed. The new mesh is on some frames later, and the game can give it a hair colour
+    // from before (Undo, a colour picked since RaceMenu opened): looked at for a second, the colour of now goes on it.
+    // Three times at most (a hair that never takes it).
+    void HairColourOnNewPart(RE::Actor* a_npc)
+    {
+        struct Watch
+        {
+            RE::ActorHandle of;
+            std::int64_t    until = 0;
+            int             tries = 0;
+            bool            running = false;
+        };
+        static Watch watch;
+        if (!a_npc) {
+            return;
+        }
+        watch.of = a_npc->GetHandle();
+        watch.until = NowMs() + 1000;
+        watch.tries = 3;
+        if (std::exchange(watch.running, true)) {
+            return;
+        }
+        static std::function<void()> look;
+        look = []() {
+            const auto npc = watch.of.get();
+            const auto base = npc && npc->Is3DLoaded() ? npc->GetActorBase() : nullptr;
+            const auto form = base && base->headRelatedData ? base->headRelatedData->hairColor : nullptr;
+            if (!g_active || !npc || NowMs() > watch.until || watch.tries <= 0) {
+                watch.running = false;
+                return;
+            }
+            if (form && g_hairPickedIn == g_session.load()) {
+                const auto& want = form->color;
+                if (const auto off = HairMeshOffColour(npc.get(), want)) {
+                    --watch.tries;
+                    logger::info("RealMenu: {} - its new hair shows {:06X} on {}, its hair colour {:02X}{:02X}{:02X} goes on", npc->GetDisplayFullName(), off->second,
+                        off->first, want.red, want.green, want.blue);
+                    npc->UpdateHairColor();
+                    PartTexturesFollow(npc.get());  // eyebrows with textures of their own are pale after it
+                }
+            }
+            ShapeLater(8, []() { look(); });
+        };
+        SKSE::GetTaskInterface()->AddTask([]() { look(); });
+    }
+
     // Main thread, for half a second after a baked FaceGen head went on: that head shows the hair colour of its file, so a picked one
     // was gone after Done and after a load. The picked colour goes on it; without one the file's own, because the game reuses the
     // material of the head before, painted already. a_reset: after Reset NPC, the game itself put its own head on.

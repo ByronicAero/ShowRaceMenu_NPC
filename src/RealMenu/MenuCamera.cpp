@@ -15,7 +15,10 @@ namespace RealMenu
             MenuCameraHeight::g_byEyes = true;
             MenuCameraHeight::SetSide({});
             MenuCameraHeight::g_eyes.reset();
-            if (!result || MenuCameraHeight::Offset() == 0.0f) {
+            if (!g_active.load()) {
+                MenuCameraHeight::PlayerAimed();
+            }
+            if (!result || MenuCameraHeight::Height() == 0.0f) {
                 if (result && !g_active.load()) {
                     MenuCameraHeight::g_eyes = RE::NiPoint3(result[0], result[1], result[2]);
                 }
@@ -121,10 +124,11 @@ namespace RealMenu
     // The player's own RaceMenu opened in first person. The menu makes its camera spots from the first person body's place; Improved
     // Camera has that body about 27 units behind the player and puts it back only after that, so the close spot was in the face: the
     // spots are made again. And the game aims above the player's place then, in third person at the head's look-at bone: g_side is the way
-    // from the one to the other. Followed for the first two seconds (the body is rebuilt as the menu opens), then left alone, so an idle
-    // does not move the camera. Opened in third person the aim is at the eyes, where an idle has them at that moment (leaning to a side):
-    // the menu stands the player straight, and the face was left or right of the middle. Followed the same way, but gliding (EaseSide):
-    // the camera is on its way to the face then, and each step of the body was a jump of the picture.
+    // from the one to the other. There at once with the first head seen, then followed. Opened in third person the aim is at the eyes, where an
+    // idle has them at that moment (leaning to a side):
+    // the menu stands the player straight, and the face was left or right of the middle. Both ways are followed gliding (EaseSide), as the
+    // body is rebuilt meanwhile, and only while the camera is on its way to the face (about 1.1 s): after that each sway of the idle moved the
+    // picture in jerks.
     void AimAtShownHead()
     {
         using Camera = MenuCameraHeight;
@@ -133,6 +137,8 @@ namespace RealMenu
         static RE::NiPoint3      aim{};
         static bool              watch = false;
         static bool              logged = false;
+        static bool              placed = false;  // first person: at the first head seen
+        constexpr auto           kOnItsWay = std::chrono::milliseconds(800);  // the glide's end still falls into the camera's own move
         if (g_active.load()) {
             Camera::g_opening = true;  // the player's next own menu is a new one
             Camera::g_byEyes = false;
@@ -153,8 +159,11 @@ namespace RealMenu
             Camera::g_opening = false;
             Camera::SetSide({});
             Camera::g_newSpots = {};
+            if (!Camera::g_byEyes) {
+                Camera::PlayerAimed();
+            }
             watch = Camera::g_byEyes ? Camera::g_eyes.has_value() : camera && camera->IsInFirstPerson() && root;
-            logged = false;
+            logged = placed = false;
             opened = Clock::now();
             if (watch && !Camera::g_byEyes) {
                 MakeSpotsAgain();
@@ -169,12 +178,12 @@ namespace RealMenu
             std::array<float, 4> now{};
             const auto           eyes = Camera::g_eyes && MenuCameraEyes::Original ? MenuCameraEyes::Original(player, now.data()) : nullptr;
             const auto           way = eyes ? RE::NiPoint3(eyes[0], eyes[1], eyes[2]) - *Camera::g_eyes : RE::NiPoint3{};
-            if (std::isfinite(way.x + way.y + way.z) && way.Length() < 60.0f && way.GetDistance(Camera::g_sideGoal) > 0.5f) {
+            if (Clock::now() - opened < kOnItsWay && std::isfinite(way.x + way.y + way.z) && way.Length() < 60.0f) {
                 Camera::g_sideGoal = way;
             }
             if (Clock::now() - opened > std::chrono::seconds(2)) {
-                logger::info("RealMenu: the player's RaceMenu opened in third person - its eyes moved {:.1f} / {:.1f} / {:.1f} since, camera moved by that",
-                    Camera::g_sideGoal.x, Camera::g_sideGoal.y, Camera::g_sideGoal.z);
+                logger::info("RealMenu: the player's RaceMenu opened in third person - camera moved by {:.1f} / {:.1f} / {:.1f} on its way to the face, the eyes are at {:.1f} / {:.1f} / {:.1f} now",
+                    Camera::g_sideGoal.x, Camera::g_sideGoal.y, Camera::g_sideGoal.z, way.x, way.y, way.z);
                 watch = false;
             }
             return;
@@ -187,21 +196,26 @@ namespace RealMenu
         };
         auto head = bone(RE::BGSBodyPartDefs::LIMB_ENUM::kLookAt);
         head = head ? head : bone(RE::BGSBodyPartDefs::LIMB_ENUM::kHead);
+        RE::NiPoint3 way{};
         if (head) {
-            auto way = head->world.translate - aim;
-            if (Camera::Offset() != 0.0f) {
+            way = head->world.translate - aim;
+            if (Camera::Height() != 0.0f) {
                 way.z = 0.0f;  // the height is made from the feet then, in third person too
             }
-            if (std::isfinite(way.x + way.y + way.z) && way.Length() < 150.0f && way.GetDistance(Camera::g_side) > 1.0f) {
-                Camera::SetSide(way);
+            if (std::isfinite(way.x + way.y + way.z) && way.Length() < 150.0f) {
+                if (!std::exchange(placed, true)) {
+                    Camera::SetSide(way);
+                } else if (Clock::now() - opened < kOnItsWay) {
+                    Camera::g_sideGoal = way;
+                }
             }
         }
         const bool over = Clock::now() - opened > std::chrono::seconds(2);
         if (!logged || over) {
             const auto& feet = body ? body->world.translate : aim;
-            logger::info("RealMenu: the player's RaceMenu {} - head bone '{}', its place from the game's aim {:.1f} / {:.1f} / {:.1f}, the body's {:.1f} / {:.1f}, camera moved by that",
-                over ? "2 s open" : "opened in first person", head ? head->name.c_str() : "not found", Camera::g_side.x, Camera::g_side.y, Camera::g_side.z,
-                feet.x - aim.x, feet.y - aim.y);
+            logger::info("RealMenu: the player's RaceMenu {} - head bone '{}', its place from the game's aim {:.1f} / {:.1f} / {:.1f}, the body's {:.1f} / {:.1f}, camera moved by {:.1f} / {:.1f} / {:.1f}",
+                over ? "2 s open" : "opened in first person", head ? head->name.c_str() : "not found", way.x, way.y, way.z, feet.x - aim.x, feet.y - aim.y,
+                Camera::g_sideGoal.x, Camera::g_sideGoal.y, Camera::g_sideGoal.z);
             logged = true;
         }
         if (over) {
@@ -229,16 +243,76 @@ namespace RealMenu
         Camera::g_side = { x.at, y.at, z.at };
     }
 
+    // 1.5.97: the offset that is in the camera's move, and a move asked for that has it already.
+    struct SeMove
+    {
+        using Spot = std::array<float, 7>;  // xyz + rotation
+
+        std::uint32_t madeIn = 0;
+        RE::NiPoint3  applied{};
+        RE::NiPoint3  lastFrom{};
+        RE::NiPoint3  lastTo{};
+        Spot          from{};  // the asked one's points
+        Spot          to{};
+        RE::NiPoint3  offset{};  // in them
+        bool          asked = false;   // not under way yet
+        bool          askedStart = false;  // it begins where the camera was as the menu opened
+        std::uint32_t openIn = 0;      // the NPC session whose opening is looked at, and since when
+        std::int64_t  openedAt = 0;
+        bool          opening = false;  // its move from there to the face has not begun
+        std::int64_t  served = 0;      // the race / sex change (g_cameraHoldUntil) whose move has been asked for
+    };
+    SeMove g_seMove;  // main thread
+
+    // 1.5.97: where the camera was as the menu opened (xyz + rotation). No point of the menu's: it never gets the offset.
+    const std::byte* SeStartSpot() { return reinterpret_cast<const std::byte*>(Addr::Here(0x2F4E7D8)); }
+
+    // 1.5.97, after each AdvanceMovie: a move asked for gets the offset before the game starts it, in points of our own (the game copies from
+    // where the two pointers show). Put on once the move is under way, the camera stood without it for a frame: a jump at each race change
+    // of an NPC of another height than its race. The from point is where the camera is now, offset included.
+    void OffsetAskedMove(void*& a_from, void*& a_to)
+    {
+        auto& m = g_seMove;
+        if (!Addr::IsSE() || !a_from || !a_to || a_from == m.from.data() || a_to == m.to.data()) {
+            return;
+        }
+        if (m.opening && MenuCameraHeight::Session() == m.openIn && a_from != SeStartSpot()) {
+            // The sliders are filled: the menu asks for a move without time to its spot, and for the real one from where the camera is some frames
+            // later. The camera stood at that spot in between.
+            a_from = a_to = nullptr;
+            logger::info("RealMenu: 1.5.97 - the menu's jump to its camera spot before the move to the NPC left out");
+            return;
+        }
+        auto offset = MenuCameraHeight::g_side;
+        offset.z += MenuCameraHeight::Offset();
+        const auto from = static_cast<const std::byte*>(a_from);
+        const auto to = static_cast<const std::byte*>(a_to);
+        std::memcpy(m.from.data(), from, sizeof(SeMove::Spot));
+        std::memcpy(m.to.data(), to, sizeof(SeMove::Spot));
+        const auto add = [&](SeMove::Spot& a_spot) {
+            a_spot[0] += offset.x;
+            a_spot[1] += offset.y;
+            a_spot[2] += offset.z;
+        };
+        m.askedStart = from == SeStartSpot();
+        if (!m.askedStart && from != to + 0x20 && from != to + 0x40) {  // one of the menu's fixed spots: 'now' lies right behind them
+            add(m.from);
+        }
+        add(m.to);
+        m.offset = offset;
+        m.asked = true;
+        m.served = g_cameraHoldUntil.load();
+        a_from = m.from.data();
+        a_to = m.to.data();
+    }
+
     // Before each AdvanceMovie: the camera kept at the right height and on the head shown. 1.5.97 has no place function to hook - each
     // frame the camera goes between the move's from point (2F4E804) and to point (2F4E820): both get the offset once
     // per new move (a changed value = a new move). An offset that changed later (a preset's height): the move's last step
     // is asked for once more, so the camera is placed again.
     void FollowCameraHeight()
     {
-        static std::uint32_t madeIn = 0;
-        static RE::NiPoint3  applied{};
-        static RE::NiPoint3  lastFrom{};
-        static RE::NiPoint3  lastTo{};
+        auto& [madeIn, applied, lastFrom, lastTo, askedFrom, askedTo, askedOffset, asked, askedStart, openIn, openedAt, opening, served] = g_seMove;
         AimAtShownHead();
         EaseSide();
         auto move = MenuCameraHeight::Move();
@@ -251,6 +325,7 @@ namespace RealMenu
         offset.z += MenuCameraHeight::Offset();
         if (session == MenuCameraHeight::kPlayerMenu && offset == none && (madeIn != session || applied == none)) {
             madeIn = session;  // the player's normal height: the camera is the game's
+            asked = false;
             applied = lastFrom = lastTo = none;
             return;
         }
@@ -265,14 +340,51 @@ namespace RealMenu
         }
         auto from = reinterpret_cast<RE::NiPoint3*>(move + 0x4);
         auto to = reinterpret_cast<RE::NiPoint3*>(move + 0x20);
+        const bool npcMenu = session != MenuCameraHeight::kPlayerMenu;
+        if (npcMenu && openIn != session) {
+            openIn = session;
+            openedAt = NowMs();
+            opening = true;
+            asked = false;  // one from a menu closed since is gone
+        }
+        const bool fromStart = std::memcmp(from, SeStartSpot(), sizeof(RE::NiPoint3)) == 0;
+        if (npcMenu && opening) {
+            // Until its move to the face begins, the menu puts the camera on its close spot, and the block can still have the last menu's
+            // move: neither is shown, the camera stays where it was.
+            if (!fromStart && NowMs() - openedAt < 3000) {
+                *over = 1;
+                return;
+            }
+            opening = false;
+            asked = asked && askedStart;  // one before it, for the close spot, is done with
+            logger::info("RealMenu: 1.5.97 - the camera's move to the NPC began {} ms after the menu opened{}", NowMs() - openedAt,
+                fromStart ? "" : " (its start was not seen)");
+        }
+        if (asked) {
+            if (std::memcmp(from, askedFrom.data(), sizeof(RE::NiPoint3)) != 0 || std::memcmp(to, askedTo.data(), sizeof(RE::NiPoint3)) != 0) {
+                return;  // the game starts it in one of the next frames
+            }
+            asked = false;
+            madeIn = session;
+            applied = askedOffset;
+            lastFrom = *from;
+            lastTo = *to;
+        }
+        if (const auto change = g_cameraHoldUntil.load(); madeIn == session && change != served && NowMs() < change && *from == lastFrom && *to == lastTo) {
+            return;  // a race / sex change: the new height comes with its own move, the old body is still shown
+        }
         if (madeIn == session && *from == lastFrom && *to == lastTo) {
             if (offset == applied) {
                 return;  // this move has its offset already
             }
-            *from += offset - applied;
+            if (!fromStart) {
+                *from += offset - applied;
+            }
             *to += offset - applied;
         } else {
-            *from += offset;
+            if (!fromStart) {
+                *from += offset;
+            }
             *to += offset;  // the move may be long done (a preset with another height): placed again
         }
         *over = 0;
@@ -344,6 +456,7 @@ namespace RealMenu
             FixListRedraws();
             AddTabSearch();
             FollowCameraHeight();
+            HeadFrame();
             auto from = reinterpret_cast<void**>(Addr::Game(kCameraMoveFrom));
             auto to = reinterpret_cast<void**>(Addr::Game(kCameraMoveTo));
             const bool askedBefore = *from || *to;
@@ -353,21 +466,18 @@ namespace RealMenu
             } else {
                 WatchBodyFromFace();
                 WatchBakedHair();
+                NoteHairPicked();
                 SkinHair::Follow(SessionNpc().get());
                 SkinHorns::Follow(SessionNpc().get());
                 HoldBlink(SessionNpc().get(), true);  // eyes stay open while it is edited
             }
             UnisexFrame();
             PartColoursFrame();  // after everything that puts the hair colour on
-            if (askedBefore || !(*from || *to) || !g_active.load()) {
-                return;
+            if (const auto until = g_cameraHoldUntil.load(); !askedBefore && (*from || *to) && g_active.load() && until != 0 && NowMs() <= until) {
+                KeepCameraZoom(*from, *to);
+                logger::info("RealMenu: RaceMenu's camera aimed at its head again after the sex / race change");
             }
-            const auto until = g_cameraHoldUntil.load();
-            if (until == 0 || NowMs() > until) {
-                return;
-            }
-            KeepCameraZoom(*from, *to);
-            logger::info("RealMenu: RaceMenu's camera aimed at its head again after the sex / race change");
+            OffsetAskedMove(*from, *to);
         }
         static inline void (*Original)(void*, float, std::uint32_t) = nullptr;
         static constexpr std::uintptr_t kCameraMoveFrom = 0x31AF138;  // camera move request: from-point pointer

@@ -550,7 +550,7 @@ namespace RealMenu
 
     // LoadSliders' race check for the head part lists: in a session a hair is valid for any race, so the NPC's Hair list holds every hair
     // (ErinRace opens other hairs to Erin only for an Erin player). The other sex's
-    // hairs, beards and scars have sliders of their own (UnisexSliders.cpp).
+    // hairs, beards and scars come behind the own ones later (UnisexParts.cpp).
     struct PartValidRace
     {
         // Men and women get each other's eyes + eyebrows where they have the same head, and what is worn is listed: the sex check right after this call leaves out what is marked for the other sex

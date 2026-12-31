@@ -1,6 +1,7 @@
 // BodyLights.cpp - the Weight slider builds the body and everything worn anew at each step. The game connects new meshes to the
 // lights around them only when it goes through its queue, so they were drawn without a torch's or lamp's light until then: the body
 // flashed grey while the face, which stays, kept its light. Here the new meshes are connected to the lights the old ones had.
+// The same for the body the player's own RaceMenu builds as it opens (Opens / Opened).
 // The game's own function is used; it takes a mesh that is connected already, so its queue may do the same later.
 
 #include "BodyLights.h"
@@ -26,6 +27,9 @@ namespace BodyLights
         RE::FormID                g_of = 0;  // whose
         Clock::time_point         g_until;   // new meshes are looked for until then
         bool                      g_running = false;
+        std::vector<const RE::BSLight*> g_sceneBefore;  // all lights of the scene as RaceMenu opened (compared only)
+        int                       g_newLogged = 0;  // log lines of this opening
+        Clock::time_point         g_newUntil;    // until then a light that is not one of them counts as noted
 
         // The game build is the known one and nothing has changed the two functions.
         bool Usable()
@@ -121,14 +125,37 @@ namespace BodyLights
                 return out;
             }
             const auto& data = scene->GetRuntimeData();
+            const bool  alsoNew = Clock::now() < g_newUntil;
             for (const auto* lights : { &data.activeLights, &data.unk148 }) {  // point lights, shadow lights
+                const bool takeNew = alsoNew && lights == &data.activeLights;
                 for (const auto& light : *lights) {
-                    if (light && light->light && std::ranges::find(g_lights, light.get()) != g_lights.end()) {
+                    if (light && light->light && (std::ranges::find(g_lights, light.get()) != g_lights.end() ||
+                                                     (takeNew && std::ranges::find(g_sceneBefore, light.get()) == g_sceneBefore.end()))) {
                         out.push_back(light.get());
                     }
                 }
             }
             return out;
+        }
+
+        // Connects each mesh of a_npc to those of a_lights it lacks. Returns how many meshes got one.
+        int Attach(RE::Actor* a_npc, const std::vector<RE::BSLight*>& a_lights)
+        {
+            using Attach_t = void (*)(RE::BSLight*, RE::BSGeometry*);
+            const auto attach = reinterpret_cast<Attach_t>(Addr::Game(kAttachGeometry));
+            int        meshes = 0;
+            EachMesh(a_npc, [&](RE::BSGeometry* a_geo, RE::BSShaderPropertyLightData* a_data) {
+                bool any = false;
+                for (auto light : a_lights) {
+                    if (std::ranges::find(a_data->lights, light) != a_data->lights.end()) {
+                        continue;
+                    }
+                    attach(light, a_geo);
+                    any = true;
+                }
+                meshes += any ? 1 : 0;
+            });
+            return meshes;
         }
 
         // Connects each mesh of a_npc to the noted lights it lacks. Returns how many meshes got one.
@@ -139,25 +166,11 @@ namespace BodyLights
             if (lights.empty() || !root) {
                 return 0;
             }
-            using Attach_t = void (*)(RE::BSLight*, RE::BSGeometry*);
             using InRange_t = bool (*)(RE::BSLight*, const RE::NiBound*, RE::NiLight*, float);
-            const auto attach = reinterpret_cast<Attach_t>(Addr::Game(kAttachGeometry));
             const auto inRange = reinterpret_cast<InRange_t>(Addr::Game(kIsInRange));
             // By the whole actor: a new mesh has no place in the world yet
             std::erase_if(lights, [&](RE::BSLight* a_light) { return root->worldBound.radius > 0.0f && !inRange(a_light, &root->worldBound, a_light->light.get(), 1.0f); });
-            int        meshes = 0;
-            EachMesh(a_npc, [&](RE::BSGeometry* a_geo, RE::BSShaderPropertyLightData* a_data) {
-                bool any = false;
-                for (auto light : lights) {
-                    if (std::ranges::find(a_data->lights, light) != a_data->lights.end()) {
-                        continue;
-                    }
-                    attach(light, a_geo);
-                    any = true;
-                }
-                meshes += any ? 1 : 0;
-            });
-            return meshes;
+            return Attach(a_npc, lights);
         }
 
         // The next frames: gear comes back a little later than the body.
@@ -171,7 +184,12 @@ namespace BodyLights
                         g_running = false;
                         return;
                     }
-                    Connect(npc.get());
+                    const int meshes = Connect(npc.get());
+                    if (meshes && Clock::now() < g_newUntil && g_newLogged < 6) {
+                        ++g_newLogged;
+                        logger::info("BodyLights: {} - {} mesh(es) connected to a light after RaceMenu opened ({} on it before, {} now)", npc->GetDisplayFullName(),
+                            meshes, g_lights.size(), Alive().size());
+                    }
                     Follow(a_npc);
                 });
             }).detach();
@@ -200,6 +218,54 @@ namespace BodyLights
         }
     }
 
+    void Opens(RE::Actor* a_player)
+    {
+        g_newUntil = {};
+        const auto scene = a_player && Usable() ? Scene() : nullptr;
+        if (!scene) {
+            return;
+        }
+        g_lights.clear();
+        Before(a_player);
+        g_sceneBefore.clear();
+        for (const auto& light : scene->GetRuntimeData().activeLights) {
+            g_sceneBefore.push_back(light.get());
+        }
+        g_newLogged = 0;
+        g_newUntil = Clock::now() + std::chrono::seconds(4);
+    }
+
+    void Opened(RE::Actor* a_player)
+    {
+        if (!a_player || !Usable() || Clock::now() >= g_newUntil) {
+            return;
+        }
+        const int meshes = Connect(a_player);
+        logger::info("BodyLights: {} - RaceMenu opened: {} new mesh(es) connected to {} light(s) at once", a_player->GetDisplayFullName(), meshes, Alive().size());
+        g_until = g_newUntil;
+        if (!std::exchange(g_running, true)) {
+            Follow(a_player->GetHandle());
+        }
+    }
+
+    int Shine(RE::Actor* a_npc, const RE::NiLight* a_light)
+    {
+        const auto scene = a_npc && a_light && a_npc->Is3DLoaded() && Usable() ? Scene() : nullptr;
+        if (!scene) {
+            return 0;
+        }
+        std::vector<RE::BSLight*> found;
+        const auto&               data = scene->GetRuntimeData();
+        for (const auto* lights : { &data.activeLights, &data.unk148 }) {
+            for (const auto& light : *lights) {
+                if (light && light->light.get() == a_light) {
+                    found.push_back(light.get());
+                }
+            }
+        }
+        return found.empty() ? 0 : Attach(a_npc, found);
+    }
+
     void After(RE::Actor* a_npc)
     {
         if (!a_npc || !Usable() || g_lights.empty()) {
@@ -211,7 +277,7 @@ namespace BodyLights
             ++logged;
             logger::info("BodyLights: {} - Weight step: {} new mesh(es) connected to {} light(s) at once", a_npc->GetDisplayFullName(), meshes, Alive().size());
         }
-        g_until = Clock::now() + std::chrono::milliseconds(600);
+        g_until = (std::max)(g_until, Clock::now() + std::chrono::milliseconds(600));
         if (!std::exchange(g_running, true)) {
             Follow(a_npc->GetHandle());
         }

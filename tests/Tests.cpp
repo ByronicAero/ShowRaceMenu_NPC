@@ -1000,6 +1000,8 @@ int main()
         using namespace PartColours;
         const Colours both{ 0x0A0B0Cu, 0xFFEEDDu }, beard{ 0x123456u, std::nullopt };
         CHECK(Line(both) == "0A0B0C|FFEEDD" && FromLine(Line(both)) == both && Line(beard) == "123456|-" && FromLine(Line(beard)) == beard);
+        const Colours skin{ std::nullopt, std::nullopt, true }, all{ 0x0A0B0Cu, 0xFFEEDDu, true };
+        CHECK(Line(skin) == "-|-|hair" && FromLine(Line(skin)) == skin && FromLine(Line(all)) == all && skin.any() && !FromLine("hair").any());
         CHECK(!FromLine("").any() && !FromLine("-|-").any() && !FromText("12345") && !FromText("12345G") && FromText("ffeedd") == 0xFFEEDDu);
     }
 
@@ -1018,6 +1020,14 @@ int main()
     // InMeshes: a path with "meshes" in front (Ashe's head) is not looked for in Meshes twice
     CHECK(util::InMeshes("KL\\Head.tri") == "Meshes\\KL\\Head.tri" && util::InMeshes("meshes\\actors\\Head.tri") == "meshes\\actors\\Head.tri");
     CHECK(util::InMeshes("Meshes/a.tri") == "Meshes/a.tri" && util::InMeshes("meshesB\\a.tri") == "Meshes\\meshesB\\a.tri" && util::InMeshes("a") == "Meshes\\a");
+
+    // NamesNoHair: what sits in the slot of a hair or beard and is none
+    CHECK(util::NamesErin("aaErin2SGBrows09_Highpoly") && util::NamesErin("Actors\\ErinRace\\brows.nif"));
+    CHECK(!util::NamesErin("EG_FrierenBrows") && !util::NamesErin("") && !util::NamesErin("Eri"));
+    CHECK(util::NamesNoHair("KL\\High Poly Head\\Hair\\ArgonianMaleHorns01.nif") && util::NamesNoHair("!UBE\\Argonian\\Head\\Horns\\horns_14.nif") &&
+          util::NamesNoHair("Actors\\Character\\bdhp\\Horn01.nif") && util::NamesNoHair("!UBE\\MSN\\Mask.nif"));
+    CHECK(!util::NamesNoHair("!UBE\\Rhoshari\\Hair\\Loona\\Hair.nif") && !util::NamesNoHair("Mal0HairLong") && !util::NamesNoHair("Thornhair.nif") &&
+          !util::NamesNoHair("actors\\Erin\\FaceParts\\Eyelash_02.nif"));
 
     // NamesWord: ears in the Facial Hair slot, not beards
     CHECK(util::NamesWord("NYRCubbiEars", "ears") && util::NamesWord("Nyr\\ears\\GoamsElvenEars.nif", "ears") && !util::NamesWord("HumanBeard04", "ear") &&

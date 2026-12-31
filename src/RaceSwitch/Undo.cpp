@@ -258,8 +258,10 @@ namespace RaceSwitch
         {
             bool same = false;
             bool other = false;
+            bool wholeLook = false;  // this slider's gesture is kept as a look change
             {
                 std::lock_guard lock(g_lock);
+                wholeLook = g_undoOpen && !g_undoOpen->slider && g_undoOpen->callback == a_callback;
                 if (g_undoOpen && g_undoOpen->slider && g_undoOpen->callback == a_callback && g_undoOpen->sliderId == a_id) {
                     g_undoOpen->after = a_value;
                     same = true;
@@ -267,18 +269,27 @@ namespace RaceSwitch
                     other = g_undoOpen.has_value();
                 }
             }
-            if (!same && a_callback == "ChangeHeadPart" && RealMenu::UnisexWorn(static_cast<int>(a_id))) {
-                NoteLookChange(a_callback, 600);  // a part of the other sex goes: its place is on another slider
-                return;
-            }
             if (!same) {
                 RE::GFxValue entry, position;
                 if (!SliderEntry(a_callback, a_id, entry, nullptr) || !entry.GetMember("position", &position) || !position.IsNumber()) {
                     NoteLookChange(a_callback, 600);  // not in the slider list: kept as a look change
                     return;
                 }
+                if (wholeLook) {
+                    NoteLookChange(a_callback, 600);  // still the same move
+                    return;
+                }
                 if (other) {
                     CloseGesture();
+                }
+                if (a_callback == "ChangeHairColorPreset" && !RealMenu::HairColourOnSlider(position.GetNumber())) {
+                    // A picked colour, or a preset's: the slider stands at 0 and would bring the race's first one back
+                    NoteLookChange(a_callback, 600);
+                    std::lock_guard lock(g_lock);
+                    if (g_undoOpen && !g_undoOpen->slider) {
+                        g_undoOpen->callback = a_callback;
+                    }
+                    return;
                 }
                 UndoEntry e;
                 e.slider = true;
@@ -565,13 +576,6 @@ namespace RaceSwitch
         entry.sculpt = true;
         entry.sculptId = a_id;
         PushUndo(std::move(entry));
-    }
-
-    void PickPart(double a_place, int a_slider)
-    {
-        const bool before = g_undoApplying.exchange(true);
-        CallMenu("ChangeHeadPart", { RE::GFxValue(a_place), RE::GFxValue(static_cast<double>(a_slider)) });
-        g_undoApplying = before;
     }
 
     int SlidersToZero(int a_tab)

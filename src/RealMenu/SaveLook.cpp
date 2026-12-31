@@ -1547,7 +1547,7 @@ namespace RealMenu
         }
     }
 
-    bool SaveSwitchPreset(RE::Actor* a_actor, const std::string& a_name)
+    bool SaveSwitchPreset(RE::Actor* a_actor, const std::string& a_name, bool a_colours)
     {
         if (!a_actor || !SkeeSaveFound()) {
             logger::warn("RealMenu: skee64 preset save not found (not RaceMenu 0.4.20 / 0.4.16?) - race / sex look not kept");
@@ -1572,7 +1572,9 @@ namespace RealMenu
                 logger::warn("RealMenu: race / sex look not written ({})", path);
                 return false;
             }
-            PartColoursIntoFile(jslot, a_actor);
+            if (a_colours) {
+                PartColoursIntoFile(jslot, a_actor);
+            }
             if (a_actor->IsPlayerRef()) {
                 KeepLookHair(a_name);
                 KeepPlayerLook(a_name);

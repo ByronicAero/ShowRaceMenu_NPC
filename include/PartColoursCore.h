@@ -1,6 +1,6 @@
 #pragma once
 
-// PartColours - the own colours of a beard and of eyebrows, as text. No game code: checked by tests\Tests.cpp.
+// PartColours - the own colours of a beard and of eyebrows, and whether skin coloured hair takes the hair colour, as text. No game code: checked by tests\Tests.cpp.
 
 #include <cstdint>
 #include <format>
@@ -17,8 +17,9 @@ namespace PartColours
     {
         Colour beard;
         Colour brows;
+        bool   skinHair = false;  // a hair made with the skin's shader shows the hair colour: one was picked for it (PlainHair)
 
-        bool any() const { return beard || brows; }
+        bool any() const { return beard || brows || skinHair; }
         bool operator==(const Colours&) const = default;
     };
 
@@ -41,12 +42,17 @@ namespace PartColours
         return value;
     }
 
-    // "beard|brows", for the save.
-    inline std::string Line(const Colours& a_c) { return Text(a_c.beard) + "|" + Text(a_c.brows); }
+    // "beard|brows", with "|hair" after it for skinHair, for the save.
+    inline std::string Line(const Colours& a_c) { return Text(a_c.beard) + "|" + Text(a_c.brows) + (a_c.skinHair ? "|hair" : ""); }
 
     inline Colours FromLine(std::string_view a_line)
     {
+        constexpr std::string_view kHair = "|hair";
+        const bool                 hair = a_line.ends_with(kHair);
+        if (hair) {
+            a_line.remove_suffix(kHair.size());
+        }
         const auto bar = a_line.find('|');
-        return bar == std::string_view::npos ? Colours{} : Colours{ FromText(a_line.substr(0, bar)), FromText(a_line.substr(bar + 1)) };
+        return bar == std::string_view::npos ? Colours{} : Colours{ FromText(a_line.substr(0, bar)), FromText(a_line.substr(bar + 1)), hair };
     }
 }
