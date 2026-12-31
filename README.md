@@ -136,6 +136,9 @@ changed, so without this mod they look like they did before.
 Your own character is saved as always. If you loaded an NPC's preset on yourself, use Reset Player before you turn the mod
 off, or your face will look wrong.
 
+The mod compresses its own files automatically, so edited NPCs take up little space. In one test, 210 MB of files used
+only 19 MB on the drive. Windows shows this as "Size on disk" in the folder's Properties.
+
 ### Sharing your NPCs
 
 Export on the Modified tab saves your edited NPCs as a pack. The pack is a folder in
