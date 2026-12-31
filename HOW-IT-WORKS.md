@@ -46,6 +46,10 @@ It changes where those places look instead:
 Some things only exist on the player, like the list of makeup layers. An NPC doesn't have that, so the mod builds one
 from the NPC's own record and hands it to the menu.
 
+The camera and the light need help too. The menu aims the camera by the height of the race, so the mod adds what's missing for an NPC
+that is taller or shorter. RaceMenu's script puts its light in front of you, so the mod moves it to the NPC and connects it to the
+NPC's meshes.
+
 Other RaceMenu mods don't know that an NPC is open, and some of them still change you. So the mod keeps a copy of your own makeup
 colours, hair colour and RaceMenu body scales when the menu opens on an NPC. If something changed them, they go back when it closes.
 
@@ -236,7 +240,8 @@ another NPC or on your own character.
 1. RaceMenu saves the look the way it saves any preset.
 2. The mod adds what RaceMenu doesn't know about, like colour layers and where the eyes sit.
 3. Both go into the NPC's own files in the `CharGen\ShowRaceMenuNPC` folders.
-4. When the NPC loads, the mod puts the look back on.
+4. When the NPC loads, the mod puts the look back on. If the NPC gets a new body later, after a teleport or in another area, it
+   checks the parts that can get lost there, like the place of the eyes, and body paints on 1.5.97.
 
 The look isn't stored in your save. While the game saves, the mod takes its changes out and puts them back right after.
 That's why removing the mod gives you your normal NPCs back.
@@ -288,7 +293,7 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `LooksAndSaves.cpp` | Keeping edits out of the save, looks across saves, and cleaning up old ones. |
 | `MenuCamera.cpp` | The menu's camera on the NPC: height, zoom, where it looks, blinking held. |
 | `MenuHooks.cpp` | Hooks in the race menu's own code: head part changes, face sliders, head part meshes kept with their expressions, which parts are listed, the player's tint reset. |
-| `NpcControls.cpp` | The NPC while its menu is open: standing still, head to the cursor, Freeze NPC, outfit and helmet toggles. |
+| `NpcControls.cpp` | The NPC while its menu is open: standing still, head straight at first and then to the cursor, Freeze NPC, outfit and helmet toggles. |
 | `OriginalLook.cpp` | How every NPC looks in the load order (kept at game start), and whether an NPC still looks like that. |
 | `PaintSlotSliders.cpp` | The slot sliders at the top of RaceMenu's Body, Hand, Foot and Face Paint tabs. |
 | `PanelEvents.cpp` | RaceMenu's panel (its Flash movie and Papyrus scripts): scripts told who their target is, sliders added / hidden, events that would change the player dropped, list redraws, tab search. |
@@ -326,7 +331,7 @@ RaceMenu's own reads are in `src/Skee.cpp`, one set per RaceMenu version.
 | `MenuSwitch.cpp` | A race or sex the mod picks through RaceMenu's own list, and Leave and undo. |
 | `SaveRecords.cpp` | What the mod writes into SKSE's save file and reads back. |
 | `TheNewGentleman.cpp` | The New Gentleman's choices, kept with each race and sex. |
-| `Undo.cpp` | RaceMenu Undo and Redo: one slider, several sliders moved at once, a Sculpt step, or the whole look for a race, sex or preset. |
+| `Undo.cpp` | RaceMenu Undo and Redo: one slider, several sliders moved at once, a Sculpt step, or the whole look for a race, sex or preset, or a hair colour the slider doesn't have. |
 
 ### The rest of the plugin
 

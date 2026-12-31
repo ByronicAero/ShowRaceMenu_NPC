@@ -219,15 +219,17 @@ And while RaceMenu is open (on you or an NPC). They do nothing while a text box 
   and you get only what's in that tab. Put a ! in front to go to the tab itself: !mak is enough for Makeup.
   Picking another tab clears the search.
 - Facial Hair Color (below Facial Hair) and Brow Color (below Brow Type) work for NPCs and your own character. Both match
-  the hair color until you pick another one. Set the slider to 0 to match the hair again.
+  the hair color until you pick another one. Set the slider to 0 to match the hair again. They only show up if you can change
+  that part on the character, and Hair Color only if there's more than one hair to pick.
 - Some followers, like Cubbi, have extra ears. Those NPCs get an NPC Extra Ears slider under Hair, so you can change them or
   take them off.
 - While a preset or a race or sex change is still being put on, RaceMenu waits a moment. If you press Done too early, it
   finishes the look first. Click another race while one is still loading and it comes next. If you click several, the last
   one counts.
 - NPCs with a race of their own, like Gore, have that race in the Race tab, so you can change it and go back.
-- Some custom races, like Frieren, have hair and eyebrows that ignore Hair Color, or a face that ignores Expressions. The mod
-  makes them work on NPCs. The eyebrows follow the hair color until you pick a Brow Color.
+- Some custom races, like Frieren, Loona or Mal0, have hair or eyebrows that ignore Hair Color, or a face that ignores Expressions.
+  Hair Color works on NPCs and your own character with the mod, Expressions on NPCs. The eyebrows follow the hair color until you
+  pick a Brow Color.
 - The Body, Hand, Foot and Face Paint tabs have a slider at the top, like Body Paint Slots. It sets how many paints and tattoos
   fit there, for NPCs and your own character, up to 127. New rows show up right away, without a restart. RaceMenu's files aren't
   changed. RaceMenu's own number is the lowest. More slots can cost FPS, and if you go lower again, paints in the missing
@@ -263,6 +265,7 @@ These are about RaceMenu itself, so they work on your own character too, not onl
 - The game stopped for a moment when a face with many extra sliders was loaded, like a UBE face.
 - A saved face shape made on another head could crash the game.
 - Hair Color: the color square changed a moment later than the hair.
+- Your character jumped a moment after your own RaceMenu opened, and the skin was too dark until then.
 
 **Added**
 

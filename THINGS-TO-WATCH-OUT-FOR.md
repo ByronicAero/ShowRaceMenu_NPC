@@ -47,6 +47,9 @@ happens on all of them.
 | A crash right after the menu opened | Something moved the NPC or took it out of the game | Nothing may move, disable or unload the NPC while its menu is open |
 | The menu can't be closed | The NPC has no name | Give it one just for closing |
 | Your own character loses body scales after you load a preset on an NPC | Another mod's preset panel cleared the player's bones first. It didn't know an NPC was open | Keep a copy of the player's values when the menu opens, and put them back if they're gone (`src/RaceSwitch/PlayerBones.cpp`) |
+| RaceMenu's light doesn't light up the NPC | Moving the light isn't enough. The game picks which meshes a light shines on when it comes on or when the meshes are new | Connect the light to the NPC's meshes yourself (`src/BodyLights.cpp`) |
+| The camera is too high or too low | The menu aims by the height of the race, not by how tall this NPC is | Add the difference before the camera starts to move. One frame later you see it jump (`src/RealMenu/MenuCamera.cpp`) |
+| The camera jerks on its way to the face | It followed the eyes, and the eyes move with the idle | Follow them only while the camera is still on its way, then leave it alone |
 | A crash after Done, but only on NPCs and with another mod's panel open | I skip the name box on NPCs. RaceMenu also leaves its Presets tab at that point, and I had skipped that too. The other mod's panel was still open when its pictures were gone | If you skip a step, check what else that step does |
 
 ## Heads
@@ -65,6 +68,7 @@ in the finished one, so the built head looks like somebody else.
 | A crash or a torn face after loading a sculpt | The sculpt was made on another head and has more points than this one | Compare the sizes first |
 | Several NPCs or a whole race suddenly share a strange face | Thousands of NPCs without face sliders share one empty face in memory. Write into it once and they all get it | Give the NPC its own before you write anything (`src/RealMenu/EmptyFace.cpp`) |
 | Hair in strips, or bald | Some hairs come in several pieces, and some replacers only have the real hair in the finished head | Treat the pieces as one hair, and take the real one out of the finished head |
+| The eyes are in the wrong place after you teleport the NPC | The NPC gets a new body, and the look isn't put on a second time | Wait for the new body and put the eyes back (`EyesAfterReload`) |
 | You take the hair off and there's still hair | It's part of the body skin, not a hair part | `src/SkinHair.cpp` |
 | The NPC is invisible with face paints on | The paint layers still belong to the head from before | Move them to the head that's shown (`src/FacePaints.cpp`) |
 
@@ -77,6 +81,9 @@ in the finished one, so the built head looks like somebody else.
 | Colours are right in the menu and wrong after closing it | RaceMenu puts its saved colour file and hair colour back each time a head is built | Update what RaceMenu has saved as well, not only what's on screen |
 | Body paints turn the colour of the skin | Updating the body colour also recolours the paint layers | Put the paint colours back after every body colour update |
 | Hair Color does nothing | The hair isn't set up to take a colour | `src/PlainHair.cpp` |
+| A new hair shows the colour from before | The new mesh comes a few frames after you changed the part, sometimes with an old colour. The hairline is a mesh of its own and can be wrong when the hair is right | Look at every piece of the hair for a moment after the change |
+| Undo brings back the wrong hair colour | A colour from the color picker isn't in the slider's list. The slider says 0, and 0 is the first colour of the race | Don't remember only the number. Keep the whole look when the slider can't name the colour |
+| Body paints are gone after you go to another area (1.5.97) | RaceMenu still has them, but didn't make their shapes for the new body | Check a new body and have RaceMenu make them again (`src/PaintsAfterLoad.cpp`) |
 | Lashes don't take a colour | The texture is black. A colour multiplies, and black stays black | A brighter copy of the texture |
 | A baked face loses its painted details | The author painted the colour file by hand. The NPC's record doesn't have that | Draw your changes on top of the original file (`src/BakedTint.cpp`) |
 | Moving a colour slider lags | In my case it was my own bug: I filled the menu's empty makeup slots with the wrong text | Measure first. I guessed wrong three times |
@@ -94,6 +101,10 @@ in the finished one, so the built head looks like somebody else.
   check if it's still wanted.
 - **Don't decide the sex by the head alone.** UBE's head has no mark for men or women, so a beard and a scar got lost there. Write
   race and sex into what you save, then you don't have to guess.
+- **Don't start the idle over after every rebuild.** The body jumps each time. It's only needed when the NPC gets a new animation
+  graph.
+- **A correction for one race is wrong for the next.** I tilted a head up to make it look straight ahead. After a race change the
+  new head was fine by itself and looked at the sky. Measure again for each race and sex.
 - **Two rebuilds at the same moment can crash the game.** If another mod may be changing the same NPC, wait.
 - **The race is in two places:** on the NPC in front of you and in its record. Some race mods only look at the record.
 - **Custom races can keep their own data** about an NPC. Changing the race back doesn't bring that back.
@@ -135,6 +146,8 @@ in the finished one, so the built head looks like somebody else.
   it said. Check it against the game.
 - **Other mods hook the same places.** If somebody was there before you, call them too. Refusing to install is safe, but then your
   fix is off.
+- **The thread that tells you the data is loaded isn't always the one that runs your tasks.** I took it for the main thread, and a part
+  that was only allowed to run there never ran.
 - **MinHook may be started already.** If it says so, that's fine. I treated it as an error once and several of my hooks were gone.
 - **Never wait for the renderer's lock inside a hook or a task.** The game can be waiting for you at the same time, and then
   nothing moves any more.
@@ -178,6 +191,8 @@ A few things I'd do from the start again:
 
 - **It won't get this right in one go.** The code can look perfect and the face is still pink. Only the game tells you.
 - **"Fixed" means nothing until you tested it.** Write down which fixes you really saw working.
+- **Check that the fix is really in there.** One of mine was written but never called. It built fine, passed every check and did
+  nothing.
 - **Keep a list of what failed.** A new session remembers nothing and will happily suggest the same broken idea again.
 - **Tell it exactly what you see.** A video and the log of the same moment beat any description.
 - **Don't let it guess twice.** After a second wrong guess, measure or look at the running game.
